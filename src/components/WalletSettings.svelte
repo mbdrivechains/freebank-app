@@ -299,7 +299,7 @@
   {#if loadError}
     <p class="soft-error">{loadError}</p>
   {:else if !info}
-    <p class="muted small">Asking your node about the wallet…</p>
+    <p class="muted small">Asking your FreeBank node about the wallet…</p>
   {:else}
     <!-- What the owner acts on first; the technical rows (and empty amounts) behind More details (v0.2.7, the walk-through:
          the card was 11 rows). -->
@@ -526,8 +526,8 @@
             {picked.encrypted === true ? "It has a passphrase." : picked.encrypted === false ? "It has no passphrase." : ""}
           </p>
           <p>
-            FreeBank stops your node, moves your current wallet aside (it is kept, never deleted), puts this backup in
-            its place, starts the node again and looks through the chain for the backup's coins.
+            FreeBank stops your FreeBank node, moves your current wallet aside (it is kept, never deleted), puts this backup in
+            its place, starts the FreeBank node again and looks through the chain for the backup's coins.
           </p>
           <div class="row-actions">
             <button on:click={restoreFile}>Restore this backup</button>
@@ -544,7 +544,7 @@
         <button class="secondary" on:click={() => openWalletFlow({ kind: "restore-words" })} disabled={external}>Restore…</button>
       </div>
       {#if external}
-        <p class="hint">Your node was started by another program, so FreeBank can't restore into it. Stop it there first.</p>
+        <p class="hint">Your FreeBank node was started by another program, so FreeBank can't restore into it. Stop it there first.</p>
       {/if}
     </div>
 

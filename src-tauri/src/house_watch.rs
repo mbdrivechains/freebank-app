@@ -299,7 +299,7 @@ async fn round_on(c: &mut FreeBankClient, guard: &RelockState, state: &AutoAttes
             match r {
                 Ok(_) => {}
                 Err(RpcError::Rpc { code: RPC_WALLET_PASSPHRASE_INCORRECT, .. }) => return Err(ERR_PASS_CHANGED.into()),
-                Err(_) => break, // the node is busy: the next round tries again
+                Err(_) => break, // the FreeBank node is busy: the next round tries again
             }
         }
         let r = c.call_ui("attesthouse", vec![json!(id)]).await;
@@ -346,7 +346,7 @@ pub fn spawn(app: AppHandle, client: Arc<Mutex<FreeBankClient>>, guard: RelockSt
                     crate::activity::note("automatic house attests off");
                     let _ = app.emit("auto-attest-off", json!({ "why": why }));
                 }
-                Err(_) => {} // the node is busy or restarting: the next minute tries again
+                Err(_) => {} // the FreeBank node is busy or restarting: the next minute tries again
             }
         }
     });

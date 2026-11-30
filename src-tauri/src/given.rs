@@ -266,6 +266,6 @@ mod tests {
         assert_eq!(rows[0].received, Some(2.0));
         assert_eq!(rows[0].given.note, "faucet");
         assert_eq!(rows[1].received, Some(1.5));
-        assert_eq!((rows[2].given.at, rows[2].given.note.as_str()), (0, "rent"), "given out before the list: the node's label");
+        assert_eq!((rows[2].given.at, rows[2].given.note.as_str()), (0, "rent"), "given out before the list: the FreeBank node's label");
     }
 }

@@ -9,6 +9,8 @@ export interface NetworkInfo {
   name: string;
   /** What its eCash chain is called: "eCash beta", "easynet". */
   l1: string;
+  /** How long a payment waits for its FreeBank block, in words: "about ten minutes", easynet's "usually 10 to 40 minutes". */
+  block_wait: string;
   /** FreeBank's explorer on this network (tx links), or none. */
   explorer: string | null;
   /** The network has a faucet (v0.6.1: easynet's). */
@@ -30,6 +32,7 @@ export const BETA: NetworkInfo = {
   id: "beta",
   name: "Beta",
   l1: "eCash beta",
+  block_wait: "about ten minutes",
   explorer: "https://explorer.ecxfreebank.com",
   faucet: false,
   stack: false,
@@ -209,7 +212,7 @@ export function gigabytes(n: number | null | undefined): string {
 /** Who made a snapshot, and how far it takes the node, in words. */
 export function snapshotWords(o: Offer): string {
   return o.id === "ava" || o.id === "ava935"
-    ? `Ava Chow's snapshot at block ${o.height.toLocaleString()} (${gigabytes(o.size)}), made for Bitcoin Core: beta's chain is Bitcoin's up to the fork. FreeBank writes beta's network bytes into it, and the node checks it against Bitcoin Core's own hash for that block.`
+    ? `Ava Chow's snapshot at block ${o.height.toLocaleString()} (${gigabytes(o.size)}), made for Bitcoin Core: beta's chain is Bitcoin's up to the fork. FreeBank writes beta's network bytes into it, and the eCash node checks it against Bitcoin Core's own hash for that block.`
     : `${o.source}'s snapshot at block ${o.height.toLocaleString()} (${gigabytes(o.size)}).`;
 }
 
@@ -258,9 +261,9 @@ export const STACK_STAGES: [string, string][] = [
 
 /** With a snapshot (v0.5.1): its stages, between starting the node and catching up. */
 export const SNAPSHOT_STAGES: [string, string][] = [
-  ["download-snapshot", "Download the snapshot, while the node gets the chain's headers"],
+  ["download-snapshot", "Download the snapshot, while the eCash node gets the chain's headers"],
   ["check-snapshot", "Check the snapshot against its hash"],
-  ["load-snapshot", "Load it into the node (many minutes; the node checks it too)"],
+  ["load-snapshot", "Load it into the eCash node (many minutes; it checks the snapshot too)"],
 ];
 
 /** The stages an install goes through: with a snapshot's in the middle when it starts from one. */

@@ -52,7 +52,7 @@
     confirm === "obliterate"
       ? "Close the Obliterate list below to change these."
       : st?.managed
-        ? "Stop the node on the Node tab to change these."
+        ? "Stop the FreeBank node on the Node tab to change these."
         : external
           ? "A FreeBank node started by another program is running; stop it there to change these."
           : "";
@@ -65,7 +65,7 @@
     error = "";
     try {
       await node.deleteChainData();
-      done = "Chain data deleted. Your node is starting again and will download the chain from its peers; the Node tab shows how far it has got.";
+      done = "Chain data deleted. Your FreeBank node is starting again and will download the chain from its peers; the Node tab shows how far it has got.";
       confirm = null;
     } catch (e) {
       error = String(e);
@@ -257,9 +257,9 @@
     {#if confirm === "wipe"}
       <div class="confirm-box">
         <p>
-          This stops your node and deletes <code>blocks</code>, <code>chainstate</code> and <code>indexes</code> in
+          This stops your FreeBank node and deletes <code>blocks</code>, <code>chainstate</code> and <code>indexes</code> in
           <span class="path"><PathText path={st.datadir} /></span>
-          Your wallet (<code>wallet.dat</code>) and <code>freebank.conf</code> stay. Your node then starts again and re-syncs,
+          Your wallet (<code>wallet.dat</code>) and <code>freebank.conf</code> stay. Your FreeBank node then starts again and re-syncs,
           which takes a while.
         </p>
         {#if external}<p class="hint">A node started by another program is running; stop it there first.</p>{/if}
@@ -274,14 +274,14 @@
     <div class="maint">
       <div class="maint-text">
         <strong>Remove FreeBank</strong>
-        <span class="muted small">Stops the node and removes the programs this app downloaded. Your data folder and wallet stay.</span>
+        <span class="muted small">Stops the FreeBank node and removes the programs this app downloaded. Your data folder and wallet stay.</span>
       </div>
       <button class="secondary" on:click={() => { confirm = "remove"; error = ""; done = ""; }} disabled={busy || confirm === "remove"}>Remove…</button>
     </div>
     {#if confirm === "remove"}
       <div class="confirm-box">
         <p>
-          This stops your node and removes the FreeBank node program and grpcurl from the app's own folder.
+          This stops your FreeBank node and removes the FreeBank node program and grpcurl from the app's own folder.
           Nothing in <span class="path"><PathText path={st.datadir} /></span> is touched, so your wallet and settings stay.
           You can install FreeBank again at any time.
         </p>
@@ -316,13 +316,13 @@
         {:else}
           {#if info.settings.stack}
             <p>
-              This stops your node, and the {$network.l1} node and enforcer FreeBank runs for you, and deletes everything
+              This stops your FreeBank node, and the eCash node and enforcer FreeBank runs for you, and deletes everything
               ticked below, for good. Their chain is a line of its own: untick it to keep it for a later install. BitWindow
               isn't touched.
             </p>
           {:else}
             <p>
-              This stops your node and deletes everything ticked below, for good. The eCash node, the enforcer and
+              This stops your FreeBank node and deletes everything ticked below, for good. The eCash node, the enforcer and
               BitWindow are not touched: FreeBank's eCash wallets stay in the eCash node, watch-only (they hold no keys;
               the bidding key goes with FreeBank's folder).
             </p>

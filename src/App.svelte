@@ -36,6 +36,8 @@
   import { appUpdate, loadAptOffer, startAppUpdateChecks } from "./lib/appUpdate";
   import AppUpdate from "./components/AppUpdate.svelte";
   import NodeAlerts from "./components/NodeAlerts.svelte";
+  import ChainMoved from "./components/ChainMoved.svelte";
+  import { rememberBalance } from "./lib/moved";
   import { startNodeAlertChecks } from "./lib/alerts";
   import AptOffer from "./components/AptOffer.svelte";
   import { ECX_PROBLEM, ecxInput, fmtEcx, parseEcx } from "./lib/amount";
@@ -92,11 +94,25 @@
     if ($goTo.view !== "credit" || !$goTo.seg) goTo.set(null);
   }
   let homeAction: "" | "send" | "receive" | "deposit" | "withdraw" = "";
-  function openHome(a: "send" | "receive" | "deposit" | "withdraw") {
-    if (homeAction === a) { homeAction = ""; return; }
+  function openHome(a: "send" | "receive" | "deposit" | "withdraw", to = "") {
+    if (homeAction === a && !to) { homeAction = ""; return; }
     // Send shows "Available" and Max from the balance: fresh when it opens (found in the coin tests).
     if (a === "send") refresh();
     homeAction = a;
+    bringIntoView(to);
+  }
+  // The panel opens under the four buttons, often below the window's edge (ux's first walk, v0.7.11): bring it into
+  // view, or the part `to` names once it shows (the faucet waits for the address), else the panel.
+  async function bringIntoView(to: string) {
+    await tick();
+    for (let i = 0; i < 15; i++) {
+      const el = (to && document.querySelector(to)) || (i >= 5 || !to ? document.querySelector(".home-panel") : null);
+      if (el) {
+        el.scrollIntoView({ block: to && el.matches(to) ? "center" : "nearest", behavior: "smooth" });
+        if (!to || el.matches(to)) return;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
   // The Deposit panel's own Hide closes it here too.
   // Several wallets (v0.2.6): the header's switcher, shown once there is more than one. Switching remounts the views,
@@ -137,11 +153,12 @@
     }
   }
   let settingsPart: SettingsPart = "wallet";
+  let setupRef: Setup | null = null;
   // The Node tab opened from the red box's update link (v0.7.10): it scrolls to the Update button.
   let nodeFocus = "";
   $: if (currentView !== "node") nodeFocus = "";
   $: settingsParts = (localNode
-    ? [["wallet", "Wallet"], ["phone", "Phone"], ["node", "Node & connection"], ["security", "Security"], ["about", "About"], ["startover", "Start over"]]
+    ? [["wallet", "Wallet"], ["phone", "Phone"], ["node", "Network"], ["security", "Security"], ["about", "About"], ["startover", "Start over"]]
     : [["node", "Connection"], ["phone", "Phone"], ["security", "Security"], ["about", "About"]]) as [SettingsPart, string][];
   $: if (!settingsParts.some(([p]) => p === settingsPart)) settingsPart = settingsParts[0][0];
   let error = "";
@@ -285,6 +302,8 @@
         api.getTransactions(20),
         api.getBlockchainInfo(),
       ]);
+      // What the wallet held, for Home's card if the node later moves to a new chain (v0.7.11, lib/moved.ts).
+      if (localNode && !isPWA) rememberBalance($network.id, balance, Math.floor(Date.now() / 1000));
     } catch (e) {
       if (!quiet) error = nice(e);
     }
@@ -311,12 +330,18 @@
       if (connected && !document.hidden) checkForUpdate();
     }, 5 * 60_000);
     const back = () => {
-      if (connected && !document.hidden) checkForUpdate();
+      if ((connected || onSetup) && !document.hidden) checkForUpdate();
     };
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
+    // v0.7.11 (ux's candidate walk, B): the start screen reads it too, every 30 seconds (a cheap read of the app's own
+    // check). A node that starts before the app learns of a new chain otherwise sat on "Catching up" with no box.
+    const s = setInterval(() => {
+      if (onSetup && !document.hidden) checkForUpdate();
+    }, 30_000);
     return () => {
       clearInterval(t);
+      clearInterval(s);
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("focus", back);
     };
@@ -434,7 +459,8 @@
   {/if}
 
   {#if !isPWA && !gone}<AppUpdate notice />{#if connected}<AptOffer ask />{/if}{/if}
-  {#if !isPWA && !gone}<NodeAlerts on:open={(e) => { if (e.detail === "node") { currentView = "node"; nodeFocus = "update"; } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
+  <!-- On the start screen there is no Node tab: the box's Update runs the start screen's own (ux's candidate walk, A). -->
+  {#if !isPWA && !gone}<NodeAlerts on:open={(e) => { if (e.detail === "node-update" && onSetup && setupRef) { setupRef.updateForNewChain(); } else if (e.detail === "node" || e.detail === "node-update") { currentView = "node"; nodeFocus = e.detail === "node" ? "update" : "update-now"; } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
 
   {#if gone}
     <div class="card removed">
@@ -467,7 +493,7 @@
       {:else if gone.app_removed && gone.app.kind === "network"}
         <p>
           {$network.id === "beta"
-            ? `Your ${gone.app.path} wallet and settings are still on this computer, so the app stays. FreeBank opens on ${gone.app.path} from Settings, Node & connection.`
+            ? `Your ${gone.app.path} wallet and settings are still on this computer, so the app stays. FreeBank opens on ${gone.app.path} from Settings, Network.`
             : `FreeBank opens on ${gone.app.path} next time. Its wallet and settings are still on this computer.`}
         </p>
       {:else if gone.app_removed}
@@ -491,7 +517,7 @@
   {:else if removed}
     <div class="card removed">
       <h2>FreeBank's programs are removed</h2>
-      <p>Your node's data folder and wallet are kept:</p>
+      <p>Your FreeBank node's data folder and wallet are kept:</p>
       <dl class="facts">
         <div><dt>Data folder</dt><dd class="mono"><PathText path={removed.datadir} /></dd></div>
         {#each removed.wallets as wallet}<div><dt>Wallet</dt><dd class="mono"><PathText path={wallet} /></dd></div>{/each}
@@ -501,10 +527,10 @@
     </div>
   {:else if stackGone}
     <div class="card removed" data-testid="stack-gone">
-      <h2>FreeBank's {$network.l1} node is deleted</h2>
+      <h2>Your eCash node is deleted</h2>
       <p>It is stopped and its chain deleted: {gigabytes(stackGone.freed)} freed. Your FreeBank node and wallet stay.</p>
       <p class="hint">
-        FreeBank needs an {$network.l1} node to run. Setup offers its own again (the programs are kept, so only the chain
+        FreeBank needs an eCash node to run. Setup offers its own again (the programs are kept, so only the chain
         downloads), another computer's, or BitWindow's.
       </p>
       <button class="wide" on:click={() => (stackGone = null)}>Done</button>
@@ -514,6 +540,7 @@
     <EcashOnly />
   {:else if !connected && !isPWA && !manualConnect}
     <Setup
+      bind:this={setupRef}
       bind:settingsOpen={setupSettings}
       on:ready={onSetupReady}
       on:manual={() => (manualConnect = true)}
@@ -526,11 +553,11 @@
       <button class="link-btn back-link" on:click={() => (manualConnect = false)}>← Set up FreeBank on this computer</button>
     {/if}
     <div class="card">
-      <h2>Connect to your node</h2>
+      <h2>Connect to your FreeBank node</h2>
 
       <div class="custodial-note">
         {APP_NAME} is <strong>node-custodial</strong>: your keys live on your freebankd node.
-        This app is a remote control — <strong>keys never travel</strong>. Connect to the node
+        This app is a remote control — <strong>keys never travel</strong>. Connect to the FreeBank node
         on this machine, or reach your own node from anywhere over Tailscale.
       </div>
 
@@ -622,14 +649,12 @@
         }}
       />
     {:else if currentView === "home"}
+      <!-- Home (v0.7.11, ux's FRICTION 5): warnings, then the balance and its four buttons; the to-do cards under them. -->
       {#if !isPWA}<NetworkClosed />{/if}
-      <WalletBanner />
       {#if localNode && !isPWA}<HouseDue />{/if}
       {#if localNode && !isPWA}<StackAlert />{/if}
-      {#if $network.faucet && !isPWA}<StartGuide />{/if}
-      {#if !isPWA}<button class="link-btn ways-open" on:click={() => waysOpen.set("")} data-testid="ways-open">Ways to use FreeBank ›</button>{/if}
-      <!-- Home / Dashboard -->
       <SecurityAlerts on:open={() => { currentView = "settings"; settingsPart = "security"; }} />
+      {#if localNode && !isPWA}<ChainMoved {balance} on:receive={() => openHome("receive", '[data-testid="faucet"]')} />{/if}
       <BalanceCard {balance} onRefresh={refresh} />
       <div class="home-actions">
         <button class:active={homeAction === "send"} on:click={() => openHome("send")} data-testid="home-send">Send</button>
@@ -637,6 +662,7 @@
         <button class:active={homeAction === "deposit"} on:click={() => openHome("deposit")} data-testid="home-deposit">Deposit</button>
         <button class:active={homeAction === "withdraw"} on:click={() => openHome("withdraw")} data-testid="home-withdraw">Withdraw</button>
       </div>
+      <div class="home-panel">
       {#if homeAction === "send"}
         <!-- Send: Max, a speed, the fee shown before Confirm; the receipt has Speed up -->
         <SendPanel {balance} on:sent={() => { refresh(); homeAction = ""; }} />
@@ -647,7 +673,11 @@
       {:else if homeAction === "withdraw"}
         <WithdrawPanel {balance} />
       {/if}
+      </div>
 
+      <WalletBanner />
+      {#if $network.faucet && !isPWA}<StartGuide />{/if}
+      {#if !isPWA}<button class="link-btn ways-open" on:click={() => waysOpen.set("")} data-testid="ways-open">Ways to use FreeBank ›</button>{/if}
       <HomeTransactions {transactions} {balance} needCoins={needCoins} on:changed={() => refresh()} />
     {:else if currentView === "ecash"}
       <EcashPanel on:settings={(e) => openFromEcash(e.detail)} />
@@ -704,7 +734,7 @@
 
   {#if $versions}
     <footer class="app-foot">
-      FreeBank app {$versions.app}{#if $appUpdate?.available}<span class="avail">{$appUpdate.latest} available</span>{/if}{$versions.node ? ` · node ${$versions.node}` : ""}{#if $update?.available}<span class="avail">{$update.latest} available</span>{/if}
+      FreeBank app {$versions.app}{#if $appUpdate?.available}<span class="avail">{$appUpdate.latest} available</span>{/if}{$versions.node ? ` · FreeBank node ${$versions.node}` : ""}{#if $update?.available}<span class="avail">{$update.latest} available</span>{/if}
     </footer>
   {/if}
 </main>

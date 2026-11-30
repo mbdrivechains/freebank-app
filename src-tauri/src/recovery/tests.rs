@@ -296,7 +296,7 @@ async fn unlocks_go_through_the_guard_and_say_a_wrong_passphrase_plainly() {
     assert!(t.elapsed() < Duration::from_secs(1));
     assert!(unlock(&mut c, &guard, "", UNLOCK_SECS).await.is_err());
     let asked: Vec<Value> = calls.lock().unwrap().iter().filter(|(m, _)| m == "walletpassphrase").map(|(_, p)| p[1].clone()).collect();
-    assert_eq!(asked, vec![json!(300), json!(300), json!(300)], "the empty one never reached the node");
+    assert_eq!(asked, vec![json!(300), json!(300), json!(300)], "the empty one never reached the FreeBank node");
 }
 
 /// An encrypted wallet whose passphrase walletpassphrasechange moves from the first to the second.

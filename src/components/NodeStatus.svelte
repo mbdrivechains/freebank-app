@@ -2,7 +2,7 @@
   import { network } from "../lib/network";
   // The node was started once with -reindex (a new release's data format, or an unclean stop, asked for it).
   const REBUILDING =
-    "Your node is rebuilding its data from the blocks it already has. That takes a few minutes. Your wallet stays as it is, but its balance may read low until the rebuild is done.";
+    "Your FreeBank node is rebuilding its data from the blocks it already has. That takes a few minutes. Your wallet stays as it is, but its balance may read low until the rebuild is done.";
   // The Node tab: height against the explorer, peers in and out, the name on your blocks (and
   // changing it), Stop/Start for the node the app runs, versions, and Update. A node the app left
   // running when it last closed says since when; a release installed before the app checked
@@ -32,11 +32,13 @@
   let alive = true;
   const dispatch = createEventDispatcher<{ height: number; focused: void }>();
 
-  /** "update" (v0.7.10): opened from the red box's link, so bring the Update button into view once it shows. */
+  /** "update" (v0.7.10): opened from the red box's link, so bring the Update button into view once it shows.
+   *  "update-now" (v0.7.11, ux's FRICTION 42): the box's own Update button, so start it too, as that button would. */
   export let focus = "";
   let updateButton: HTMLButtonElement | null = null;
-  $: if (focus === "update" && updateButton) {
+  $: if ((focus === "update" || focus === "update-now") && updateButton) {
     updateButton.scrollIntoView({ block: "center" });
+    if (focus === "update-now" && !updateButton.disabled) startUpdate();
     dispatch("focused");
   }
 
@@ -98,7 +100,9 @@
           ? "Starting"
           : st.state === "locked"
             ? "Not ours"
-            : quietHours != null
+            : $update?.needs
+              ? "Update needed"
+              : quietHours != null
               ? "No new block"
               : inSync
                 ? "In sync"
@@ -165,10 +169,10 @@
       const r = await node.setTag(newTag);
       tagNote =
         r === "restarted"
-          ? "Saved. Your node restarted with the new name."
+          ? "Saved. Your FreeBank node restarted with the new name."
           : r === "external"
-            ? "Saved in freebank.conf. Your node was started by another program, so restart it there to use the new name."
-            : "Saved. Your node uses it from its next start.";
+            ? "Saved in freebank.conf. Your FreeBank node was started by another program, so restart it there to use the new name."
+            : "Saved. Your FreeBank node uses it from its next start.";
     } catch (e) {
       actError = String(e);
     }
@@ -183,7 +187,7 @@
     ["download", "Download"],
     ["verify", "Check it against the signed checksums"],
     ["unpack", "Unpack"],
-    ["stop", "Stop the node"],
+    ["stop", "Stop the FreeBank node"],
     ["start", "Start the new version"],
   ];
   const REFETCH_STAGES: [string, string][] = [
@@ -246,7 +250,7 @@
 {#if problem && !st}
   <div class="card"><p class="muted">{problem}</p></div>
 {:else if !st}
-  <div class="card"><p class="muted">Reading your node…</p></div>
+  <div class="card"><p class="muted">Reading your FreeBank node…</p></div>
 {:else}
   <div class="card node-card">
     <div class="node-head">
@@ -259,7 +263,18 @@
 
     {#if st.rechecked}<p class="hint rechecked" data-testid="node-rechecked">{st.rechecked}</p>{/if}
     {#if st.restarted}<p class="hint rechecked" data-testid="node-restarted">{st.restarted}</p>{/if}
-    {#if st.state === "up"}
+    {#if $update?.needs && st.state !== "busy"}
+      <!-- v0.7.11 (ux's FRICTION 36): left on an old chain, it isn't syncing, and its numbers beside the explorer's mean nothing. -->
+      <p class="soft-error" data-testid="node-left-behind-tab">
+        FreeBank on {$network.name} moved to a new chain, which needs FreeBank {$update.needs} or newer. This node runs
+        {$update.installed}, so it stays on the old chain until you update it{$update.available ? " below" : ""}.
+      </p>
+    {/if}
+    {#if st.state === "up" && $update?.needs}
+      <dl class="facts">
+        <div><dt>FreeBank block</dt><dd>{fmt(st.blocks)} (the old chain)</dd></div>
+      </dl>
+    {:else if st.state === "up"}
       {#if st.reindexing}<p class="hint">{REBUILDING}</p>{/if}
       <div class="big-stat">
         <div>
@@ -277,7 +292,7 @@
       </dl>
       {#if quietHours != null}
         <p class="soft-error" data-testid="node-quiet-tab">
-          No new block for {quietFor(quietHours)}: your node's newest is from {st.tip_time ? when(st.tip_time) : "hours ago"}.
+          No new block for {quietFor(quietHours)}: your FreeBank node's newest is from {st.tip_time ? when(st.tip_time) : "hours ago"}.
           {st.peers.length === 0
             ? "It has no peers to hear of newer ones from."
             : "Its peers have nothing newer either: the network may have paused."}
@@ -286,7 +301,7 @@
     {:else if st.state === "busy" || st.state === "warming"}
       <div class="node-quiet-state">
         <span class="spinner"></span>
-        <span>{st.state === "busy" ? st.activity : st.reindexing ? REBUILDING : "Your node is starting. That takes a minute or so, longer the first time while it checks the eCash chain."}</span>
+        <span>{st.state === "busy" ? st.activity : st.reindexing ? REBUILDING : "Your FreeBank node is starting. That takes a minute or so, longer the first time while it checks the eCash chain."}</span>
       </div>
       <span class="bar"><span class="bar-fill indeterminate" style="width:100%"></span></span>
       {#if st.log_line && st.log_line !== "Shutdown: done" && friendlyLog(st.log_line)}<p class="log-line">{friendlyLog(st.log_line)}</p>{/if}
@@ -343,11 +358,11 @@
       {:else}
         <p class="hint">
           {#if st.managed}
-            Saving restarts your node. That takes a minute or so.
+            Saving restarts your FreeBank node. That takes a minute or so.
           {:else if external}
-            Your node was started by another program. The name is saved in freebank.conf, and it takes effect when that program restarts the node.
+            Your FreeBank node was started by another program. The name is saved in freebank.conf, and it takes effect when that program restarts the FreeBank node.
           {:else}
-            {st.explorer ? "The explorer shows this name on blocks your node wins." : "This name goes on blocks your node wins."}
+            {st.explorer ? "The explorer shows this name on blocks your FreeBank node wins." : "This name goes on blocks your FreeBank node wins."}
           {/if}
         </p>
       {/if}
@@ -368,7 +383,7 @@
   <div class="card">
     <dl class="facts versions">
       <div>
-        <dt>Node</dt>
+        <dt>FreeBank node</dt>
         <dd>
           {#if st.versions.node}
             FreeBank {st.versions.node}
@@ -416,14 +431,14 @@
 
     {#if $update?.available && !upd?.running}
       {#if external}
-        <p class="hint">Your node was started by another program. Stop it there to update from here.</p>
+        <p class="hint">Your FreeBank node was started by another program. Stop it there to update from here.</p>
       {/if}
       <button class="wide" bind:this={updateButton} on:click={startUpdate} disabled={external || st.state === "busy"}>
-        Update node to {$update.latest}
+        Update the FreeBank node to {$update.latest}
       </button>
       <p class="fine">
         Downloads it from GitHub, checks it was signed with the FreeBank release key and matches its checksums, then
-        restarts your node.
+        restarts your FreeBank node.
       </p>
     {:else if st.release && !upd?.running}
       <div class="update-row">
@@ -452,11 +467,11 @@
         {#if lonelyFor >= LONELY_MS}
           <p class="soft-error" data-testid="no-peers-long">
             No peers for {Math.floor(lonelyFor / 60_000)} minutes. New nodes find their first peer through FreeBank's seed
-            (seed.ecxfreebank.com). Either it's down, or the network has moved on to a release this node isn't running,
-            so the nodes it reaches don't answer. Your node keeps trying. If this goes on, report it.
+            (seed.ecxfreebank.com). Either it's down, or the network has moved on to a release this FreeBank node isn't running,
+            so the nodes it reaches don't answer. Your FreeBank node keeps trying. If this goes on, report it.
           </p>
         {:else}
-          <p class="muted">No peers yet. Your node is looking for them.</p>
+          <p class="muted">No peers yet. Your FreeBank node is looking for them.</p>
         {/if}
       {:else}
         <ul class="peers">
@@ -473,11 +488,11 @@
         </ul>
       {/if}
       {#if st.listens && st.peers_local}
-        <p class="hint">Your node takes peers from this computer only (freebank.conf binds the peer port here). It syncs through its own outbound peers.</p>
+        <p class="hint">Your FreeBank node takes peers from this computer only (freebank.conf binds the peer port here). It syncs through its own outbound peers.</p>
       {:else if st.listens}
         <p class="hint">Others can reach you only if port {st.p2p_port} is open to this computer. Without it, you still sync through your own outbound peers.</p>
       {:else}
-        <p class="hint">Your node takes no incoming peers (freebank.conf says listen=0). It syncs through its own outbound peers.</p>
+        <p class="hint">Your FreeBank node takes no incoming peers (freebank.conf says listen=0). It syncs through its own outbound peers.</p>
       {/if}
     </div>
   {/if}

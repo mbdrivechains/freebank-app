@@ -224,7 +224,7 @@ pub(crate) async fn add_words(
         Err(RpcError::Rpc { code: -4, message }) if message.contains("already exists") => {
             let _ = root.call_root("loadwallet", vec![json!(name)]).await;
         }
-        Err(e) => return Err(format!("The node couldn't make the wallet: {}", say(e))),
+        Err(e) => return Err(format!("The FreeBank node couldn't make the wallet: {}", say(e))),
     }
     let mut w = client_for(mgr, &s, Some(&name), Duration::from_secs(600))?;
     let info = w.call_fresh_typed("getwalletinfo", vec![]).await.map_err(say)?;
@@ -305,7 +305,7 @@ pub async fn wallet_add_file(
             crate::rpc::set_main_wallet(None);
         }
         let _ = std::fs::remove_file(&path);
-        return Err(format!("The node couldn't open that wallet: {}", say(e)));
+        return Err(format!("The FreeBank node couldn't open that wallet: {}", say(e)));
     }
     s.extra_wallets.push(ExtraWallet { name, label, kind: "file".into(), index: None });
     save(&mgr, &client, s.clone()).await?;
@@ -409,7 +409,7 @@ impl crate::phone::hosted::Maker for HostedMaker {
                 Err(RpcError::Rpc { code: -4, message }) if message.contains("already exists") => {
                     let _ = root.call_root("loadwallet", vec![json!(name)]).await;
                 }
-                Err(e) => return Err(format!("The node couldn't make the wallet: {}", say(e))),
+                Err(e) => return Err(format!("The FreeBank node couldn't make the wallet: {}", say(e))),
             }
             let mut w = client_for(mgr, &s, Some(name), Duration::from_secs(600))?;
             let info = w.call_fresh_typed("getwalletinfo", vec![]).await.map_err(say)?;

@@ -101,7 +101,7 @@ export function withdrawalLine(w: Withdrawal): string {
     case "refunded":
       return "Cancelled: back in your wallet";
     case "unknown":
-      return "Your node doesn't know this one";
+      return "Your FreeBank node doesn't know this one";
   }
 }
 

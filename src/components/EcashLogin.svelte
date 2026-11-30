@@ -61,7 +61,7 @@
     {/if}
   </p>
   <p class="muted small" data-testid="ecash-login-remote">
-    For a node on another computer: its address, and a user and password it accepts: the <code>rpcuser=</code> and
+    For an eCash node on another computer: its address, and a user and password it accepts: the <code>rpcuser=</code> and
     <code>rpcpassword=</code> lines of its config file (its <code>bitcoin.conf</code>, or the file named by its
     <code>-conf</code>). A node that uses <code>rpcauth=</code> or only a cookie needs a user and password added. That
     node must also let this computer in (<code>rpcbind=</code> and <code>rpcallowip=</code>). Leave the data folder

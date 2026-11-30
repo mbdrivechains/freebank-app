@@ -1230,7 +1230,7 @@ impl Phone {
                 tokio::spawn(async move { me.move_home(id).await });
                 Err("Money reached this copy after the move. It's being sent on to their computer; delete the copy once that's done.".into())
             }
-            None => Err("The node isn't answering, so the copy can't be checked. Try again once it runs.".into()),
+            None => Err("The FreeBank node isn't answering, so the copy can't be checked. Try again once it runs.".into()),
         }
     }
 
@@ -1556,7 +1556,7 @@ pub fn sweep_removed(app_dir: &Path, datadir: &Path) {
             continue;
         }
         let Some(from) = crate::node::wallet_dirs(datadir).into_iter().map(|d| d.join(&h.wallet)).find(|f| f.exists()) else {
-            h.why = Some("Its wallet file wasn't found where the node keeps wallets.".into());
+            h.why = Some("Its wallet file wasn't found where the FreeBank node keeps wallets.".into());
             kept.push(h);
             continue;
         };

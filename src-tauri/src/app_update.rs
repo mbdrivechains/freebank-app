@@ -432,10 +432,10 @@ fn busy(mgr: &NodeManager) -> Option<String> {
         return Some(what);
     }
     if mgr.install.lock().unwrap().running {
-        return Some("FreeBank's node is being installed.".into());
+        return Some("The FreeBank node is being installed.".into());
     }
     if mgr.update.lock().unwrap().running {
-        return Some("FreeBank's node is being updated.".into());
+        return Some("The FreeBank node is being updated.".into());
     }
     None
 }
@@ -515,7 +515,7 @@ async fn restart_when_free(app: &AppHandle, mgr: &NodeManager, p: &Mutex<Progres
             // A rebuild's end is noticed when the node's status is read; the Node tab does that only while it is open.
             let _ = crate::node::process::status(mgr).await;
             if rebuilding(mgr) {
-                held = Some("FreeBank's node is rebuilding its data.".into());
+                held = Some("The FreeBank node is rebuilding its data.".into());
             }
         }
         set(p, |s| {

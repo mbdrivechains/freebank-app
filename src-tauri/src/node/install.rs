@@ -553,7 +553,7 @@ async fn update(mgr: &Arc<NodeManager>) -> Result<(), String> {
     if running || crate::network::below_min(net, &old) {
         super::process::start(mgr).await?;
     } else {
-        set(&p, |s| s.note = Some("The node was stopped; start it when you're ready.".into()));
+        set(&p, |s| s.note = Some("The FreeBank node was stopped; start it when you're ready.".into()));
     }
     Ok(())
 }

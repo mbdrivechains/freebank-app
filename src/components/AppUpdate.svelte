@@ -133,7 +133,14 @@
         </div>
       {/if}
       {#if startError}<p class="soft-error">{startError}</p>{/if}
-      {#if failed}<p class="soft-error">The update didn't finish: {failed}</p>{/if}
+      {#if failed}
+        <!-- v0.7.11 (ux's FRICTION 39): a way on when the install itself fails, as well as the reason. -->
+        <p class="soft-error" data-testid="app-update-failed">The update didn't finish: {failed}</p>
+        {#if c.page}
+          <p class="hint">You can download FreeBank {c.latest} from its release page and install it yourself.</p>
+          <div class="row-actions"><button class="secondary" on:click={() => openUrl(c?.page ?? "")}>The release page</button></div>
+        {/if}
+      {/if}
     {:else if !notice}
       {#if c?.error && checked}
         <p class="soft-error">{c.error}</p>
@@ -175,7 +182,7 @@
     {#if !notice}
       <p class="muted small">
         FreeBank installs an update only when it carries the signature of FreeBank's release key: the same check it
-        makes before installing the node.
+        makes before installing the FreeBank node.
       </p>
     {/if}
   </div>

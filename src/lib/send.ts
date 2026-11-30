@@ -211,7 +211,7 @@ export const sends = {
       change: 0,
       max: false,
       speed: "next",
-      label: "Your node's default",
+      label: "Your FreeBank node's default",
       expires_in: 300,
     };
     return pwaPrepared;

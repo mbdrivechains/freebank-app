@@ -279,6 +279,13 @@ pub fn update_progress(mgr: State<'_, Mgr>) -> install::InstallProgress {
     mgr.update.lock().unwrap().clone()
 }
 
+/// When the node's chain data last moved aside for a new chain (unix seconds), or None (v0.7.11, ux's FRICTION 40):
+/// Home's card says why the balance went to zero.
+#[tauri::command]
+pub fn node_moved() -> Option<u64> {
+    super::restart::moved_at()
+}
+
 #[tauri::command]
 pub async fn remove_programs(mgr: State<'_, Mgr>) -> Result<process::Removed, String> {
     process::remove_programs(&mgr).await

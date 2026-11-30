@@ -34,6 +34,13 @@ pub fn load_moved(datadir: &Path) {
     MOVED_AT.store(t.unwrap_or(0), Ordering::Relaxed);
 }
 
+/// When this run's data folder's chain data last moved aside (unix seconds), or None if it never did (v0.7.11, ux's
+/// FRICTION 40: Home says why the balance went to zero).
+pub fn moved_at() -> Option<u64> {
+    let t = MOVED_AT.load(Ordering::Relaxed);
+    (t > 0).then_some(t)
+}
+
 /// The old chain's files besides CHAIN_DATA. The eCash block-hash cache goes last: it is how the old chain is told,
 /// so a move cut short is finished at the next start.
 const OLD_CHAIN_TOO: &[&str] = &["peers.dat", "banlist.dat", "fee_estimates.dat", "withdrawalid.dat", "mainblockhash.dat"];
@@ -176,9 +183,9 @@ pub fn settle(mgr: &NodeManager, datadir: &Path) -> Result<Option<String>, Strin
     }
     tidy(datadir);
     let why = if freebank_only {
-        format!("FreeBank on {} started a new chain, so your node syncs it from its first block.", n.name)
+        format!("FreeBank on {} started a new chain, so your FreeBank node syncs it from its first block.", n.name)
     } else {
-        format!("{} started again from its first block, so FreeBank's node starts its chain again too.", n.l1)
+        format!("{} started again from its first block, so the FreeBank node starts its chain again too.", n.l1)
     };
     let said = format!(
         "{} Your wallets keep their keys and addresses; their payments on the old chain count for nothing now and \

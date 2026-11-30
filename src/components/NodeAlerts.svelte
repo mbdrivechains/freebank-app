@@ -1,17 +1,19 @@
 <script lang="ts">
   // Update alerts (v0.7.6, lib/alerts.ts): a node the app uses has a warning, or has stopped adding blocks. On every
   // screen while it holds, with what to do; no dismiss, since a node left behind by a fork stays behind.
+  // v0.7.11 (ux's FRICTION 41-43): a FreeBank node the network's chain left behind (the update check's `needs`) gets
+  // the box at once, headed so, with the Update button in it; its quiet or stalled alert then says nothing more.
   import { createEventDispatcher } from "svelte";
   import { nodeAlerts, type NodeAlert } from "../lib/alerts";
   import { appUpdate } from "../lib/appUpdate";
   import { network } from "../lib/network";
-  import { checkForUpdate, openUrl, quietFor, update, when } from "../lib/node";
+  import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
 
-  const dispatch = createEventDispatcher<{ open: "node" | "about" }>();
+  const dispatch = createEventDispatcher<{ open: "node" | "node-update" | "about" }>();
   const RELEASES = "https://github.com/mbdrivechains/freebank-app/releases";
 
   function whose(a: NodeAlert): string {
-    return a.node === "freebank" ? "FreeBank's node" : `Your ${$network.l1} node`;
+    return a.node === "freebank" ? "Your FreeBank node" : "Your eCash node";
   }
   function title(a: NodeAlert): string {
     if (a.kind === "quiet") return `${whose(a)} has had no new block for ${quietFor(a.hours ?? 2)}`;
@@ -32,27 +34,34 @@
   }
 
   /** The FreeBank node is on a release the network's chain no longer runs on (easynet's new chains). */
-  function leftBehind(a: NodeAlert): boolean {
-    return a.node === "freebank" && !!$update?.needs;
-  }
+  $: behind = !!$update?.needs;
+  // Its own quiet or stalled alert would only repeat the left-behind words (and "no peers to hear of newer ones").
+  $: shownAlerts = behind
+    ? $nodeAlerts.filter((a) => !(a.node === "freebank" && (a.kind === "quiet" || a.kind === "stalled")))
+    : $nodeAlerts;
 </script>
 
-{#if $nodeAlerts.length}
+{#if behind || $nodeAlerts.length}
   <div class="card node-alerts" role="alert" data-testid="node-alerts">
-    {#each $nodeAlerts as a}
+    {#if behind}
+      <p class="alert-title"><strong>FreeBank on {$network.name} moved to a new chain</strong></p>
+      <p data-testid="node-left-behind">
+        The new chain needs FreeBank {$update?.needs} or newer. Your FreeBank node runs {$update?.installed}, so it stays on the old
+        chain, where no new blocks come. Updating moves it to the new chain. Your wallets keep their keys and
+        addresses, but coins and payments on the old chain don't carry over.
+      </p>
+      {#if $update?.available}
+        <p><button on:click={() => dispatch("open", "node-update")} disabled={$nodeUpdating} data-testid="node-left-behind-update">{$nodeUpdating ? "Updating the FreeBank node…" : `Update the FreeBank node to ${$update.latest}`}</button></p>
+      {/if}
+    {/if}
+    {#each shownAlerts as a}
       <p class="alert-title"><strong>{title(a)}</strong></p>
-      {#if (a.kind === "quiet" || a.kind === "stalled") && leftBehind(a)}
-        <p data-testid="node-left-behind">
-          FreeBank on {$network.name} has moved to a new chain, which needs FreeBank {$update?.needs} or newer. This node runs
-          {$update?.installed}, so it stayed on the old chain, where no new blocks come. Updating the node moves it to the
-          new chain. Your wallets keep their keys and addresses, but coins and payments on the old chain don't carry over.
-        </p>
-      {:else if a.kind === "quiet"}
+      {#if a.kind === "quiet"}
         <p data-testid="node-quiet">
           Its newest block, {(a.blocks ?? 0).toLocaleString()}, is from {a.tip_time ? when(a.tip_time) : "hours ago"}.
           {#if !a.peers}
             It has no peers to hear of newer ones from: check that this computer is online. If it is, the network may
-            have moved on to a release this node isn't running.
+            have moved on to a release it isn't running.
           {:else}
             It has {peers(a.peers)}, and none has a newer block: the network may have paused.
           {/if}
@@ -67,7 +76,9 @@
         <p class="said">“{a.text}”</p>
       {/if}
     {/each}
-    {#if $update?.available}
+    {#if behind && $update?.available}
+      <!-- The button above is the way on. -->
+    {:else if $update?.available}
       <p>
         A newer FreeBank node is ready ({$update.latest}).
         <button class="link" on:click={() => dispatch("open", "node")}>Update the FreeBank node on the Node tab</button>

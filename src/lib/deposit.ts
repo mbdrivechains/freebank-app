@@ -29,13 +29,13 @@ export function parseDepositAddress(answer: string): DepositAddress {
   if (m) {
     const [, slot, plain, sum] = m;
     if (Number(slot) !== SLOT) {
-      throw new Error(`The node gave a deposit address for sidechain ${slot}, not FreeBank's (${SLOT}).`);
+      throw new Error(`The FreeBank node gave a deposit address for sidechain ${slot}, not FreeBank's (${SLOT}).`);
     }
-    if (depositChecksum(plain) !== sum) throw new Error("The node's deposit address has a wrong checksum.");
+    if (depositChecksum(plain) !== sum) throw new Error("The FreeBank node's deposit address has a wrong checksum.");
     return { wrapped: t, plain };
   }
   if (/^[1-9A-HJ-NP-Za-km-z]{25,64}$/.test(t)) return { wrapped: `s${SLOT}_${t}_${depositChecksum(t)}`, plain: t };
-  throw new Error("The node's answer isn't a deposit address.");
+  throw new Error("The FreeBank node's answer isn't a deposit address.");
 }
 
 /** A new deposit address from the node's wallet. */

@@ -85,7 +85,7 @@
     removing = null;
     try {
       await walletForget(name);
-      note = `${l} is off the list. It stays open until your node restarts, and its file stays where it is.`;
+      note = `${l} is off the list. It stays open until your FreeBank node restarts, and its file stays where it is.`;
     } catch (e) {
       error = say(e);
     }
@@ -135,10 +135,10 @@
         <p class="hint">
           A new wallet from your same recovery words, with your wallet passphrase.
           {#if external}
-            Your node stops once to finish it: it was started by another program, so start it again there, and FreeBank
+            Your FreeBank node stops once to finish it: it was started by another program, so start it again there, and FreeBank
             carries on.
           {:else}
-            FreeBank restarts its node once to finish it (a minute or two).
+            The FreeBank node restarts once to finish it (a minute or two).
           {/if}
         </p>
         <label>
@@ -147,7 +147,7 @@
         </label>
       {:else}
         <p class="hint">
-          A FreeBank wallet file (a backup, BitWindow's FreeBank, another node). FreeBank copies it into your node's wallet
+          A FreeBank wallet file (a backup, BitWindow's FreeBank, another node). FreeBank copies it into your FreeBank node's wallet
           folder and opens it there; it keeps its own passphrase, and your words don't cover it.
         </p>
         <input class="wl-file" type="file" bind:this={fileInput} on:change={pick} />
@@ -159,7 +159,7 @@
       <div class="row-actions">
         <button type="button" class="secondary" on:click={() => (adding = "")}>Cancel</button>
         <button type="submit" disabled={busy || !label.trim() || (adding === "words" ? !pass : !fileData)}>
-          {busy ? (adding === "words" ? (external ? "Adding… start your node again when it stops" : "Adding… your node restarts") : "Opening…") : "Add"}
+          {busy ? (adding === "words" ? (external ? "Adding… start your FreeBank node again when it stops" : "Adding… your FreeBank node restarts") : "Opening…") : "Add"}
         </button>
       </div>
     </form>

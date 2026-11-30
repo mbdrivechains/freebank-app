@@ -109,6 +109,9 @@ pub struct Network {
     pub name: &'static str,
     /// What the screens call its eCash chain.
     pub l1: &'static str,
+    /// How long a payment waits for its FreeBank block, in words (v0.7.11, ux's FRICTION 9: easynet's came 13 to 44
+    /// minutes apart, not ten).
+    pub block_wait: &'static str,
     /// Offered by the network switch (mainnet: from fork day).
     pub ready: bool,
     /// FreeBank's own chain runs on this network. False: only the eCash wallet works (v0.7.5, eCash's mainnet while FreeBank
@@ -198,6 +201,7 @@ pub static BETA: Network = Network {
     id: "beta",
     name: "Beta",
     l1: "eCash beta",
+    block_wait: "about ten minutes",
     ready: true,
     freebank_on: true,
     closed: Some("26 October 2026"),
@@ -336,6 +340,7 @@ pub static EASYNET: Network = Network {
     id: "easynet",
     name: "easynet",
     l1: "easynet",
+    block_wait: "usually 10 to 40 minutes",
     ready: true,
     freebank_on: true,
     closed: None,
@@ -378,6 +383,7 @@ pub static MAINNET: Network = Network {
     id: "mainnet",
     name: "Mainnet",
     l1: "eCash",
+    block_wait: "about ten minutes",
     // v0.7.5: offered, with only the eCash wallet working while FreeBank isn't open on eCash's mainnet.
     ready: true,
     freebank_on: false,
@@ -574,8 +580,9 @@ pub fn too_old(n: &Network, tag: &str) -> String {
 
 fn too_old_in(n: &Network, c: Option<&Chain>, tag: &str) -> String {
     format!(
-        "FreeBank on {} started a new chain on {}, and your node is {}. Update the node: the new one starts by itself, and \
-         the old chain's data moves aside.",
+        "FreeBank on {} started a new chain on {}, and your FreeBank node is {}. Update the FreeBank node: the new one starts by itself, and \
+         the old chain's data moves aside. Your wallets keep their keys and addresses, but coins and payments on the old \
+         chain don't carry over.",
         n.name,
         min_tag_in(n, c).as_deref().unwrap_or("a newer release"),
         tag
@@ -757,6 +764,8 @@ pub struct Info {
     pub id: &'static str,
     pub name: &'static str,
     pub l1: &'static str,
+    /// How long a payment waits for its FreeBank block, in words.
+    pub block_wait: &'static str,
     pub explorer: Option<&'static str>,
     /// The network has a faucet (`faucet_ask`).
     pub faucet: bool,
@@ -781,6 +790,7 @@ fn info_for(n: &'static Network) -> Info {
         id: n.id,
         name: n.name,
         l1: n.l1,
+        block_wait: n.block_wait,
         explorer: n.explorer,
         faucet: n.faucet.is_some(),
         stack: n.stack.is_some(),
@@ -830,7 +840,7 @@ pub fn busy_with(mgr: &crate::node::NodeManager) -> Option<&'static str> {
     } else if mgr.app_updating.load(std::sync::atomic::Ordering::SeqCst) {
         Some("The FreeBank app is updating itself. Let it finish first.")
     } else if crate::stack::installing() {
-        Some("The eCash node is being installed. Let it finish, or stop and delete it (Settings, Node & connection), first.")
+        Some("The eCash node is being installed. Let it finish, or stop and delete it (Settings, Network), first.")
     } else if crate::recovery::job::progress().running {
         Some("FreeBank is working on your wallet (its passphrase, words or a restore). Let it finish first.")
     } else {
@@ -955,7 +965,7 @@ mod tests {
         assert!(below_min(&EASYNET, "v0.3.5"), "outside the line counts as older");
         assert!(!below_min(&BETA, "v0.2.16") && !below_min(&MAINNET, "v1.0.0"), "no oldest release there");
         let said = too_old(&EASYNET, "v1.2.2");
-        assert!(said.starts_with("FreeBank on easynet started a new chain on v1.2.3, and your node is v1.2.2."), "{said}");
+        assert!(said.starts_with("FreeBank on easynet started a new chain on v1.2.3, and your FreeBank node is v1.2.2."), "{said}");
         assert_eq!(EASYNET.fb_magic, Some([0xfb, 0x4b, 0xea, 0x09]));
     }
 
@@ -1032,7 +1042,7 @@ mod tests {
         assert_eq!((needs_in(&EASYNET, Some(&now), "v1.2.4"), needs_in(&EASYNET, Some(&now), "v1.2.8")), (None, None));
         assert_eq!(needs_in(&MAINNET, None, "v1.2.3"), None);
         let said = too_old_in(&EASYNET, Some(&now), "v1.2.3");
-        assert!(said.starts_with("FreeBank on easynet started a new chain on v1.2.4, and your node is v1.2.3."), "{said}");
+        assert!(said.starts_with("FreeBank on easynet started a new chain on v1.2.4, and your FreeBank node is v1.2.3."), "{said}");
         // Only easynet reads chain files: elsewhere nothing is taken, and the built-in stays.
         assert!(reads_chain_file(&EASYNET) && !reads_chain_file(&MAINNET) && !reads_chain_file(&BETA));
         assert_eq!(take_chain(&MAINNET, ch(0x0a, "v1.2.4")), Ok(false));

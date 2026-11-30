@@ -7,6 +7,7 @@
   import { noteUnit } from "../lib/grams";
   import { autoAttestOff, autoAttestOn, housesDue, type HouseDue } from "../lib/houses";
   import { nice } from "../lib/errors";
+  import { network } from "../lib/network";
   import { showReceipt } from "../lib/receipts";
   import { withUnlock } from "../lib/wallet";
 
@@ -39,7 +40,7 @@
         await listen<{ id: number; name: string; txid?: string; error?: string }>("house-attested", (e) => {
           const h = e.payload;
           if (h.txid) showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)` });
-          else error = `${h.name ?? `House #${h.id}`} couldn't attest automatically: ${h.error ?? "the node refused it"}. Try Attest now.`;
+          else error = `${h.name ?? `House #${h.id}`} couldn't attest automatically: ${h.error ?? "the FreeBank node refused it"}. Try Attest now.`;
           load();
         }),
         await listen<{ why: string }>("auto-attest-off", (e) => {
@@ -61,7 +62,7 @@
       // One op per house per block: an attestation sent while another is pooled is refused (the walk, 11-08).
       const fresh = await fbCall("listunspent", [0, 0]).catch(() => []);
       if (Array.isArray(fresh) && fresh.length > 0) {
-        error = "Your wallet has a payment still waiting for a block. Attest after the next block (about ten minutes).";
+        error = `Your wallet has a payment still waiting for a block. Attest after the next block (${$network.block_wait}).`;
         return;
       }
       const what = $noteUnit === "mg" ? "till" : "reserves";

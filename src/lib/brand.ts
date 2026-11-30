@@ -53,7 +53,7 @@ export const CONN_PRESETS: ConnPreset[] = [
     label: "My node · Tailscale",
     hostPlaceholder: "100.x.y.z",
     defaultHost: "100.",
-    help: "Remote-control your own node over your private Tailscale network — e.g. from a laptop while travelling. Enter the node's Tailscale IP (100.x.y.z). Your keys never leave the node.",
+    help: "Remote-control your own node over your private Tailscale network — e.g. from a laptop while travelling. Enter the FreeBank node's Tailscale IP (100.x.y.z). Your keys never leave the FreeBank node.",
     works: true,
   },
   {
@@ -61,7 +61,7 @@ export const CONN_PRESETS: ConnPreset[] = [
     label: "My node · Tor",
     hostPlaceholder: "xxxxxxxx.onion",
     defaultHost: "",
-    help: "Reach your node over Tor. Needs the desktop app plus a local Tor SOCKS proxy — the browser PWA cannot dial .onion directly. Transport not wired in this build yet.",
+    help: "Reach your FreeBank node over Tor. Needs the desktop app plus a local Tor SOCKS proxy — the browser PWA cannot dial .onion directly. Transport not wired in this build yet.",
     works: false,
   },
   {

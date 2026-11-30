@@ -1,6 +1,12 @@
 // Errors from the node, for every screen. The Rust commands (and the PWA's fetch path) pass the node's
 // JSON-RPC errors on as "RPC error <code>: <message>" (RpcError::for_ui), so a screen can act on the code.
 
+import { get } from "svelte/store";
+import { network } from "./network";
+
+/** How long the next block takes on this network, in words ("about ten minutes"; easynet's "usually 10 to 40 minutes"). */
+const wait = () => get(network).block_wait;
+
 /** Core's JSON-RPC error codes the app acts on. */
 export const RPC = {
   KEYPOOL_RAN_OUT: -12, // a locked wallet can't refill its keys (getnewaddress): unlocking fixes it
@@ -36,7 +42,7 @@ export function nice(e: unknown): string {
   if (isCancelled(e)) return "";
   const m = String(e).replace(/^Error: /, "");
   if (/Loading|Verifying|Rewinding|warm|still starting|-28/i.test(m)) {
-    return "Your node is still starting. This screen fills in once it's ready.";
+    return "Your FreeBank node is still starting. This screen fills in once it's ready.";
   }
   if (/Request failed|error sending request|Connection refused|RPC not configured|busy; try again/i.test(m)) {
     return "Your FreeBank node isn't answering. It may be stopped or still starting; the Node tab shows which.";
@@ -46,7 +52,7 @@ export function nice(e: unknown): string {
   }
   // One change per house per block (node v1.2.1: a rate post sent while another op on the house waits is refused).
   if (/op for this house is pending/i.test(m)) {
-    return "Another action on this house is waiting for a block. Try again after the next block (about ten minutes). Nothing was sent.";
+    return `Another action on this house is waiting for a block. Try again after the next block (${wait()}). Nothing was sent.`;
   }
   // The node's own refusal of a credit op the mempool won't take (FreeBank's release after v1.2.1 returns
   // "Refused: <reason>" and frees the coins at once): usually another op on the same house, note or bill is waiting.
@@ -54,7 +60,7 @@ export function nice(e: unknown): string {
     const r = /Refused:\s*(house-op-in-mempool|house-slot-op-in-mempool|bill-op-in-mempool|note-op-in-mempool|swap-op-pending)/i.exec(m);
     if (r) {
       const what = /bill/.test(r[1]) ? "this bill" : /note/.test(r[1]) ? "these notes" : /swap/.test(r[1]) ? "this swap" : "this house";
-      return `Another action on ${what} is waiting for a block. Try again after the next block (about ten minutes). Nothing was sent.`;
+      return `Another action on ${what} is waiting for a block. Try again after the next block (${wait()}). Nothing was sent.`;
     }
   }
   // v0.7.9: a failed house pays out once its loan book is empty (node v1.2.8, TG-2). These four wordings are an
@@ -66,10 +72,10 @@ export function nice(e: unknown): string {
       return `Before this claim can pay, ${which} must be collected into the failed house's escrow, so its bond counts for holders. Collect it first (a transaction with its own small fee), then claim after the next block. Nothing was sent.`;
     }
     if (/was still in the failed house's loan book/.test(m)) {
-      return `Before paying out, this claim collected ${which} into the failed house's escrow, so its bond counts for holders. That used the claim's fee. Claim again after the next block (about ten minutes).`;
+      return `Before paying out, this claim collected ${which} into the failed house's escrow, so its bond counts for holders. That used the claim's fee. Claim again after the next block (${wait()}).`;
     }
     if (/is waiting for a block: run the payout again/.test(m)) {
-      return "A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Claim again after the next block (about ten minutes), so the payout counts that money. Nothing was sent.";
+      return `A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Claim again after the next block (${wait()}), so the payout counts that money. Nothing was sent.`;
     }
     if (/The failed house is still collecting its loan book/.test(m)) {
       const out = [...m.matchAll(/(\d+) \((ready now|from block (\d+))\)/g)].map((b) =>
@@ -142,7 +148,7 @@ export function nice(e: unknown): string {
     return "This house's notes can only go to its members, and that address isn't one.";
   }
   if (/bad-house-redeem-only/.test(m)) {
-    return "This house's notes pass only between the house and their holder: demand them instead (or redeem them, if your node holds the house's keys).";
+    return "This house's notes pass only between the house and their holder: demand them instead (or redeem them, if your FreeBank node holds the house's keys).";
   }
   if (/member op for this house is already in the mempool/i.test(m)) {
     return "A house's members can change once a block. Try again after the next block.";

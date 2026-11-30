@@ -303,7 +303,7 @@ fn words(heights: &[u64]) -> String {
     let list = heights.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", ");
     let (which, it) = if heights.len() == 1 { (format!("block {list}"), "it") } else { (format!("blocks {list}"), "them") };
     format!(
-        "FreeBank's node had marked {which} as bad while its eCash node was behind (after an unclean stop, such as a \
+        "The FreeBank node had marked {which} as bad while its eCash node was behind (after an unclean stop, such as a \
          power cut). Once the eCash node caught up, FreeBank checked {it} again."
     )
 }
@@ -311,7 +311,7 @@ fn words(heights: &[u64]) -> String {
 fn words_release(heights: &[u64], tag: &str) -> String {
     let list = heights.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", ");
     let (which, it) = if heights.len() == 1 { (format!("block {list}"), "it") } else { (format!("blocks {list}"), "them") };
-    format!("An earlier release of FreeBank's node had refused {which}, and the node kept refusing {it} after the update. FreeBank had {tag} check {it} again, and {tag} took {it}.")
+    format!("An earlier release of the FreeBank node had refused {which}, and the FreeBank node kept refusing {it} after the update. FreeBank had {tag} check {it} again, and {tag} took {it}.")
 }
 
 #[cfg(test)]

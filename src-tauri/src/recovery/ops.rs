@@ -402,10 +402,10 @@ pub(crate) async fn move_coins(c: &mut FreeBankClient) -> Result<Moved, String> 
         return Err("Nothing to move: all your coins are on addresses your recovery words cover.".into());
     }
     let to = c.call_ui("getnewaddress", vec![json!(""), json!("legacy")]).await?;
-    let to = to.as_str().ok_or("Your node didn't give a new address.")?.to_string();
+    let to = to.as_str().ok_or("Your FreeBank node didn't give a new address.")?.to_string();
     let a = c.call_ui("getaddressinfo", vec![json!(to)]).await?;
     if current.is_none() || a["hdmasterkeyid"].as_str().map(String::from) != current {
-        return Err("Your node's new address isn't from your recovery words' seed, so nothing was moved.".into());
+        return Err("Your FreeBank node's new address isn't from your recovery words' seed, so nothing was moved.".into());
     }
     let inputs: Vec<Value> = old.picked.iter().map(|u| json!({"txid": u["txid"], "vout": u["vout"]})).collect();
     let raw = c
@@ -418,7 +418,7 @@ pub(crate) async fn move_coins(c: &mut FreeBankClient) -> Result<Moved, String> 
             vec![raw, json!({"subtractFeeFromOutputs": [0], "feeRate": rate})],
         )
         .await?;
-    let hex = funded["hex"].as_str().ok_or("Your node didn't build the transaction.")?.to_string();
+    let hex = funded["hex"].as_str().ok_or("Your FreeBank node didn't build the transaction.")?.to_string();
     let fee = sats(&funded["fee"]);
     // Only the chosen coins go in, and everything but the fee comes out at the new address.
     let tx = c.call_ui("decoderawtransaction", vec![json!(hex)]).await?;
@@ -434,7 +434,7 @@ pub(crate) async fn move_coins(c: &mut FreeBankClient) -> Result<Moved, String> 
     let vout = tx["vout"].as_array().cloned().unwrap_or_default();
     let pays_to = vout.first().map(|o| o["scriptPubKey"]["addresses"] == json!([to]));
     if vin != chosen || vout.len() != 1 || pays_to != Some(true) || sats(&vout[0]["value"]) != old.total - fee {
-        return Err("Your node built a different transaction than FreeBank asked for, so nothing was sent.".into());
+        return Err("Your FreeBank node built a different transaction than FreeBank asked for, so nothing was sent.".into());
     }
     if fee <= 0 || fee * 10 > old.total {
         return Err(format!(

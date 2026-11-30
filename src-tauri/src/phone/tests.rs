@@ -1076,7 +1076,7 @@ async fn history_is_newest_first() {
     let r = ask(&mut h, &mut sim, 1, 1, "history", json!({"count": 10})).await;
     let list = r["ok"].as_array().unwrap();
     let txids: Vec<&str> = list.iter().map(|t| t["txid"].as_str().unwrap()).collect();
-    assert_eq!(txids, ["cc", "bb", "aa"], "the node lists oldest first; the phone gets newest first");
+    assert_eq!(txids, ["cc", "bb", "aa"], "the FreeBank node lists oldest first; the phone gets newest first");
     let times: Vec<u64> = list.iter().map(|t| t["time"].as_u64().unwrap()).collect();
     assert!(times.windows(2).all(|w| w[0] >= w[1]));
     assert_eq!(list[1], json!({"txid": "bb", "category": "send", "amount": -0.2, "confirmations": 2, "time": 6, "address": "Xdef"}));
@@ -1732,7 +1732,7 @@ async fn an_empty_wallet_on_confirm_tells_the_phone() {
     let e = h.phone.confirm_send(&confirm, true, pass(PASS)).await.unwrap_err();
     assert_eq!(e, NOT_ENOUGH);
     assert!(!h.rpc.unlocked());
-    assert!(h.phone.held().is_empty(), "the node refused it: it is answered");
+    assert!(h.phone.held().is_empty(), "the FreeBank node refused it: it is answered");
     assert_eq!(sim.open(&h.next().await["d"]), json!({"id": 4, "pending": confirm, "err": NOT_ENOUGH}));
 }
 
@@ -1878,7 +1878,7 @@ async fn host_command(phone: &Arc<Phone>, line: &str, pass_file: Option<&str>) -
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let ok = tokio::process::Command::new("bash").arg("-c").arg(&restart).status().await.map_err(|e| e.to_string())?;
                 if !ok.success() {
-                    return Err("the node didn't start again".into());
+                    return Err("the FreeBank node didn't start again".into());
                 }
                 let chain = crate::seed::Chain::from_name(c.call_fresh_typed("getblockchaininfo", vec![]).await.map_err(|e| e.to_string())?["chain"].as_str().unwrap_or("main"))?;
                 let wif = crate::seed::wif(&hd, chain);
@@ -1951,7 +1951,7 @@ impl super::hosted::Maker for ExternalMaker {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let ok = tokio::process::Command::new("bash").arg("-c").arg(&self.restart).status().await.map_err(|e| e.to_string())?;
                 if !ok.success() {
-                    return Err("the node didn't start again".into());
+                    return Err("the FreeBank node didn't start again".into());
                 }
                 eprintln!("hosted maker: {name} encrypted; the node restarted");
             }
@@ -2989,7 +2989,7 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
     assert_eq!(cost("mintnote", json!([1, 1_500, 0.001, TO]), &f), 165_000 + fee);
     assert_eq!(cost("redeemnote", json!([1, 9_000, 0.001]), &f), 2_000 + fee);
     assert_eq!(cost("demandnote", json!([1, 9_000, 0.001]), &f), 2_000 + fee);
-    assert_eq!(cost("demandnote", json!([1, 9_000]), &f), 2_000 + fee, "the node's default fee");
+    assert_eq!(cost("demandnote", json!([1, 9_000]), &f), 2_000 + fee, "the FreeBank node's default fee");
     assert_eq!(cost("demandnote", json!([1, 9_000, 0.001, TO]), &f), 990_000 + 2_000 + fee);
     assert_eq!(cost("demandnote", json!([1, 9_000, 0.001, TO]), &CreditFacts { price: None, ..f.clone() }), u64::MAX);
     // A token's pool: what goes in, at the pool's price; the fee is the node's default when left out.
@@ -3005,7 +3005,7 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
     // With max_sats (node v1.1.0) the sECX side is bounded: the token's worth and that bound count; 0 is no bound.
     assert_eq!(cost("addtokenliquidity", json!([T, 10_000, 0.001, 1_107_312]), &f), 1_100_000 + 1_107_312 + fee);
     assert_eq!(cost("addtokenliquidity", json!([T, 10_000, 0.001, 0]), &f), u64::MAX);
-    assert_eq!(cost("addtokenliquidity", json!([T, 10_000, 0.001, "1107312"]), &f), u64::MAX, "the node refuses a string");
+    assert_eq!(cost("addtokenliquidity", json!([T, 10_000, 0.001, "1107312"]), &f), u64::MAX, "the FreeBank node refuses a string");
     assert_eq!(
         pay("addtokenliquidity", json!([T, 10_000, 0.001, 1_107_312]), &f).1,
         Approve::Action { text: "Add 10000 units of USDX and at most 0.01107312 sECX to its pool".into(), sats: Some(2_307_312) }
@@ -3026,7 +3026,7 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
     assert_eq!(pay("sendissued", json!([T, 5_000, TO]), &f).1, Approve::Action { text: format!("Send 5000 units of USDX to {TO}"), sats: None });
     // v0.7.5: a protest and a claim cost only their fee.
     assert_eq!(pay("protestnote", json!([1, 0.001]), &f).1, Approve::Action { text: "Protest the unpaid demand on house #1's notes".into(), sats: Some(fee) });
-    assert_eq!(cost("protestnote", json!([1]), &f), fee, "the node's default fee");
+    assert_eq!(cost("protestnote", json!([1]), &f), fee, "the FreeBank node's default fee");
     assert_eq!(
         pay("claimnote", json!([1, 25_000, 0.001]), &f).1,
         Approve::Action { text: "Claim 25.000 g of house #1's notes from its escrow".into(), sats: Some(fee) }
@@ -3053,7 +3053,7 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
     assert_eq!(
         pay("issuebill", json!(["00", 0.0005, 0.001, 900, 1008, 0.001]), &f).1,
         Approve::Action { text: "Issue a bill for ? g, bonded with 0.001 sECX".into(), sats: Some(200_000) },
-        "a face that isn't whole mg is shown as unknown (the node refuses it)"
+        "a face that isn't whole mg is shown as unknown (the FreeBank node refuses it)"
     );
     let bill = CreditFacts { bill: Some(50_000), ..f.clone() };
     assert_eq!(cost("endorsebill", json!([4, "02ab", 0.001]), &bill), 5_500_000 + fee);
@@ -3061,7 +3061,7 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
     assert_eq!(cost("retirebill", json!([4, 0.001]), &bill), 5_527_500 + fee);
     assert_eq!(cost("retirebill", json!([4, 0.001, 20_000]), &bill), 5_527_500 + fee, "in notes or sECX, the face leaves");
     assert_eq!(cost("retirebill", json!([4, 0.001, 0, 0]), &bill), 5_500_000 + fee, "margin 0 names the ask exactly");
-    assert_eq!(cost("retirebill", json!([4, 0.001, 0, 9_999]), &bill), 6_875_000 + fee, "the node's ceiling, 2,500");
+    assert_eq!(cost("retirebill", json!([4, 0.001, 0, 9_999]), &bill), 6_875_000 + fee, "the FreeBank node's ceiling, 2,500");
     assert_eq!(
         pay("retirebill", json!([4, 0.001]), &bill).1,
         Approve::Action {

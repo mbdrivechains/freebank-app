@@ -579,7 +579,7 @@
       </p>
       {#if prot && !prot.node_is_ours}
         <Notice kind="error" dismissible={false}>
-          Your node was started by another program, so FreeBank can't restart it with a new wallet. Stop it there first.
+          Your FreeBank node was started by another program, so FreeBank can't restart it with a new wallet. Stop it there first.
         </Notice>
       {/if}
       <div class="row-actions">
@@ -734,7 +734,7 @@
           <button on:click={afterFailure}>{request.kind === "restore-file" ? "Close" : "Back"}</button>
         </div>
       {:else}
-        <p class="hint">This can take a few minutes. FreeBank's node restarts along the way.</p>
+        <p class="hint">This can take a few minutes. The FreeBank node restarts along the way.</p>
       {/if}
     {:else if step === "unlock-words"}
       <p class="wf-lede">Enter your wallet passphrase to see your recovery words, then check three of them.</p>
@@ -797,7 +797,7 @@
         <p class="wf-lede">
           {prog.kind === "restore-file" ? "Your backup is in place" : "Your wallet has your recovery words"}, and FreeBank
           looked through the chain for its coins{prog.scan_to != null ? `, up to block ${prog.scan_to.toLocaleString()}` : ""}.
-          Coins still arriving show up as your node catches up.
+          Coins still arriving show up as your FreeBank node catches up.
         </p>
         {#if prog.moved_aside}
           <p class="hint">Your previous wallet is kept at <span class="mono"><PathText path={prog.moved_aside} /></span></p>
@@ -828,9 +828,9 @@
       <!-- A backup is of FreeBank's wallet file: none where FreeBank isn't open (v0.7.5); the words are the whole wallet. -->
       {#if prot?.protected && request.kind !== "confirm-words" && $network.freebank_on}
         <div class="wf-box">
-          <strong>Back up your wallet</strong>
+          <strong>Keep a backup file too</strong>
           <span>
-            A backup keeps your notes, labels and history too.{#if !prot.new_wallet && request.kind !== "restore-file"}{" "}Your
+            Your {WORD_COUNT} words bring back your coins. A backup file also keeps your notes, labels and history.{#if !prot.new_wallet && request.kind !== "restore-file"}{" "}Your
               wallet got a new seed just now, so backups made before today don't cover the addresses it gives from now
               on.{/if}
           </span>

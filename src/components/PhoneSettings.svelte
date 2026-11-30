@@ -446,7 +446,7 @@
   <h3>Phone</h3>
   <p class="muted small">
     Use this wallet from your phone's browser. The phone talks to this computer through public Nostr relays, which
-    only pass sealed messages along: nobody hosts the link, and your keys stay on your node. A phone can see your
+    only pass sealed messages along: nobody hosts the link, and your keys stay on your FreeBank node. A phone can see your
     balance and history, get an address, and send up to its daily limit. Anything above that waits for you here.
   </p>
 
@@ -598,7 +598,7 @@
           <div class="phone-head">
             <strong>{h.name}</strong>
             {#if h.online}<span class="pill pill-ok">connected</span>{/if}
-            <span class="pill">{h.remove ? "deleting at the node's next start" : HOSTED_STEP[h.step]}</span>
+            <span class="pill">{h.remove ? "deleting at the FreeBank node's next start" : HOSTED_STEP[h.step]}</span>
           </div>
           <span class="muted small">
             {h.house_name || `House #${h.house}`} · invited by {h.by} {when(h.added)} · last seen {when(h.last_seen)}
@@ -618,11 +618,11 @@
               <div class="confirm-box">
                 <p>
                   {#if h.step === "moved" && h.empty}
-                    {h.name}'s money is on their own computer, and this copy holds nothing. Delete it? At the node's
+                    {h.name}'s money is on their own computer, and this copy holds nothing. Delete it? At the FreeBank node's
                     next start the wallet file and its passphrase are deleted.
                   {:else}
                     {h.name}'s money is still in this wallet: deleted here, their phone can't use it, and only their
-                    recovery words bring it back. At the node's next start the file moves aside, with its passphrase,
+                    recovery words bring it back. At the FreeBank node's next start the file moves aside, with its passphrase,
                     into this app's folder.
                   {/if}
                 </p>
@@ -645,7 +645,7 @@
       {#if !keep.asked}
         <p><strong>Keep your phone connected when FreeBank is closed?</strong></p>
         <p class="hint">
-          The window closes, but a small background part of FreeBank keeps the node and the phone link running while
+          The window closes, but a small background part of FreeBank keeps the FreeBank node and the phone link running while
           this computer is on and awake (asleep, your phone shows "Desktop offline"). Nothing can wait for you then: a
           send over the limit is refused, and the phone says to open FreeBank. With phone sends on, your wallet
           passphrase stays in that part's memory too (never on disk).
@@ -660,7 +660,7 @@
           <span>Keep my phone connected when FreeBank is closed</span>
         </label>
         <p class="hint">
-          A small background part of FreeBank keeps the node and the phone link running while this computer is on and
+          A small background part of FreeBank keeps the FreeBank node and the phone link running while this computer is on and
           awake; with phone sends on, it keeps your passphrase in memory too. Opening FreeBank takes the phone back. To
           stop it all, close FreeBank with "Stop everything and close".
         </p>
@@ -671,7 +671,7 @@
           </label>
           <p class="hint">
             Your phone reaches FreeBank whenever this computer is on, awake and logged in, even if you haven't opened
-            FreeBank since: the node starts when your phone asks (usually within a minute or two) and, until you open
+            FreeBank since: the FreeBank node starts when your phone asks (usually within a minute or two) and, until you open
             FreeBank, stops again after half an hour without it. Until then a phone can see your balance and history and
             get an address; it can send within its limit only if your wallet has no passphrase.
           </p>
@@ -680,8 +680,8 @@
       {#if keep.took_back}<p class="hint">Your phone stayed connected while FreeBank was closed, from {when(keep.took_back)}.</p>{/if}
       {#if keep.take_back_error}<p class="soft-error">{keep.take_back_error}</p>{/if}
       {#if keepRestart}
-        <p class="hint">Your node started before this was on, so it would still stop when you close FreeBank. Restart it to keep it running.</p>
-        <button class="secondary" on:click={restartNode} disabled={keepBusy}>{keepBusy ? "Restarting…" : "Restart the node"}</button>
+        <p class="hint">Your FreeBank node started before this was on, so it would still stop when you close FreeBank. Restart it to keep it running.</p>
+        <button class="secondary" on:click={restartNode} disabled={keepBusy}>{keepBusy ? "Restarting…" : "Restart the FreeBank node"}</button>
       {/if}
       {#if keepNote}<p class="hint">{keepNote}</p>{/if}
     </div>
@@ -735,7 +735,7 @@
       </label>
       <p class="hint">
         Once this computer's payments in a day come to more than the amount, your phone approves the next one with Face
-        ID. It guards FreeBank, not the node directly.
+        ID. It guards the app, not the FreeBank node directly.
         {#if !approveMore}<button class="link-btn inline" on:click={() => (approveMore = true)}>More</button>{/if}
       </p>
       {#if approveMore}
@@ -747,7 +747,7 @@
           words turn it off a day later; your phones can cancel that while FreeBank is open on them.
         </p>
         <p class="hint">
-          Someone with this computer and your wallet passphrase could still use the node directly, copy the wallet, or
+          Someone with this computer and your wallet passphrase could still use the FreeBank node directly, copy the wallet, or
           change FreeBank's files or this computer's clock. A phone still pays within its own daily limit without asking.
         </p>
       {/if}

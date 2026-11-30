@@ -83,7 +83,7 @@
     <button class="link-btn" on:click={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>
   </div>
   <p class="muted small">
-    FreeBank checks your wallet's passphrase, which ports your node opens, the wallet backups it made, the node's
+    FreeBank checks your wallet's passphrase, which ports your FreeBank node opens, the wallet backups it made, the FreeBank node's
     program, and who else can read your keys. It only looks; it never changes anything by itself.
   </p>
   {#if summary}

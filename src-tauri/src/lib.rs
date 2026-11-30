@@ -342,6 +342,7 @@ pub fn run() {
             node::commands::update_check,
             node::commands::update_start,
             node::commands::update_progress,
+            node::commands::node_moved,
             node::commands::remove_programs,
             node::commands::delete_chain_data,
             node::commands::obliterate_plan,

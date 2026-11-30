@@ -207,7 +207,7 @@ pub const ERR_RESTARTED: &str = "the desktop app restarted; nothing was sent";
 pub const ERR_NOT_ENCRYPTED: &str =
     "This wallet has no passphrase, so phones already send up to their daily limit without one.";
 pub const ERR_WRONG_PASSPHRASE: &str = "That isn't the wallet's passphrase.";
-pub const ERR_MAY_HAVE_GONE: &str = "Your desktop's node didn't answer after it was handed this payment, so it may have \
+pub const ERR_MAY_HAVE_GONE: &str = "Your desktop's FreeBank node didn't answer after it was handed this payment, so it may have \
                                      gone out. Check History before trying again.";
 
 pub const EV_PAIR: &str = "phone-pair-request";
@@ -685,7 +685,7 @@ impl Pending {
             },
             Kind::NoteRedeem => Approve::Action {
                 text: format!(
-                    "Redeem {notes} of {house}'s notes (a phone's request). This pays only if this node holds the \
+                    "Redeem {notes} of {house}'s notes (a phone's request). This pays only if this FreeBank node holds the \
                      house's keys; without them the notes are burned and nothing is paid."
                 ),
                 sats: Some(self.cost()),

@@ -23,7 +23,7 @@ pub struct NoteLock {
 }
 
 pub(crate) const LOCK_WENT_OUT: &str = "This lock is on chain already: the house's token backing shows it.";
-pub(crate) const LOCK_MAY_HAVE_GONE: &str = "Your node didn't answer after FreeBank handed it this lock, so it may have gone out. Check the house's token backing before making another lock.";
+pub(crate) const LOCK_MAY_HAVE_GONE: &str = "Your FreeBank node didn't answer after FreeBank handed it this lock, so it may have gone out. Check the house's token backing before making another lock.";
 pub(crate) const LOCK_COINS_MOVED: &str = "The float's notes moved since this lock was made (a payout or a sweep): make a new lock on the mint's server.";
 pub(crate) const LOCK_WAITING: &str = "A lock of this house is already waiting for a block. Wait for it, and check the house's token backing before making another.";
 
@@ -118,7 +118,7 @@ pub async fn netting_sign(client: State<'_, ClientState>, house: u32, round: Str
     }
 }
 
-pub(crate) const NET_MAY_HAVE_GONE: &str = "This round may have gone out already (signed before, or your node didn't answer after it was sent). Check your recent payments and your house's notes before signing it again.";
+pub(crate) const NET_MAY_HAVE_GONE: &str = "This round may have gone out already (signed before, or your FreeBank node didn't answer after it was sent). Check your recent payments and your house's notes before signing it again.";
 
 /// Relay takes a round's transaction up to 100,000 bytes; the round carries that and each house's part beside it.
 const MAX_ROUND: usize = 250_000;

@@ -90,6 +90,8 @@ export interface NodeProgress {
   log_line: string | null;
   /** The node is rebuilding its data with -reindex, once, for a new release. */
   reindexing: boolean;
+  /** v0.7.11: a start waiting for the eCash node after an unclean stop, in words. */
+  waiting?: string | null;
 }
 
 export interface Peer {
@@ -262,6 +264,8 @@ export type SetTagResult = "restarted" | "external" | "saved";
 // Shared by the footer, the Node tab and Settings.
 export const versions = writable<Versions | null>(null);
 export const update = writable<UpdateInfo | null>(null);
+/** The start screen is updating the FreeBank node (v0.7.11): the red box's button says so too. */
+export const nodeUpdating = writable(false);
 
 export async function checkForUpdate(force = false): Promise<UpdateInfo | null> {
   try {
@@ -338,6 +342,8 @@ export const node = {
   setTag: (tag: string) => tauriInvoke("node_set_tag", { tag }) as Promise<SetTagResult>,
   updateStart: () => tauriInvoke("update_start") as Promise<void>,
   updateProgress: () => tauriInvoke("update_progress") as Promise<InstallProgress>,
+  /** When the chain data last moved aside for a new chain (unix seconds), or null (v0.7.11, Home's card). */
+  moved: () => tauriInvoke("node_moved") as Promise<number | null>,
   removePrograms: () => tauriInvoke("remove_programs") as Promise<Removed>,
   deleteChainData: () => tauriInvoke("delete_chain_data") as Promise<void>,
   obliteratePlan: () => tauriInvoke("obliterate_plan") as Promise<ObliteratePlan>,

@@ -36,7 +36,7 @@ pub(crate) fn stopped_uncleanly(datadir: &Path) -> bool {
 
 /// What the screens say while a start waits (`NodeManager::l1_wait`).
 const WAITING_FOR_L1: &str =
-    "FreeBank's node stopped uncleanly last time (a power cut?), so it waits for its eCash node to catch up before it starts…";
+    "The FreeBank node stopped uncleanly last time (a power cut?), so it waits for its eCash node to catch up before it starts…";
 
 /// After an unclean stop the node replays its last blocks against the eCash view as it starts, and a view still behind
 /// marks good blocks invalid (2026-10-25). So it waits for the app's own eCash node to catch up first, up to
@@ -46,14 +46,17 @@ const WAITING_FOR_L1: &str =
 async fn wait_after_unclean(mgr: &NodeManager) -> Result<(), String> {
     crate::activity::note("node: it stopped uncleanly last time; its start waits for the eCash node to catch up");
     *mgr.l1_wait.lock().unwrap() = Some(WAITING_FOR_L1.into());
+    // The wait has its own limit; this one holds whatever it waits on (ux's 11-29 walk: a start screen on "Warming up"
+    // for 17 minutes after an unclean stop and a failed update, not seen again on a clean setup).
+    let wait = tokio::time::timeout(Duration::from_secs(UNCLEAN_WAIT_SECS + 60), crate::stack::wait_caught_up(mgr, UNCLEAN_WAIT_SECS));
     let r = tokio::select! {
-        caught_up = crate::stack::wait_caught_up(mgr, UNCLEAN_WAIT_SECS) => {
-            if !caught_up {
+        caught_up = wait => {
+            if !caught_up.unwrap_or(false) {
                 crate::activity::note("node: the eCash node hasn't caught up; starting anyway (a block marked invalid meanwhile is checked again later)");
             }
             Ok(())
         }
-        _ = mgr.l1_wait_end.notified() => Err("FreeBank's node didn't start: something else was asked of it while it waited.".to_string()),
+        _ = mgr.l1_wait_end.notified() => Err("The FreeBank node didn't start: something else was asked of it while it waited.".to_string()),
     };
     *mgr.l1_wait.lock().unwrap() = None;
     r
@@ -473,7 +476,7 @@ pub async fn alive(mgr: &NodeManager) -> Result<(), String> {
     let datadir = PathBuf::from(mgr.settings.lock().await.datadir.clone());
     match reap(mgr, &datadir).await {
         (true, _) => Ok(()),
-        (false, why) => Err(why.unwrap_or_else(|| "the node isn't running".into())),
+        (false, why) => Err(why.unwrap_or_else(|| "the FreeBank node isn't running".into())),
     }
 }
 
@@ -521,6 +524,9 @@ pub struct NodeProgress {
     pub log_line: Option<String>,
     /// The node is rebuilding its data with -reindex, once, for a new release.
     pub reindexing: bool,
+    /// A start waiting for the eCash node after an unclean stop, in words (v0.7.11): the start screen says so in place of
+    /// "Warming up".
+    pub waiting: Option<String>,
 }
 
 pub async fn progress(mgr: &NodeManager) -> NodeProgress {
@@ -548,6 +554,7 @@ pub async fn progress(mgr: &NodeManager) -> NodeProgress {
         peers,
         log_line: last_log_line(&datadir),
         reindexing: running && mgr.reindex.load(Ordering::SeqCst) == REINDEX_RUNNING,
+        waiting: mgr.l1_wait.lock().unwrap().clone(),
     }
 }
 
@@ -892,7 +899,7 @@ pub async fn remove_programs(mgr: &NodeManager) -> Result<Removed, String> {
 pub async fn delete_chain_data(mgr: &NodeManager) -> Result<(), String> {
     mgr.still_here()?;
     if someone_elses_node(mgr).await {
-        return Err("This node was started by another program. Stop it there first.".into());
+        return Err("This FreeBank node was started by another program. Stop it there first.".into());
     }
     let s = mgr.settings.lock().await.clone();
     let datadir = PathBuf::from(&s.datadir);

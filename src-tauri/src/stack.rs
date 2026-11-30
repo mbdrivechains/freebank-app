@@ -508,8 +508,7 @@ async fn start_inner(mgr: &NodeManager, why: Why) -> Result<(), String> {
     let mut st = mgr.settings.lock().await.stack.clone().ok_or("The app hasn't installed its eCash node.")?;
     if st.tag != s.tag {
         return Err(format!(
-            "FreeBank has a newer {} node ({}): update it in Settings, Node & connection.",
-            network::current().l1,
+            "FreeBank has a newer eCash node ({}): update it in Settings, Network.",
             s.tag
         ));
     }
@@ -1825,15 +1824,16 @@ async fn install_stack(mgr: &Arc<NodeManager>, choice: Choice) -> Result<(), Str
     let _one = OPS.lock().await;
     mgr.still_here()?;
     let s = network::current().stack.ok_or("This network has no eCash node the app installs.")?;
-    // An earlier release still running stops first, by its own programs' paths (review finding 2).
-    if let Some(old) = mgr.settings.lock().await.stack.clone().filter(|o| o.tag != s.tag) {
+    // An earlier release still running stops first, by its own programs' paths (review finding 2). The settings are read
+    // first: an `if let` on the lock itself would hold it through the stop, and every screen's status read with it.
+    let earlier = mgr.settings.lock().await.stack.clone().filter(|o| o.tag != s.tag);
+    if let Some(old) = earlier {
         let same_chain = old.dir == mgr.app_dir.join("stack-data").join(s.chain).to_string_lossy();
         if same_chain && stranded_snapshot(&old, s).is_some() {
             return Err(format!(
-                "This {} node is still checking the history behind the snapshot it started from, and the new one ({}) \
+                "This eCash node is still checking the history behind the snapshot it started from, and the new one ({}) \
                  can't take that over. To update it, use Stop and delete, then install again: it starts afresh from a \
                  snapshot.",
-                network::current().l1,
                 s.tag
             ));
         }

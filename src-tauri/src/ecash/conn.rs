@@ -209,7 +209,7 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
     };
     if candidates.is_empty() {
         return Err(format!(
-            "The eCash node at {} is on another computer: enter its login in Settings › Node & connection.",
+            "The eCash node at {} is on another computer: enter its login in Settings › Network.",
             at
         ));
     }
@@ -223,7 +223,7 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
                 if chain != Chain::Regtest {
                     let pinned = conn.node().call_typed("getblockhash", vec![json!(net.pin_height)]).await;
                     if pinned.ok().and_then(|h| h.as_str().map(String::from)).as_deref() != Some(net.pin_hash) {
-                        return Err(format!("The node at {} isn't on {} (it lacks {}'s pinned block).", at, net.l1, net.l1));
+                        return Err(format!("The eCash node at {} isn't on {} (it lacks {}'s pinned block).", at, net.l1, net.l1));
                     }
                 }
                 return Ok(Conn { chain, ..conn });
@@ -237,7 +237,7 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
         }
     }
     Err(format!(
-        "The eCash node at {} refused every login FreeBank knows. Enter its login in Settings › Node & connection.",
+        "The eCash node at {} refused every login FreeBank knows. Enter its login in Settings › Network.",
         at
     ))
 }

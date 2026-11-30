@@ -86,7 +86,7 @@
       {#if ask.outlives && ask.phone}
         <h3 id="quit-title">Close FreeBank</h3>
         <p>
-          Your node keeps running, and a small background part of FreeBank keeps your phone connected while this
+          Your FreeBank node keeps running, and a small background part of FreeBank keeps your phone connected while this
           computer is on and awake. Opening FreeBank takes the phone back; "Stop everything" stops it all.
         </p>
         {#if ask.phone_send}
@@ -97,12 +97,12 @@
         {/if}
       {:else if ask.outlives}
         <h3 id="quit-title">Close FreeBank</h3>
-        <p>The node is FreeBank's background part: it can keep running when the app closes, so your wallet stays in step
+        <p>The FreeBank node is FreeBank's background part: it can keep running when the app closes, so your wallet stays in step
           with the chain. To stop it later, open FreeBank.</p>
       {:else}
-        <h3 id="quit-title">Your node stops this time</h3>
+        <h3 id="quit-title">Your FreeBank node stops this time</h3>
         <p>
-          Your node started before "Keep FreeBank's node running" was on, so it stops when FreeBank closes{ask.phone
+          Your FreeBank node started before "Keep the FreeBank node running" was on, so it stops when FreeBank closes{ask.phone
             ? ", and your phone disconnects"
             : ""}. From its next start it keeps running after you close the app.
         </p>
@@ -112,15 +112,15 @@
         {#if ask.outlives && ask.phone}
           <button on:click={keepPhone} disabled={!!busy}>{busy === "phone" ? "Closing…" : "Keep the phone connected"}</button>
           <button class="secondary" on:click={stopAndClose} disabled={!!busy}>
-            {busy === "stop" ? "Stopping the node…" : "Stop everything and close"}
+            {busy === "stop" ? "Stopping the FreeBank node…" : "Stop everything and close"}
           </button>
         {:else}
           <button on:click={close} disabled={!!busy}>
-            {busy === "close" ? "Closing…" : ask.outlives ? "Close the app, leave the node running" : "Close FreeBank"}
+            {busy === "close" ? "Closing…" : ask.outlives ? "Close the app, leave the FreeBank node running" : "Close FreeBank"}
           </button>
           {#if ask.outlives}
             <button class="secondary" on:click={stopAndClose} disabled={!!busy}>
-              {busy === "stop" ? "Stopping the node…" : "Stop the node and close"}
+              {busy === "stop" ? "Stopping the FreeBank node…" : "Stop the FreeBank node and close"}
             </button>
           {/if}
         {/if}

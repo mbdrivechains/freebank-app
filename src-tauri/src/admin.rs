@@ -115,6 +115,12 @@ pub fn say_failure(code: Option<i32>, stderr: &str) -> String {
         Some(127) if stderr.contains("No authentication agent") => {
             "Nothing changed: your desktop isn't running its password prompt, so FreeBank can't ask for your password.".into()
         }
+        // polkit itself isn't running (v0.7.11, ux's FRICTION 39: "Error getting authority: … Could not connect").
+        Some(127) if stderr.contains("Error getting authority") => {
+            "Nothing changed: this computer's password service (polkit) isn't running, so FreeBank can't ask for your \
+             password."
+                .into()
+        }
         Some(127) if stderr.contains("Not authorized") || last.is_empty() => {
             "Nothing changed: the password wasn't accepted.".into()
         }
@@ -171,6 +177,7 @@ mod tests {
         assert!(say_failure(Some(126), "").contains("closed"));
         assert!(say_failure(Some(127), "Error executing command as another user: Not authorized\n\nThis incident has been reported.\n").contains("wasn't accepted"));
         assert!(say_failure(Some(127), "Error executing command as another user: No authentication agent found.\n").contains("password prompt"));
+        assert!(say_failure(Some(127), "Error getting authority: Error initializing authority: Could not connect: No such file or directory\n").contains("isn't running"));
         assert_eq!(say_failure(Some(3), "The FreeBank package is not installed, so there is nothing to remove.\n"), "It didn't work: The FreeBank package is not installed, so there is nothing to remove.");
     }
 

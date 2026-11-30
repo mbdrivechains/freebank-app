@@ -133,7 +133,7 @@
         <div><dt>Speed</dt><dd>{review.label} · {rateText(review.sat_per_vb)}</dd></div>
         <div class="sp-total"><dt>Total</dt><dd>{ecxText(review.total ?? review.amount + review.fee)}</dd></div>
       {:else}
-        <div><dt>Fee</dt><dd>Set by your node as it sends</dd></div>
+        <div><dt>Fee</dt><dd>Set by your FreeBank node as it sends</dd></div>
       {/if}
     </dl>
     {#if review.max}
@@ -198,7 +198,7 @@
             <div class="sp-one"><strong>{one.label}</strong></div>
             <p class="hint">
               {fees.basis === "none"
-                ? "Your node has no fee data yet, so this is the lowest fee. While the network is busy it may take more than one block."
+                ? "Your FreeBank node has no fee data yet, so this is the lowest fee. While the network is busy it may take more than one block."
                 : "The network is quiet, so the lowest fee gets into the next block."}
             </p>
           {:else if fees}
@@ -211,7 +211,7 @@
               {/each}
             </div>
             {#if fees.basis === "partial"}
-              <p class="hint">Your node has fee data for only some speeds; the others use the lowest fee.</p>
+              <p class="hint">Your FreeBank node has fee data for only some speeds; the others use the lowest fee.</p>
             {/if}
           {:else if feesLoading}
             <p class="hint">Checking the network's fees…</p>
@@ -225,7 +225,7 @@
         </div>
       {:else}
         <p class="hint">
-          The browser version sends with your node's default fee. The desktop app shows the fee first, and has Max and a
+          The browser version sends with your FreeBank node's default fee. The desktop app shows the fee first, and has Max and a
           choice of speed.
         </p>
       {/if}

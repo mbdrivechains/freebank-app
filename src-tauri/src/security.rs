@@ -132,7 +132,7 @@ pub fn allow_rpc(method: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "The app's screens can't use the node call \"{}\": it isn't on the app's list of allowed calls.",
+            "The app's screens can't use the FreeBank node call \"{}\": it isn't on the app's list of allowed calls.",
             method.chars().take(64).collect::<String>()
         ))
     }
@@ -183,7 +183,7 @@ impl Check {
 
 /// "Stop, then Start" on the Node tab, for the node the app runs; a node another program runs is
 /// restarted there.
-const RESTART: &str = "then restart the node (the Node tab's Stop, then Start; a node another program started is restarted there)";
+const RESTART: &str = "then restart the FreeBank node (the Node tab's Stop, then Start; a node another program started is restarted there)";
 
 // ---- The wallet's passphrase ----
 
@@ -205,12 +205,12 @@ pub fn wallet_check(status: &Result<Option<WalletStatus>, String>) -> Check {
             "Anyone who can use this computer, or who gets a copy of the wallet file, can spend your coins.",
             "Set a passphrase for your wallet in Settings. FreeBank then asks for it before each payment.",
         ),
-        Ok(None) => Check::new(ID, Level::Info, "Wallet not checked yet", "FreeBank isn't connected to your node yet.", ""),
+        Ok(None) => Check::new(ID, Level::Info, "Wallet not checked yet", "FreeBank isn't connected to your FreeBank node yet.", ""),
         Err(e) => Check::new(
             ID,
             Level::Info,
             "Wallet not checked",
-            format!("Your node didn't answer ({}). FreeBank checks again when you press Check again.", e),
+            format!("Your FreeBank node didn't answer ({}). FreeBank checks again when you press Check again.", e),
             "",
         ),
     }
@@ -338,13 +338,13 @@ pub fn rpc_check(conf: &Conf, conf_path: &Path, port: u16, answering: &[SocketAd
             Level::Red,
             "RPC is open to your network",
             format!(
-                "Port {} controls your node and its wallet, and it answers at {}. Unless a firewall blocks it, \
+                "Port {} controls your FreeBank node and its wallet, and it answers at {}. Unless a firewall blocks it, \
                  other computers can reach it and try to log in.",
                 port,
                 list_addrs(answering)
             ),
             lines.unwrap_or_else(|| {
-                "Restart the node without -rpcallowip and -rpcbind options: it then answers on this computer only.".into()
+                "Restart the FreeBank node without -rpcallowip and -rpcbind options: it then answers on this computer only.".into()
             }),
         );
     }
@@ -354,7 +354,7 @@ pub fn rpc_check(conf: &Conf, conf_path: &Path, port: u16, answering: &[SocketAd
             Level::Red,
             "freebank.conf opens RPC to your network",
             format!(
-                "Its rpcallowip= line makes the node answer on {} when it starts. RPC controls your node and its \
+                "Its rpcallowip= line makes the FreeBank node answer on {} when it starts. RPC controls your FreeBank node and its \
                  wallet, so other computers could reach it and try to log in.",
                 if conf.rpcbind.is_empty() { "every network address".to_string() } else { conf.rpcbind.join(", ") }
             ),
@@ -371,7 +371,7 @@ pub fn rpc_check(conf: &Conf, conf_path: &Path, port: u16, answering: &[SocketAd
         Level::Ok,
         "RPC answers on this computer only",
         format!(
-            "Port {}, which controls your node and its wallet, is closed to other computers{}.",
+            "Port {}, which controls your FreeBank node and its wallet, is closed to other computers{}.",
             port, ignored
         ),
         "",
@@ -381,7 +381,7 @@ pub fn rpc_check(conf: &Conf, conf_path: &Path, port: u16, answering: &[SocketAd
 pub fn zmq_check(conf: &Conf, conf_path: &Path) -> Check {
     const ID: &str = "zmq";
     if conf.zmq.is_empty() {
-        return Check::new(ID, Level::Ok, "ZMQ is off", "Your node publishes no ZMQ feeds.", "");
+        return Check::new(ID, Level::Ok, "ZMQ is off", "Your FreeBank node publishes no ZMQ feeds.", "");
     }
     let open: Vec<String> = conf
         .zmq
@@ -394,7 +394,7 @@ pub fn zmq_check(conf: &Conf, conf_path: &Path) -> Check {
             ID,
             Level::Ok,
             "ZMQ stays on this computer",
-            "Your node's ZMQ feeds are bound to this computer only.",
+            "Your FreeBank node's ZMQ feeds are bound to this computer only.",
             "",
         );
     }
@@ -403,7 +403,7 @@ pub fn zmq_check(conf: &Conf, conf_path: &Path) -> Check {
         Level::Warn,
         "ZMQ is open to your network",
         format!(
-            "{} publishes each block and transaction your node sees to anyone who connects. It can't touch \
+            "{} publishes each block and transaction your FreeBank node sees to anyone who connects. It can't touch \
              your coins, but it tells others when you pay.",
             open.join(", ")
         ),
@@ -420,8 +420,8 @@ pub fn p2p_check(conf: &Conf, port: u16) -> Check {
         return Check::new(
             "p2p",
             Level::Info,
-            "Your node takes no incoming peers",
-            "freebank.conf says listen=0: your node connects out to other FreeBank nodes, and nothing connects in.",
+            "Your FreeBank node takes no incoming peers",
+            "freebank.conf says listen=0: your FreeBank node connects out to other FreeBank nodes, and nothing connects in.",
             "",
         );
     }
@@ -429,8 +429,8 @@ pub fn p2p_check(conf: &Conf, port: u16) -> Check {
         return Check::new(
             "p2p",
             Level::Info,
-            "Your node takes peers from this computer only",
-            "freebank.conf binds the peer port to this computer: your node connects out to other FreeBank nodes, and only \
+            "Your FreeBank node takes peers from this computer only",
+            "freebank.conf binds the peer port to this computer: your FreeBank node connects out to other FreeBank nodes, and only \
              programs on this computer can connect in.",
             "",
         );
@@ -440,7 +440,7 @@ pub fn p2p_check(conf: &Conf, port: u16) -> Check {
         Level::Info,
         "The peer port is public, by design",
         format!(
-            "Your node swaps blocks and transactions with other FreeBank nodes on port {}, on every network this \
+            "Your FreeBank node swaps blocks and transactions with other FreeBank nodes on port {}, on every network this \
              computer is on. That is how the network works; the port gives no access to your wallet.",
             port
         ),
@@ -745,8 +745,8 @@ pub fn signature_check(mgr: &NodeManager, installed_tag: Option<&str>) -> Check 
         return Check::new(
             ID,
             Level::Info,
-            "FreeBank didn't install your node's program",
-            "Your node runs a freebankd installed some other way, so the app can't vouch for it. FreeBank's \
+            "FreeBank didn't install your FreeBank node's program",
+            "Your FreeBank node runs a freebankd installed some other way, so the app can't vouch for it. FreeBank's \
              releases are at github.com/mbdrivechains/freebank, with checksums signed by the FreeBank release key.",
             "Check the signature of the release you run, as the FreeBank guide's \"Verify your download\" shows.",
         );
@@ -756,7 +756,7 @@ pub fn signature_check(mgr: &NodeManager, installed_tag: Option<&str>) -> Check 
         return Check::new(
             ID,
             Level::Info,
-            "The node's program is missing",
+            "The FreeBank node's program is missing",
             format!("freebankd {} isn't in {} any more.", tag, mgr.release_dir(tag).display()),
             "Set FreeBank up again: it downloads the program and checks its signature.",
         );
@@ -765,7 +765,7 @@ pub fn signature_check(mgr: &NodeManager, installed_tag: Option<&str>) -> Check 
         return Check::new(
             ID,
             Level::Ok,
-            "Your node's program passed the signature check",
+            "Your FreeBank node's program passed the signature check",
             format!(
                 "FreeBank checked freebankd {} against the FreeBank release key and its signed checksums before \
                  installing it.",
@@ -777,7 +777,7 @@ pub fn signature_check(mgr: &NodeManager, installed_tag: Option<&str>) -> Check 
     Check::new(
         ID,
         Level::Red,
-        "Your node's program wasn't signature-checked",
+        "Your FreeBank node's program wasn't signature-checked",
         format!(
             "freebankd {} in {} was installed before the app checked release signatures, so FreeBank can't vouch \
              for it and won't start it.",
@@ -872,7 +872,7 @@ pub fn files_check(exposed: &[(Secret, &'static str)]) -> Check {
             ID,
             Level::Ok,
             "Your keys and logins on disk are private",
-            "Only your account can read the node's login cookie and wallet, and the app's phone keys and wallet seed.",
+            "Only your account can read the FreeBank node's login cookie and wallet, and the app's phone keys and wallet seed.",
             "",
         );
     }
@@ -893,7 +893,7 @@ pub fn files_check(exposed: &[(Secret, &'static str)]) -> Check {
         Level::Warn,
         "Other accounts on this computer can read some of your keys",
         format!(
-            "{} can read {}. These hold keys or logins for your node and wallet.",
+            "{} can read {}. These hold keys or logins for your FreeBank node and wallet.",
             if everyone { "Every account on this computer" } else { "Accounts in your group" },
             names.join(", ")
         ),

@@ -311,7 +311,7 @@
       <h3 id="moved-title">{moved.name} has moved their wallet home</h3>
       <p class="small">
         Their notes and coins are on their own computer now, and the copy this computer kept holds nothing. Delete
-        it? Their phone is cut off here, and at the node's next start the wallet file and its passphrase are deleted.
+        it? Their phone is cut off here, and at the FreeBank node's next start the wallet file and its passphrase are deleted.
       </p>
       {#if error}<p class="soft-error">{error}</p>{/if}
       <div class="row-actions">

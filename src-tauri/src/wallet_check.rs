@@ -153,7 +153,7 @@ async fn freebank_lookup(mgr: &NodeManager, address: &str) -> Result<Checked, St
     Ok(Checked {
         yes: false,
         said: if several {
-            "No: none of your FreeBank wallets on this node has it.".into()
+            "No: none of your FreeBank wallets on this FreeBank node has it.".into()
         } else {
             "No: your FreeBank wallet doesn't have it.".into()
         },
@@ -180,14 +180,14 @@ pub async fn wallet_words_match(client: State<'_, ClientState>, mgr: State<'_, A
 fn words_answer(id: &str, sealed: Option<&str>, node: Option<&str>) -> Checked {
     let (sealed_ok, node_ok) = (sealed == Some(id), node == Some(id));
     let said = if sealed.is_none() && node.is_none() {
-        "FreeBank has nothing to check them against: it keeps no recovery words for this wallet, and the node didn't answer."
+        "FreeBank has nothing to check them against: it keeps no recovery words for this wallet, and the FreeBank node didn't answer."
     } else if (sealed_ok || sealed.is_none()) && (node_ok || node.is_none()) {
         "Yes: these are this wallet's recovery words. Nothing was changed."
     } else if sealed_ok {
-        "These are the words FreeBank keeps for this wallet, but the node's wallet no longer comes from them (its seed was \
+        "These are the words FreeBank keeps for this wallet, but the FreeBank node's wallet no longer comes from them (its seed was \
          changed outside FreeBank). Nothing was changed."
     } else if node_ok {
-        "These make the node's wallet, but the words FreeBank keeps for it are another wallet's. Nothing was changed."
+        "These make the FreeBank node's wallet, but the words FreeBank keeps for it are another wallet's. Nothing was changed."
     } else {
         "No: these words make another wallet, not this one. Nothing was changed. Compare them with what you wrote down, \
          word by word."
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(ecash_chain("BC1Q47ETDWJYR3HUWVN4TMF3W9PSNYPCVNDEV39UQ0"), Some(Chain::Main));
         assert_eq!(ecash_chain("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"), Some(Chain::Test));
         assert_eq!(ecash_chain("bcrt1qxyz"), Some(Chain::Regtest));
-        assert_eq!(ecash_chain("XVHQL58xFdgoYuufkHfCPLQH1fY1mjB4an"), None, "FreeBank's own: the node is asked");
+        assert_eq!(ecash_chain("XVHQL58xFdgoYuufkHfCPLQH1fY1mjB4an"), None, "FreeBank's own: the FreeBank node is asked");
         assert_eq!(fmt_count(5000), "5,000");
         assert_eq!(fmt_count(12), "12");
         assert_eq!(fmt_count(1_234_567), "1,234,567");
@@ -238,8 +238,8 @@ mod tests {
     #[test]
     fn the_words_answers() {
         assert!(words_answer("ab", Some("ab"), Some("ab")).yes);
-        assert!(words_answer("ab", Some("ab"), None).yes, "the node didn't answer: FreeBank's copy decides");
-        assert!(words_answer("ab", None, Some("ab")).yes, "no sealed copy: the node's seed decides");
+        assert!(words_answer("ab", Some("ab"), None).yes, "the FreeBank node didn't answer: FreeBank's copy decides");
+        assert!(words_answer("ab", None, Some("ab")).yes, "no sealed copy: the FreeBank node's seed decides");
         let r = words_answer("ab", Some("ab"), Some("cd"));
         assert!(!r.yes && r.said.contains("no longer comes from them"), "{}", r.said);
         let r = words_answer("ab", Some("cd"), Some("cd"));

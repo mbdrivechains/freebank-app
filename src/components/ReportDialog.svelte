@@ -34,7 +34,7 @@
     ["security", "A security problem"],
   ];
   $: detailLine = details
-    ? `FreeBank app ${details.app} · ${details.os}${details.node ? ` · node ${details.node}` : ""}`
+    ? `FreeBank app ${details.app} · ${details.os}${details.node ? ` · FreeBank node ${details.node}` : ""}`
     : "";
 
   onMount(async () => {
@@ -113,7 +113,7 @@
       <label class="check">
         <input type="checkbox" bind:checked={withActivity} on:change={toggleActivity} />
         <span>
-          Include recent activity: what FreeBank and its node did lately, to the minute, with addresses, amounts,
+          Include recent activity: what the app and the FreeBank node did lately, to the minute, with addresses, amounts,
           transaction ids and IP addresses masked. Only with Send to FreeBank, never on GitHub.
         </span>
       </label>

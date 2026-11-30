@@ -216,7 +216,7 @@ async fn setup(
         restart_after_encrypt(mgr, &s, ours, report).await?;
         c = local_client(mgr, &s, LONG)?;
         if c.call_ui("getwalletinfo", vec![]).await?.get("unlocked_until").is_none() {
-            return Err("Your node started again, but its wallet has no passphrase. Please try again.".into());
+            return Err("Your FreeBank node started again, but its wallet has no passphrase. Please try again.".into());
         }
     }
     report.stage("seed");
@@ -297,12 +297,12 @@ pub(crate) async fn set_seed(c: &mut FreeBankClient, entropy: &[u8; 32], chain: 
     }
     let now_id = c.call_ui("getwalletinfo", vec![]).await?["hdmasterkeyid"].as_str().map(String::from);
     if now_id.as_deref() != Some(id_hex.as_str()) {
-        return Err("Your node didn't take the new seed. Nothing has changed; please try again.".into());
+        return Err("Your FreeBank node didn't take the new seed. Nothing has changed; please try again.".into());
     }
     let first = seed::address(&hd, false, 0)?;
     let a = c.call_ui("getaddressinfo", vec![json!(first)]).await?;
     if a["ismine"] != json!(true) || a["hdkeypath"] != json!("m/0'/0'/0'") || a["hdmasterkeyid"] != json!(id_hex) {
-        return Err("Your node makes different addresses from these words than FreeBank expects. Please don't \
+        return Err("Your FreeBank node makes different addresses from these words than FreeBank expects. Please don't \
                     use this wallet yet, and report this."
             .into());
     }
@@ -410,7 +410,7 @@ pub(crate) async fn restart_after_encrypt(mgr: &NodeManager, s: &Settings, ours:
     }
     report.waiting(true);
     report.note(
-        "Your node was started by another program. It stops now to finish encrypting the wallet: start it \
+        "Your FreeBank node was started by another program. It stops now to finish encrypting the wallet: start it \
          again there, and FreeBank carries on.",
     );
     // First it goes down (or it is already back, with a passphrase: started since, by its uptime; just after
@@ -461,7 +461,7 @@ pub(crate) async fn replace_wallet(mgr: &NodeManager, s: &Settings, with: Option
         return Err("A FreeBank node started by another program is running. Stop it there first.".into());
     }
     if !mgr.can_start(s) {
-        return Err("FreeBank can only restore into the node it runs itself, and it isn't installed here.".into());
+        return Err("FreeBank can only restore into the FreeBank node it runs itself, and it isn't installed here.".into());
     }
     process::stop(mgr).await?;
     let datadir = PathBuf::from(&s.datadir);
@@ -560,9 +560,9 @@ async fn restore_file(mgr: &NodeManager, upload: &Path, report: &Report) -> Resu
     report.stage("start");
     if let Err(e) = start_and_wait(mgr, &s, report).await {
         return Err(match put_back(mgr, &s, &wallet, moved.as_deref(), report).await {
-            Ok(()) => format!("Your node couldn't use that backup ({}). FreeBank put your wallet back.", e),
+            Ok(()) => format!("Your FreeBank node couldn't use that backup ({}). FreeBank put your wallet back.", e),
             Err(b) => format!(
-                "Your node couldn't use that backup ({}), and FreeBank couldn't put your wallet back: {} Your wallet is kept at {}.",
+                "Your FreeBank node couldn't use that backup ({}), and FreeBank couldn't put your wallet back: {} Your wallet is kept at {}.",
                 e,
                 b,
                 moved.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default()

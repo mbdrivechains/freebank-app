@@ -1,7 +1,7 @@
 {
   "name": "freebank",
   "private": true,
-  "version": "0.7.10",
+  "version": "0.7.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "check:qr": "node scripts/qr-ghost-check.mjs",
     "check:ways": "node scripts/ways-check.mjs",
-    "check:grams": "node scripts/grams-check.mjs"
+    "check:grams": "node scripts/grams-check.mjs",
+    "check:moved": "node scripts/moved-check.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^3.1.0",

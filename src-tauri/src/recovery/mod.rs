@@ -91,7 +91,7 @@ pub(crate) fn is_code(e: &RpcError, code: i64) -> bool {
 pub(crate) fn local_client(mgr: &NodeManager, s: &Settings, timeout: Duration) -> Result<FreeBankClient, String> {
     let mut c = FreeBankClient::with_http(mgr.http.clone()).with_timeout(timeout);
     if !c.configure_local(&format!("http://127.0.0.1:{}", s.rpc_port), PathBuf::from(&s.datadir)) {
-        return Err(format!("FreeBank can't find your node's password (its .cookie) in {}.", s.datadir));
+        return Err(format!("FreeBank can't find your FreeBank node's password (its .cookie) in {}.", s.datadir));
     }
     Ok(c)
 }

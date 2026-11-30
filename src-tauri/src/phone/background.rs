@@ -318,7 +318,7 @@ struct WakeState {
 
 /// After a failed start, the next try waits this long.
 const RETRY_AFTER: Duration = Duration::from_secs(120);
-const WAKE_FAILED_TEXT: &str = "Your desktop couldn't start FreeBank's node. Open FreeBank there to see why.";
+const WAKE_FAILED_TEXT: &str = "Your desktop couldn't start the FreeBank node. Open FreeBank there to see why.";
 
 impl Waker {
     fn phone(&self) -> Option<Arc<Phone>> {

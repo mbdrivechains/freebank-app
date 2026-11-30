@@ -172,7 +172,7 @@ fn contents(exe: &Path, app_dir: &Path) -> Result<String, String> {
         };
         Ok(format!(
             "[Desktop Entry]\nType=Application\nName=FreeBank (phone link)\n\
-             Comment=Keeps your phone connected to FreeBank; the node starts when your phone asks.\n\
+             Comment=Keeps your phone connected to FreeBank; the FreeBank node starts when your phone asks.\n\
              TryExec={}\nExec={} {} --app-dir {} {}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             exe,
             q(&exe)?,

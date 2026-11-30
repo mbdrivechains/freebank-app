@@ -124,7 +124,7 @@
         {:else if testnet || regtest}
           Sparrow looks for the login in a folder of its own, so choose <em>User / Pass</em>, with the two parts of the
           <span class="mono">.cookie</span> file in {#if ex.node_dir}<span class="mono">{ex.node_dir}</span>{:else}the eCash node's data folder{/if}
-          (user:password; it changes when the node restarts).
+          (user:password; it changes when the eCash node restarts).
         {:else}
           Authentication <em>Default</em>, data folder {#if ex.node_dir}<span class="mono">{ex.node_dir}</span>{:else}your eCash
             node's (BitWindow's, unless you run your own){/if}.

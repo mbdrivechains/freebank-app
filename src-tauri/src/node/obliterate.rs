@@ -355,7 +355,7 @@ fn app_contents(app_dir: &Path) -> String {
         .any(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("sends.json.damaged-")));
     let parts: Vec<&str> = [
         ("settings.json", "settings"),
-        ("releases", "the node program"),
+        ("releases", "the FreeBank node program"),
         ("tools/grpcurl", "grpcurl"),
         ("wallet", "your recovery words (encrypted)"),
         ("sends.json", "the record of your sends"),
@@ -419,7 +419,7 @@ pub fn plan_items(p: &Places) -> Vec<Item> {
         } else {
             "FreeBank didn't create or set up this folder; it may hold a node you run yourself, so it stays."
         };
-        let mut node = entry(p, "node".into(), Kind::Node, "The node's data folder", &p.datadir, created, marked, note);
+        let mut node = entry(p, "node".into(), Kind::Node, "The FreeBank node's data folder", &p.datadir, created, marked, note);
         node.wallets = wallet_strings(&p.datadir);
         mark_in_use(&mut node, p);
         mark_holds_another(&mut node, p);
@@ -762,7 +762,7 @@ async fn refusal(mgr: &NodeManager) -> Option<String> {
     }
     // v0.5.0: an eCash node being installed, or a wallet job, would write into the folders as they go.
     if crate::stack::installing() {
-        return Some("The eCash node is being installed. Let it finish, or stop and delete it (Settings, Node & connection), first.".into());
+        return Some("The eCash node is being installed. Let it finish, or stop and delete it (Settings, Network), first.".into());
     }
     if crate::recovery::job::progress().running {
         return Some("FreeBank is working on your wallet. Let it finish first.".into());
@@ -786,7 +786,7 @@ fn caught_up(info: &serde_json::Value, explorer_tip: Option<u64>) -> Result<(), 
     let headers = info["headers"].as_u64();
     let ibd = info["initialblockdownload"].as_bool();
     let (Some(b), Some(h), Some(ibd)) = (blocks, headers, ibd) else {
-        return Err("Your node didn't say how far it has synced, so the balance it reports may be missing coins.".into());
+        return Err("Your FreeBank node didn't say how far it has synced, so the balance it reports may be missing coins.".into());
     };
     let tip = explorer_tip.unwrap_or(0).max(h);
     if b == h && !ibd && b + 1 >= tip {
@@ -794,12 +794,12 @@ fn caught_up(info: &serde_json::Value, explorer_tip: Option<u64>) -> Result<(), 
     }
     Err(if tip > b {
         format!(
-            "Your node is still catching up (block {} of {}), so the balance it reports may be missing coins.",
+            "Your FreeBank node is still catching up (block {} of {}), so the balance it reports may be missing coins.",
             detect::grouped(b),
             detect::grouped(tip)
         )
     } else {
-        "Your node is still catching up, so the balance it reports may be missing coins.".into()
+        "Your FreeBank node is still catching up, so the balance it reports may be missing coins.".into()
     })
 }
 
@@ -813,7 +813,7 @@ async fn balance_verdict(mgr: &NodeManager, s: &super::Settings, wallets: usize)
             None,
             None,
             Some(format!(
-                "Your node has {} wallets and reports the balance of only one, so FreeBank can't say what they hold.",
+                "Your FreeBank node has {} wallets and reports the balance of only one, so FreeBank can't say what they hold.",
                 wallets
             )),
         );
@@ -824,7 +824,7 @@ async fn balance_verdict(mgr: &NodeManager, s: &super::Settings, wallets: usize)
             let c = detect::local_client(&mgr.http, s);
             let chain = match c.call("getblockchaininfo", vec![]).await {
                 Ok(v) => v,
-                Err(e) => return (None, None, Some(format!("Your node couldn't say how far it has synced ({}).", e))),
+                Err(e) => return (None, None, Some(format!("Your FreeBank node couldn't say how far it has synced ({}).", e))),
             };
             if let Err(why) = caught_up(&chain, mgr.explorer_tip_seen()) {
                 return (None, None, Some(why));
@@ -832,14 +832,14 @@ async fn balance_verdict(mgr: &NodeManager, s: &super::Settings, wallets: usize)
             match c.call("getwalletinfo", vec![]).await {
                 Ok(v) => match holdings(&v) {
                     Some((total, waiting)) => (Some(total), (waiting > 0.0).then_some(waiting), None),
-                    None => (None, None, Some("Your node didn't say what the balance is.".to_string())),
+                    None => (None, None, Some("Your FreeBank node didn't say what the balance is.".to_string())),
                 },
-                Err(e) => (None, None, Some(format!("Your node couldn't say what the balance is ({}).", e))),
+                Err(e) => (None, None, Some(format!("Your FreeBank node couldn't say what the balance is ({}).", e))),
             }
         }
-        detect::RpcState::Down => (None, None, Some("Your node isn't running, so the balance can't be shown.".into())),
+        detect::RpcState::Down => (None, None, Some("Your FreeBank node isn't running, so the balance can't be shown.".into())),
         detect::RpcState::Warming | detect::RpcState::Busy => {
-            (None, None, Some("Your node is still starting, so the balance can't be shown yet.".into()))
+            (None, None, Some("Your FreeBank node is still starting, so the balance can't be shown yet.".into()))
         }
         detect::RpcState::Locked => (None, None, Some(probe.message)),
     }
@@ -849,12 +849,12 @@ async fn balance_verdict(mgr: &NodeManager, s: &super::Settings, wallets: usize)
 fn several_wallets(n: usize, ours: bool) -> String {
     if ours {
         format!(
-            "Your node has {} wallets. To copy each one whole, FreeBank stops the node for a moment, then starts it again.",
+            "Your FreeBank node has {} wallets. To copy each one whole, FreeBank stops the FreeBank node for a moment, then starts it again.",
             n
         )
     } else {
         format!(
-            "Your node has {} wallets. While it runs, it can safely copy only the one it has open, and it was started \
+            "Your FreeBank node has {} wallets. While it runs, it can safely copy only the one it has open, and it was started \
              by another program, which FreeBank never stops. Stop it there, then back up again: FreeBank then copies \
              every wallet.",
             n
@@ -1182,13 +1182,13 @@ async fn backup_node(
         // backupwallet saves only the wallet the node has open. To copy every one whole, the app
         // stops its own node for a moment and starts it again.
         detect::RpcState::Up if wallets.len() > 1 && ours => {
-            let _busy = mgr.busy("Backing up your wallets: the node stops for a moment…")?;
+            let _busy = mgr.busy("Backing up your wallets: the FreeBank node stops for a moment…")?;
             process::stop(mgr).await?;
             let copied = copy_unused(&datadir, folder, base).await;
             let restarted = process::start(mgr).await;
             saved.extend(copied?);
             restarted.map_err(|e| {
-                format!("Your wallets are backed up, but your node didn't start again ({}). Start it on the Node tab.", e)
+                format!("Your wallets are backed up, but your FreeBank node didn't start again ({}). Start it on the Node tab.", e)
             })
         }
         detect::RpcState::Up if wallets.len() > 1 => Err(several_wallets(wallets.len(), false)),
@@ -1201,12 +1201,12 @@ async fn backup_node(
                 .await
             {
                 let _ = std::fs::remove_file(&dest);
-                return Err(format!("Your node couldn't back up the wallet ({}).", e.trim_start_matches("RPC error: ")));
+                return Err(format!("Your FreeBank node couldn't back up the wallet ({}).", e.trim_start_matches("RPC error: ")));
             }
             // The node's copy may carry the wallet's own permissions: put the owner-only ones back.
             set_private(&dest)?;
             if std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == 0 {
-                return Err(format!("Your node said it saved the backup, but {} is empty.", dest.display()));
+                return Err(format!("Your FreeBank node said it saved the backup, but {} is empty.", dest.display()));
             }
             saved.push(Backup {
                 wallet: wallets[0].to_string_lossy().into_owned(),
@@ -1219,7 +1219,7 @@ async fn backup_node(
             Ok(())
         }
         detect::RpcState::Locked => Err(format!("{} Stop that node, then back up again.", probe.message)),
-        _ => Err("Your node is still starting. Back up once it's running.".into()),
+        _ => Err("Your FreeBank node is still starting. Back up once it's running.".into()),
     }
 }
 
@@ -1638,14 +1638,14 @@ mod tests {
         let b = base("appnote");
         let mut p = places(&b);
         // grpcurl from PATH or BitWindow leaves nothing in tools/: it isn't named.
-        assert_eq!(find(&plan_items(&p), "app").note, "Settings and the node program.");
+        assert_eq!(find(&plan_items(&p), "app").note, "Settings and the FreeBank node program.");
         write(&p.app_dir.join("tools/grpcurl"), b"g");
         write(&p.app_dir.join("logs/freebankd.out"), b"log");
-        assert_eq!(find(&plan_items(&p), "app").note, "Settings, the node program, grpcurl and logs.");
+        assert_eq!(find(&plan_items(&p), "app").note, "Settings, the FreeBank node program, grpcurl and logs.");
         p.screen_uses_app_dir = true;
         assert_eq!(
             find(&plan_items(&p), "app").note,
-            "Settings, the node program, grpcurl and logs, and the app's window cache, which is removed when FreeBank closes."
+            "Settings, the FreeBank node program, grpcurl and logs, and the app's window cache, which is removed when FreeBank closes."
         );
         for name in ["settings.json", "releases", "tools", "logs"] {
             let path = p.app_dir.join(name);
@@ -2191,7 +2191,7 @@ mod tests {
         p.created = vec![datadir.clone()];
         p.ours = vec![first];
         let plan1 = plan(&mgr, p).await.unwrap();
-        assert!(plan1.backup_note.unwrap().contains("stops the node for a moment"));
+        assert!(plan1.backup_note.unwrap().contains("stops the FreeBank node for a moment"));
 
         let saved = backup_wallet(&mgr, &docs).await.unwrap();
         assert_eq!(saved.len(), 2, "{:?}", saved);
@@ -2246,7 +2246,7 @@ mod tests {
             write(&p.app_dir.join("notes/mine.txt"), b"a developer's own");
             assert_eq!(
                 find(&plan_items(&p), "app").note,
-                "Settings, the node program, your recovery words (encrypted), the record of your sends, the phone link \
+                "Settings, the FreeBank node program, your recovery words (encrypted), the record of your sends, the phone link \
                  (this computer's key, your paired phones, held sends and the phone's send log) and the list of wallet \
                  backups FreeBank made (the backups themselves stay)."
             );

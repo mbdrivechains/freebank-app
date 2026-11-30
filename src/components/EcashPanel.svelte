@@ -324,7 +324,7 @@
         Your eCash node uses BitWindow's default login.
         {#if loginMore}
           Any program on this computer can see your eCash wallets' balances and payments with it, but not spend them:
-          FreeBank signs every payment itself, and the node holds no keys.
+          FreeBank signs every payment itself, and the eCash node holds no keys.
         {:else}
           <button class="link-btn inline" on:click={() => (loginMore = true)}>More</button>
         {/if}

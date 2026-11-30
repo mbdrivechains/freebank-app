@@ -429,7 +429,7 @@ impl NodeManager {
         if let Err(e) = r {
             crate::network::doubt_chain(net);
             let e = format!(
-                "The app's saved copy of {}'s chain didn't check out, so it isn't used, and your node's data stays where it \
+                "The app's saved copy of {}'s chain didn't check out, so it isn't used, and your FreeBank node's data stays where it \
                  is until the app reads the chain from a release again. ({})",
                 net.name, e
             );

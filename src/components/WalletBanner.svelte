@@ -75,8 +75,8 @@
     </div>
   {:else if p.backup_due && !later}
     <div class="wb wb-quiet">
-      <strong>Back up your wallet</strong>
-      <span>There's no backup since your wallet got its recovery words.</span>
+      <strong>Keep a backup file too</strong>
+      <span>Your recovery words bring back your coins. A backup file also keeps your notes, labels and history, and there's none since your wallet got its words.</span>
       {#each saved as s}<span class="mono small">Saved to <PathText path={s} /></span>{/each}
       {#if backupError}<span class="soft-error">{backupError}</span>{/if}
       <div class="wb-actions">

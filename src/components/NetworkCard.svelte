@@ -105,7 +105,7 @@
         FreeBank restarts on {askName}.
       {/if}
       <!-- Where FreeBank isn't open the app runs no node of its own, so there's none to keep. -->
-      {$network.name} stays as it is: its wallet{$network.freebank_on ? ", settings and node" : " and settings"} are kept, and you can
+      {$network.name} stays as it is: its wallet{$network.freebank_on ? ", settings and nodes" : " and settings"} are kept, and you can
       switch back here. {askName} has its own.
     </p>
     <div class="row-actions">
@@ -123,7 +123,7 @@
   {/if}
 
   {#if own?.installed}
-    <h4 class="nc-own">Your {$network.l1} node</h4>
+    <h4 class="nc-own">Your eCash node</h4>
     <dl class="facts">
       <div><dt>eCash node</dt><dd>{own.node_up ? `block ${own.blocks?.toLocaleString() ?? "?"}${own.headers && own.blocks !== null && own.headers > own.blocks ? ` of ${own.headers.toLocaleString()}` : ""}, ${own.peers ?? 0} peer${own.peers === 1 ? "" : "s"}` : "stopped"}</dd></div>
       <div><dt>Enforcer</dt><dd>{own.enforcer_up ? `running${own.enforcer_tip != null ? `, block ${own.enforcer_tip.toLocaleString()}` : ""}` : "stopped"}</dd></div>
@@ -161,7 +161,7 @@
           stops these, puts it in place and starts it on the new chain; the old chain's blocks stay where they are.
         </p>
       {:else}
-        <p class="small">FreeBank has a newer {$network.l1} node, {own.update}. Updating stops these, puts it in place and starts it.</p>
+        <p class="small">FreeBank has a newer eCash node, {own.update}. Updating stops these, puts it in place and starts it.</p>
       {/if}
       <div class="row-actions">
         <button on:click={() => run(install)} disabled={busy || installing}>Update to {own.update}</button>
@@ -180,9 +180,9 @@
     {#if deleting}
       <div class="confirm-box">
         <p>
-          This stops the FreeBank node, then this {$network.l1} node and its enforcer, and deletes their chain and data
+          This stops the FreeBank node, then this eCash node and its enforcer, and deletes their chain and data
           ({gigabytes(own.used)}). The watch-only eCash wallets FreeBank made in that node go with it: their keys come
-          from your recovery words. FreeBank's own node and wallet stay, and so do the programs, so setting it
+          from your recovery words. The FreeBank node and its wallet stay, and so do the programs, so setting it
           up again downloads only the chain.
         </p>
         <div class="row-actions">
@@ -195,7 +195,7 @@
   {/if}
   {#if removed}
     <p class="small" data-testid="stack-removed">
-      FreeBank's {$network.l1} node is stopped and deleted{removed.deleted.length > 1 ? ` (${removed.deleted.length} folders)` : ""}: {gigabytes(removed.freed)} freed.{#if removed.kept.length} Left {removed.kept.join(", ")}: it doesn't carry FreeBank's mark.{/if}
+      Your eCash node is stopped and deleted{removed.deleted.length > 1 ? ` (${removed.deleted.length} folders)` : ""}: {gigabytes(removed.freed)} freed.{#if removed.kept.length} Left {removed.kept.join(", ")}: it doesn't carry FreeBank's mark.{/if}
     </p>
   {/if}
   {#if error}<p class="soft-error">{error}</p>{/if}

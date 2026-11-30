@@ -319,7 +319,7 @@ pub(crate) async fn screen_call(
 
 /// A credit payment handed to the node with no answer of its own (a timeout, a dropped connection).
 pub(crate) const CREDIT_MAY_HAVE_GONE: &str =
-    "Your node didn't answer after FreeBank handed it this payment, so it may have gone out. Check your notes and History before trying again.";
+    "Your FreeBank node didn't answer after FreeBank handed it this payment, so it may have gone out. Check your notes and History before trying again.";
 
 #[cfg(test)]
 mod tests {

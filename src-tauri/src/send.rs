@@ -595,8 +595,8 @@ pub async fn prepare(book: &Book, c: &mut FreeBankClient, req: SendRequest) -> R
         }
     };
     let funded = c.call_ui("fundrawtransaction", vec![raw, options]).await.map_err(funding_problem)?;
-    let hex = funded["hex"].as_str().ok_or("The node's funded transaction came back empty.")?.to_string();
-    let fee = sats(&funded["fee"]).filter(|f| *f >= 0).ok_or("The node didn't say what the fee is.")?;
+    let hex = funded["hex"].as_str().ok_or("The FreeBank node's funded transaction came back empty.")?.to_string();
+    let fee = sats(&funded["fee"]).filter(|f| *f >= 0).ok_or("The FreeBank node didn't say what the fee is.")?;
     let changepos = funded["changepos"].as_i64().unwrap_or(-1);
 
     // Check the transaction is what the screen will show before keeping it.
@@ -617,7 +617,7 @@ pub async fn prepare(book: &Book, c: &mut FreeBankClient, req: SendRequest) -> R
         Some(a) => {
             let pays = outs.iter().enumerate().any(|(i, o)| i as i64 != changepos && o.0 == a && o.1.contains(&address));
             if !pays {
-                return Err("The node built a transaction that doesn't pay this address this amount. Nothing was sent.".into());
+                return Err("The FreeBank node built a transaction that doesn't pay this address this amount. Nothing was sent.".into());
             }
             a
         }
@@ -626,7 +626,7 @@ pub async fn prepare(book: &Book, c: &mut FreeBankClient, req: SendRequest) -> R
     if let Some(inputs) = ins.iter().map(|k| by_outpoint.get(k).map(|c| c.sats)).sum::<Option<i64>>() {
         let out: i64 = outs.iter().map(|o| o.0).sum();
         if inputs - out != fee {
-            return Err("The node's fee doesn't match its transaction. Nothing was sent.".into());
+            return Err("The FreeBank node's fee doesn't match its transaction. Nothing was sent.".into());
         }
     }
 
@@ -748,17 +748,17 @@ pub(crate) const LOCKED: &str = "RPC error -13: Error: Please enter the wallet p
 /// out. It keeps its "Approve sends on my phone" count, and Send keeps it, so trying again sends the very same
 /// transaction (v0.2.7).
 pub(crate) const MAY_HAVE_GONE: &str =
-    "Your node didn't answer after FreeBank handed it this send, so it may have gone out. Check History before trying again.";
+    "Your FreeBank node didn't answer after FreeBank handed it this send, so it may have gone out. Check History before trying again.";
 /// Trying again found it in the chain already: it went out the first time.
 pub(crate) const WENT_OUT: &str = "This send went out already: it's in the chain. Check History.";
 /// The node says the send's coins are spent (-25): by another payment, or by this one if an earlier try went out.
 pub(crate) const SPENT_ALREADY: &str = "Some of the coins this send used have been spent since you reviewed it. Review it again.";
 /// Speed up handed to the node with no answer of its own: the faster transaction may have replaced the send.
 pub(crate) const BUMP_MAY_HAVE_GONE: &str =
-    "Your node didn't answer after FreeBank asked it to speed this send up, so it may have done it. Check History before trying again.";
+    "Your FreeBank node didn't answer after FreeBank asked it to speed this send up, so it may have done it. Check History before trying again.";
 
 /// Speed up made the faster transaction, but the node had more to say: it may not go through.
-pub(crate) const BUMP_UNSURE: &str = "The node made the faster transaction, but it may not go through: ";
+pub(crate) const BUMP_UNSURE: &str = "The FreeBank node made the faster transaction, but it may not go through: ";
 
 /// A failed send or Speed up that may still have gone out: it keeps its count.
 pub(crate) fn may_have_gone(e: &str) -> bool {
@@ -869,7 +869,7 @@ pub async fn quote_speed_up(book: &Book, c: &mut FreeBankClient, log: &[LogEntry
     let old_fee = sats(&t["fee"]).map(|f| -f).filter(|f| *f > 0).ok_or("The wallet doesn't say this send's fee.")?;
     let hex = t["hex"].as_str().ok_or("The wallet doesn't have this send's transaction.")?;
     let tx = c.call_ui("decoderawtransaction", vec![json!(hex)]).await?;
-    let vsize = tx["vsize"].as_i64().filter(|v| *v > 0).ok_or("The node couldn't read this send's transaction.")?;
+    let vsize = tx["vsize"].as_i64().filter(|v| *v > 0).ok_or("The FreeBank node couldn't read this send's transaction.")?;
     let max_vsize = max_signed_vsize(&tx);
     // The change is what doesn't go to the address sent to.
     let change: i64 = tx_outputs(&tx).iter().filter(|(_, to)| !to.contains(&entry.address)).map(|o| o.0).sum();
@@ -1162,7 +1162,7 @@ fn history_item(e: &Value, log: &HashMap<&str, &LogEntry>) -> Option<HistoryItem
         category: text("category").unwrap_or_else(|| "unknown".into()),
         amount: e["amount"].as_f64().unwrap_or(0.0),
         sats: sats(&e["amount"]).unwrap_or(0),
-        fee: sats(&e["fee"]).map(|f| -f), // the node writes a send's fee as a negative amount
+        fee: sats(&e["fee"]).map(|f| -f), // the FreeBank node writes a send's fee as a negative amount
         confirmations: e["confirmations"].as_i64().unwrap_or(0),
         address: text("address"),
         replaceable: text("bip125-replaceable"),
@@ -1539,7 +1539,7 @@ mod tests {
                         .unwrap()
                         .iter()
                         .map(|(a, v)| {
-                            assert!(v.is_string(), "amounts go to the node as decimal strings, not numbers: {}", v);
+                            assert!(v.is_string(), "amounts go to the FreeBank node as decimal strings, not numbers: {}", v);
                             json!({"address": a, "sats": sats(v).unwrap()})
                         })
                         .collect();
@@ -1850,7 +1850,7 @@ mod tests {
         assert_eq!((q.amount, q.total, q.max, q.speed, q.label), (25_000_000, 25_000_000 + q.fee, false, Speed::Next, "Next block"));
         assert_eq!(q.change, 150_000_000 - 25_000_000 - q.fee);
         assert_eq!(q.vsize, size(1, 2, 148), "the signed size, as the fee was worked out");
-        assert_eq!(q.address, TO, "the address as the node writes it (the typed spaces are gone)");
+        assert_eq!(q.address, TO, "the address as the FreeBank node writes it (the typed spaces are gone)");
         assert_eq!(params(&calls, "createrawtransaction")[0][1], json!({TO: "0.25000000"}));
         let opts = &params(&calls, "fundrawtransaction")[0][1];
         assert_eq!(opts, &json!({"feeRate": "0.00001000", "replaceable": true}));
@@ -1942,7 +1942,7 @@ mod tests {
             let book = Book::default();
             let q = prepare(&book, &mut c, req(Some(10_000_000), false, Speed::Next)).await.unwrap();
             let e = confirm(&book, &mut c, &q.id, None).await.unwrap_err();
-            assert_eq!(e, LOCKED, "withUnlock needs the node's code");
+            assert_eq!(e, LOCKED, "withUnlock needs the FreeBank node's code");
             assert!(params(&calls, "sendrawtransaction").is_empty());
             n.lock().unwrap().locked = false; // what withUnlock's walletpassphrase does
             let sent = confirm(&book, &mut c, &q.id, None).await.unwrap();

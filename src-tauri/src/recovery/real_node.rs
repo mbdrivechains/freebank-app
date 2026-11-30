@@ -96,7 +96,7 @@ impl Node {
             {
                 return c;
             }
-            assert!(Instant::now() < until, "the node didn't come up");
+            assert!(Instant::now() < until, "the FreeBank node didn't come up");
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
@@ -105,7 +105,7 @@ impl Node {
     async fn exited(&mut self) {
         let until = Instant::now() + Duration::from_secs(180);
         while self.child.as_mut().unwrap().try_wait().unwrap().is_none() {
-            assert!(Instant::now() < until, "the node didn't stop after encryptwallet");
+            assert!(Instant::now() < until, "the FreeBank node didn't stop after encryptwallet");
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
@@ -190,7 +190,7 @@ async fn real_node_words_to_wallet_and_back() {
         .find(|l| l.split_whitespace().nth(2) == Some("hdmaster=1"))
         .and_then(|l| l.split_whitespace().next())
         .expect("dumpwallet lists the HD seed");
-    assert!(exported == seed::wif(&hd, chain).as_str(), "the node's hdmaster WIF is the BIP85 WIF");
+    assert!(exported == seed::wif(&hd, chain).as_str(), "the FreeBank node's hdmaster WIF is the BIP85 WIF");
     drop(text);
     // The words go into the app's seed file, and the wallet locks again.
     let app_a = dir.join("app-a");

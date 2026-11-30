@@ -484,7 +484,7 @@
       if (Array.isArray(fresh) && fresh.length > 0) {
         error =
           "Your wallet has a payment still waiting for a block. One change per house goes in each block, so attest " +
-          "after the next block (about ten minutes).";
+          `after the next block (${$network.block_wait}).`;
         regBusy = false;
         return;
       }
@@ -545,7 +545,7 @@
       showReceipt({
         txid,
         what: keyed
-          ? `Set House #${id}'s rate key. Post the rate again once that is in a block (about ten minutes).`
+          ? `Set House #${id}'s rate key. Post the rate again once that is in a block (${$network.block_wait}).`
           : `Posted House #${id}'s rate: it pays ${fmtEcx(bid)} ${BASE_TICKER} a gram and asks ${fmtEcx(ask)} ${BASE_TICKER}`,
       });
       await loadHouses();
@@ -975,7 +975,7 @@
       const to = endorsePubkey.trim();
       const txid = await withUnlock(() => api.endorseBill(id, to), { what: `endorse Bill #${id}` });
       // Node rule G (after v1.2.6): until it's in a block, the drawee's retire or the holder's claim can displace it.
-      showReceipt({ txid, what: `Handed Bill #${id} on. It's theirs once this is in a block (about ten minutes)` });
+      showReceipt({ txid, what: `Handed Bill #${id} on. It's theirs once this is in a block (${$network.block_wait})` });
       billAction = null;
       endorsePubkey = "";
       await loadBills();
@@ -1111,7 +1111,7 @@
       <!-- Notes (M1): per-house credit notes — hold / send / redeem / demand -->
       {#if locked.notes}
         <div class="card locked-read">
-          <p>Your wallet is locked: this node lists notes, pool shares and bills only while it's unlocked.</p>
+          <p>Your wallet is locked: this FreeBank node lists notes, pool shares and bills only while it's unlocked.</p>
           <button on:click={unlockAll}>Unlock</button>
         </div>
       {/if}
@@ -1128,7 +1128,7 @@
           <div class="empty">
             <p>You don't hold any notes yet.</p>
             {#if !housesLoading && houses.length === 0}
-              <p class="muted small">{syncing ? "Your node is still catching up; houses and their notes show once it has." : "Notes are issued by houses, and there are no houses on this network yet."}</p>
+              <p class="muted small">{syncing ? "Your FreeBank node is still catching up; houses and their notes show once it has." : "Notes are issued by houses, and there are no houses on this network yet."}</p>
             {:else}
               <p class="muted small">Anyone can send you a note at one of your addresses (see Receive){$noteUnit === "sat" || $notePoolsOpen ? ", or you can buy one in a pool" : ""}.</p>
             {/if}
@@ -1243,7 +1243,7 @@
                     {#if n.house_status === "d"}
                       <p class="hint">The house is suspended: only notes under demand can be redeemed now, with their interest.</p>
                     {/if}
-                    <p class="hint">Redemption is paid from the house's reserves, so it needs the house's keys on your node. Without them the notes are burned and nothing is paid: use Demand instead.</p>
+                    <p class="hint">Redemption is paid from the house's reserves, so it needs the house's keys on your FreeBank node. Without them the notes are burned and nothing is paid: use Demand instead.</p>
                   {/if}
                   {#if action.type === "demand"}
                     {#if n.house_status === "d"}
@@ -1276,9 +1276,9 @@
       <div class="card">
         <h3>Mint notes</h3>
         {#if A.unit === "mg"}
-          <p class="muted">Issue new notes from a house your node controls. Enter the amount in grams. The house issues only with a rate posted in the last 24 hours, its {BASE_TICKER} escrow at least 10% of its notes and deposits, and its till at least 2% of its notes, both counted at its highest ask of the last 30 days.</p>
+          <p class="muted">Issue new notes from a house your FreeBank node controls. Enter the amount in grams. The house issues only with a rate posted in the last 24 hours, its {BASE_TICKER} escrow at least 10% of its notes and deposits, and its till at least 2% of its notes, both counted at its highest ask of the last 30 days.</p>
         {:else}
-          <p class="muted">Issue new notes from a house your node controls. Enter the amount in {BASE_TICKER}: notes are base-native, 1 unit = 1 sat.</p>
+          <p class="muted">Issue new notes from a house your FreeBank node controls. Enter the amount in {BASE_TICKER}: notes are base-native, 1 unit = 1 sat.</p>
         {/if}
         <p class="hint role-line" data-testid="notice-house">{R1_HOUSE}</p>
         <div class="form">
@@ -1322,7 +1322,7 @@
         {#if A.unit === "mg"}<p class="muted small">FreeBank sets no gold price: each house pays its notes at a rate it sets itself.</p>{/if}
         {#if houses.length === 0}
           <div class="empty">
-            <p>{syncing ? "Your node is still catching up; houses show once it has." : "No houses on this network yet."}</p>
+            <p>{syncing ? "Your FreeBank node is still catching up; houses show once it has." : "No houses on this network yet."}</p>
             <p class="muted small">
               {balance > 0 ? "You can charter the first one below." : `Chartering one takes a reserve in sECX. ${NEED_COINS}`}
             </p>
@@ -1407,7 +1407,7 @@
                       disabled={regBusy || !memberAdd.trim()}
                     >Add</button>
                   </div>
-                  <p class="hint">Changes need this house's keys on your node, one change a block.</p>
+                  <p class="hint">Changes need this house's keys on your FreeBank node, one change a block.</p>
                   {:else}
                   <button class="link-btn" on:click={() => (editMembers = true)}>Change members (your own house)…</button>
                   {/if}
@@ -1422,7 +1422,7 @@
         <summary>House tools: charter a house{$noteUnit === "mg" ? ", your house's rate, attest its till" : ", attest reserves"}, your mint's tokens, settle with other houses</summary>
       <div class="card">
         <h3>Charter a house</h3>
-        <p class="muted">Open your own note-issuing house, kept honest by convertibility: its notes are paid out on demand. Your node holds the keys.</p>
+        <p class="muted">Open your own note-issuing house, kept honest by convertibility: its notes are paid out on demand. Your FreeBank node holds the keys.</p>
         <p class="hint role-line">{R1_HOUSE}</p>
         <div class="form">
           <label>
@@ -1494,8 +1494,8 @@
       <div class="card">
         <h3>{$noteUnit === "mg" ? "Attest the till" : "Attest reserves"}</h3>
         <p class="muted">{$noteUnit === "mg"
-          ? `A house your node holds the keys of shows on chain the ${BASE_TICKER} it controls (its till), checked at that block. It can spend it afterwards, and it isn't seized if the house fails; only the escrow is.`
-          : "A house your node holds the keys of shows its reserves on chain, so holders can see what backs its notes."}</p>
+          ? `A house your FreeBank node holds the keys of shows on chain the ${BASE_TICKER} it controls (its till), checked at that block. It can spend it afterwards, and it isn't seized if the house fails; only the escrow is.`
+          : "A house your FreeBank node holds the keys of shows its reserves on chain, so holders can see what backs its notes."}</p>
         <p class="hint role-line">{R1_HOUSE}</p>
         <div class="form">
           <label>
@@ -1529,7 +1529,7 @@
               <p class="muted small">Already recorded{ksOnChain.find((k) => k.id === ks?.keysetid)?.postingpubkey === ks.postingpubkey ? "." : ", with another posting key: the mint needs a new keyset."}</p>
             {:else}
               <button on:click={recordKeyset} disabled={regBusy}>{regBusy ? "…" : `Record it for House #${ks.house}`}</button>
-              <p class="hint">Needs this house's keys on your node, and a small fee.</p>
+              <p class="hint">Needs this house's keys on your FreeBank node, and a small fee.</p>
             {/if}
           {/if}
         </div>
@@ -1616,8 +1616,8 @@
               {:else if netStep.kind === "fund"}
                 <button on:click={() => nettingAct("fund")} disabled={regBusy}>{regBusy ? "…" : `Fund House #${netOwn}'s part`}</button>
                 <p class="hint">Sets aside the coins paying your net at par{netRound.starter === netOwn ? `, and the round's fee (${netRound.fee} ${BASE_TICKER})` : ""};
-                  a house owing nothing still marks its part funded. Your node holds those coins for the round until it's
-                  sent, or until the node restarts.</p>
+                  a house owing nothing still marks its part funded. Your FreeBank node holds those coins for the round until it's
+                  sent, or until the FreeBank node restarts.</p>
               {:else if netStep.kind === "sign"}
                 <button on:click={() => nettingAct("sign")} disabled={regBusy}>{regBusy ? "…" : `Sign for House #${netOwn}`}</button>
                 <p class="hint">Signing agrees to every bundle, net and payment above{netRound.starter === netOwn ? `, and to paying the round's fee` : ""}. The last signature sends the round.</p>
@@ -1656,7 +1656,7 @@
       <!-- Pools (M3): notes ⇄ sECX, a constant-product pool -->
       {#if locked.lp}
         <div class="card locked-read">
-          <p>Your wallet is locked: this node lists notes, pool shares and bills only while it's unlocked.</p>
+          <p>Your wallet is locked: this FreeBank node lists notes, pool shares and bills only while it's unlocked.</p>
           <button on:click={unlockAll}>Unlock</button>
         </div>
       {/if}
@@ -1821,7 +1821,7 @@
       <!-- Bills (M4): bills of exchange — the discount-house asset side -->
       {#if locked.bills}
         <div class="card locked-read">
-          <p>Your wallet is locked: this node lists notes, pool shares and bills only while it's unlocked.</p>
+          <p>Your wallet is locked: this FreeBank node lists notes, pool shares and bills only while it's unlocked.</p>
           <button on:click={unlockAll}>Unlock</button>
         </div>
       {/if}
@@ -1925,7 +1925,7 @@
       <div class="card">
         <h3>Receive a bill</h3>
         <p class="muted">Share a new bill key so someone can hand a bill to you.</p>
-        <p class="hint">A bill handed to you shows in your bills once its block is in, usually within ten minutes. Pay for
+        <p class="hint">A bill handed to you shows in your bills once its block is in ({$network.block_wait}). Pay for
           it, or hand over goods, only once it shows here: until then it can still be taken back.</p>
         {#if newBillPubkey}
           <div class="address-display">

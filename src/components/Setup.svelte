@@ -14,6 +14,7 @@
     friendlyLog,
     megabytes,
     node,
+    nodeUpdating,
     openUrl,
     randomTag,
     tagProblem,
@@ -351,12 +352,15 @@
     await check();
   }
 
-  async function showInstall() {
+  async function showInstall(go = true) {
     datadir = await node.datadirCheck();
     moveAside = false;
     earlier = null;
     cancelledNote = "";
     screen = "install";
+    // v0.7.11 (ux's FRICTION 4): nothing to decide, so carry straight on with the made-up name; the Node tab offers
+    // Change. The screen stays for an old folder to use or move aside, and after a Cancel.
+    if (go && !problem && (datadir?.kind === "new" || datadir?.kind === "ours")) await startInstall();
   }
 
   // "Continue" on the eCash node screen, and "Back" after a failed install.
@@ -395,12 +399,23 @@
   $: if (newChain && !$update?.latest) checkForUpdate(true);
   let chainUpd: InstallProgress | null = null;
   let chainUpdError = "";
-  async function updateForNewChain() {
+  // From the press until the update ends, so a second press (here or in the red box) does nothing.
+  let chainBusy = false;
+  $: nodeUpdating.set(chainBusy);
+  onDestroy(() => nodeUpdating.set(false));
+  /** Also the red box's Update while this screen shows (App.svelte; ux's candidate walk, A). */
+  export async function updateForNewChain() {
+    if (chainBusy) return;
+    chainBusy = true;
     chainUpdError = "";
+    // The sync screen's own polling stops meanwhile: the update stops the node, which it would report as an exit.
+    stopPolling();
     try {
       await node.updateStart();
     } catch (e) {
       chainUpdError = String(e);
+      chainBusy = false;
+      watchNode();
       return;
     }
     const tick = async () => {
@@ -411,10 +426,16 @@
         return;
       }
       if (chainUpd.running) setTimeout(tick, 700);
-      else if (chainUpd.error) chainUpdError = chainUpd.error;
-      else {
+      else if (chainUpd.error) {
+        chainUpdError = chainUpd.error;
+        chainBusy = false;
+        watchNode();
+      } else {
+        chainBusy = false;
         chainUpd = null;
         startError = "";
+        // The footer's "… available" goes once the new node runs (v0.7.11, ux's FRICTION 44).
+        checkForUpdate(true);
         watchNode();
       }
     };
@@ -502,7 +523,7 @@
     }
     stopPolling();
     install = null;
-    await goOn(showInstall);
+    await goOn(() => showInstall(false));
     cancelledNote = "Install cancelled. Nothing was installed.";
   }
 
@@ -590,9 +611,9 @@
   {:else if screen === "stack"}
     {#if stack?.found}
       <div class="hero left">
-        <h2>{$network.l1} node</h2>
+        <h2>eCash node</h2>
         <p class="lede">
-          FreeBank will use this {$network.l1} node and its enforcer. To use different ones, change them under
+          FreeBank will use this eCash node and its enforcer. To use different ones, change them under
           Advanced below.
         </p>
       </div>
@@ -631,21 +652,21 @@
       <div class="setup-cards">
       {#if $network.stack && !$network.closed}
         <div class="card steps" data-testid="own-stack">
-          <h3>{bigChain ? `Let FreeBank run ${$network.l1}'s node` : "Let FreeBank set it up"}</h3>
+          <h3>{bigChain ? `Let FreeBank run an eCash node` : "Let FreeBank set it up"}</h3>
           {#if bigChain}
             <p>
-              FreeBank downloads {$network.l1}'s node and enforcer (about 105 MB), checks them against the hashes it
+              FreeBank downloads an eCash node and its enforcer (about 105 MB), checks them against the hashes it
               knows, and runs them for you. The whole chain comes to about {own?.full_gb} GB.
             </p>
           {:else}
             <p>
-              FreeBank downloads {$network.l1}'s node and enforcer (about 105 MB), checks them against the hashes it
+              FreeBank downloads an eCash node and its enforcer (about 105 MB), checks them against the hashes it
               knows, and runs them for you. The chain is small: it syncs in a few minutes.
             </p>
           {/if}
           {#if own?.clashes?.length}
             <p class="hint">
-              {#each own.clashes as c}Port {c.port} is in use by {c.name}. {/each}FreeBank's own node will use free ports
+              {#each own.clashes as c}Port {c.port} is in use by {c.name}. {/each}Your eCash node will use free ports
               instead, and leaves those programs alone.
             </p>
           {/if}
@@ -667,7 +688,7 @@
             {/if}
           {:else if own?.snapshot_pending}
             <p>
-              FreeBank's {$network.l1} node hasn't loaded its snapshot yet. Continue carries on: a download goes on from
+              Your eCash node hasn't loaded its snapshot yet. Continue carries on: a download goes on from
               where it stopped.
             </p>
             <div class="row-actions">
@@ -682,7 +703,7 @@
                 Updating puts it in place of the stopped one and starts it on the new chain. Your wallets stay; their
                 payments on the old chain are gone. The old chain's blocks stay where they are{#if own.used != null}{" "}({gigabytes(own.used)}){/if}.
               {:else}
-                FreeBank has a newer {$network.l1} node, {own.update}. Updating puts it in place of the stopped one and starts
+                FreeBank has a newer eCash node, {own.update}. Updating puts it in place of the stopped one and starts
                 it. The blocks it has stay{#if own.used != null}{" "}({gigabytes(own.used)}){/if}.
               {/if}
             </p>
@@ -694,10 +715,10 @@
             {#if own.stopped_low}<p class="soft-error">{own.stopped_low}</p>{/if}
             <p data-testid="own-stack-syncing">
               {#if own.node_up}
-                FreeBank's {$network.l1} node is catching up: block {(own.blocks ?? 0).toLocaleString()}{own.headers ? ` of ${own.headers.toLocaleString()}` : ""}.
+                Your eCash node is catching up: block {(own.blocks ?? 0).toLocaleString()}{own.headers ? ` of ${own.headers.toLocaleString()}` : ""}.
                 FreeBank goes on by itself once it is far enough.
               {:else}
-                FreeBank's {$network.l1} node is stopped.
+                Your eCash node is stopped.
               {/if}
               {#if own.used != null}It takes {gigabytes(own.used)}{own.blocks_free != null ? `, with ${gigabytes(own.blocks_free)} free there` : ""}.{/if}
             </p>
@@ -715,10 +736,10 @@
                 <label><input type="radio" bind:group={startFrom} value="full" on:change={() => (startPicked = true)} /> <span>A full sync from the start: days, with nothing to download first.</span></label>
               </fieldset>
               {#if !available.length}
-                <p class="hint">No snapshot answered just now, so the node syncs from the start. Check again later for a faster start.</p>
+                <p class="hint">No snapshot answered just now, so the eCash node syncs from the start. Check again later for a faster start.</p>
               {/if}
               <p class="hint">
-                A snapshot gets the node to the chain's tip in hours, not days: most of it is the download (about 9.5 GB). It
+                A snapshot gets the eCash node to the chain's tip in hours, not days: most of it is the download (about 9.5 GB). It
                 then checks the older blocks behind it, so the disk fills either way: a snapshot saves time, not space.
               </p>
               <p class="disk" data-testid="own-disk">
@@ -749,11 +770,11 @@
                   node when under 20 GB is left, and you can stop and delete it at any point.
                 </p>
               {:else}
-                <p class="hint">You can stop and delete it at any point, and FreeBank stops the node itself if under 20 GB is left.</p>
+                <p class="hint">You can stop and delete it at any point, and FreeBank stops the eCash node itself if under 20 GB is left.</p>
               {/if}
             {/if}
             <div class="row-actions">
-              <button on:click={() => installOwn()} disabled={checking || (blocksElsewhere && !blocksDir.trim())} data-testid="own-stack-install">Install the {$network.l1} node</button>
+              <button on:click={() => installOwn()} disabled={checking || (blocksElsewhere && !blocksDir.trim())} data-testid="own-stack-install">Install the eCash node</button>
             </div>
           {/if}
           {#if ownProg?.error}<p class="soft-error">{ownProg.error}</p>{/if}
@@ -765,7 +786,7 @@
       <div class="card steps" data-testid="remote-stack" style:order={1}>
         <h3>Or use another computer's</h3>
         <p>
-          If a computer near you runs {$network.l1}'s node and enforcer ({$network.id === "beta" ? "in BitWindow, or set up by hand" : "set up by hand"}),
+          If a computer near you runs an eCash node and enforcer for {$network.name} ({$network.id === "beta" ? "in BitWindow, or set up by hand" : "set up by hand"}),
           FreeBank can use them. Nothing is downloaded here, and FreeBank deletes nothing on that computer.
         </p>
         <div class="row-inline">
@@ -797,7 +818,7 @@
               <button on:click={useRemote} disabled={checking || !!ownProg?.running} data-testid="remote-use">Use them</button>
             </div>
             {#if ownProg?.running}
-              <p class="hint">FreeBank is installing its own node above: stop and delete it, or let it finish, first.</p>
+              <p class="hint">FreeBank is installing its own eCash node above: stop and delete it, or let it finish, first.</p>
             {/if}
           {:else}
             <p class="soft-error" data-testid="remote-missing">{remote.detail}</p>
@@ -812,7 +833,7 @@
         {/if}
         <p class="hint">
           FreeBank's eCash wallet logs in to that node with a login you type under Settings, eCash. It then adds two
-          watch-only wallets of its own there (the node looks through {$network.l1}'s blocks once to fill them) and sends your
+          watch-only wallets of its own there (the eCash node looks through {$network.l1}'s blocks once to fill them) and sends your
           payments through it. It never opens that node's other wallets.
         </p>
       </div>
@@ -907,13 +928,13 @@
     <button class="link-btn back-link" on:click={() => (screen = "stack")}>← Back</button>
     <div class="hero left">
       <h2>Set up FreeBank</h2>
-      <p class="lede">FreeBank found {$network.l1}'s node and its enforcer. It can now install its own node alongside them.</p>
+      <p class="lede">FreeBank found an eCash node and its enforcer. It can now install the FreeBank node alongside them.</p>
     </div>
 
     <div class="checklist">
       <div class="check-item ok">
         <span class="dot"></span>
-        {$network.l1} node <code>{info?.settings.rest}</code>
+        eCash node <code>{info?.settings.rest}</code>
         <span class="check-state">block {fmt(stack?.l1_blocks)}</span>
       </div>
       <div class="check-item ok">
@@ -960,7 +981,7 @@
       {#if problem}
         <p class="field-problem">{problem}</p>
       {:else}
-        <p class="hint">When your node wins a block (it can bid for them later, eCash › Bidding), the explorer shows this name on it. Any name you like, up to 64 characters.</p>
+        <p class="hint">When your FreeBank node wins a block (it can bid for them later, eCash › Bidding), the explorer shows this name on it. Any name you like, up to 64 characters.</p>
       {/if}
 
       {#if datadir && datadir.kind === "other"}
@@ -994,7 +1015,7 @@
   {:else if screen === "installing"}
     <div class="hero left">
       <h2>Installing FreeBank{install?.tag ? ` ${install.tag}` : ""}</h2>
-      <p class="lede">Name on your blocks: <strong>{tag}</strong></p>
+      <p class="lede">Name on your blocks: <strong>{tag}</strong>. You can change it on the Node tab.</p>
     </div>
     <div class="card">
       <ul class="stages">
@@ -1033,7 +1054,7 @@
       <p class="soft-error">{install.error}</p>
       <div class="row-actions">
         <button on:click={startInstall}>Try again</button>
-        <button class="secondary" on:click={() => goOn(showInstall)}>Back</button>
+        <button class="secondary" on:click={() => goOn(() => showInstall(false))}>Back</button>
       </div>
     {:else if canCancel}
       <div class="row-actions">
@@ -1055,7 +1076,7 @@
       <h2>{view?.rpc.state === "up" ? "Catching up" : "Starting FreeBank"}</h2>
       <p class="lede">
         {#if view?.rpc.state === "up"}
-          Your node is fetching FreeBank blocks from its peers.
+          Your FreeBank node is fetching FreeBank blocks from its peers.
         {:else}
           The first start checks the eCash chain. This can take a few minutes.
         {/if}
@@ -1075,12 +1096,13 @@
       </div>
       <span class="bar"><span class="bar-fill" class:indeterminate={view?.rpc.state !== "up"} style="width:{view?.rpc.state === 'up' ? syncPct : 100}%"></span></span>
       <div class="sync-meta">
-        <span>{view?.rpc.state === "up" ? `${view.peers ?? 0} peer${view.peers === 1 ? "" : "s"}` : "Warming up"}</span>
+        <span>{view?.rpc.state === "up" ? `${view.peers ?? 0} peer${view.peers === 1 ? "" : "s"}` : prog?.waiting ? "Waiting for the eCash node" : "Warming up"}</span>
         {#if syncLeft}<span data-testid="sync-left">{syncLeft}</span>{/if}
         {#if view?.rpc.state === "warming" && view.rpc.message}<span>{view.rpc.message}</span>{/if}
       </div>
+      {#if prog?.waiting && view?.rpc.state !== "up"}<p class="hint" data-testid="start-waiting">{prog.waiting}</p>{/if}
       {#if view?.reindexing}
-        <p class="hint">Your node is rebuilding its data from the blocks it already has. That takes a few minutes; your wallet stays as it is.</p>
+        <p class="hint">Your FreeBank node is rebuilding its data from the blocks it already has. That takes a few minutes; your wallet stays as it is.</p>
       {/if}
       {#if view?.log_line && view.rpc.state !== "up" && view.log_line !== view.rpc.message && friendlyLog(view.log_line)}
         <p class="log-line">{friendlyLog(view.log_line)}</p>
@@ -1089,13 +1111,19 @@
         <button class="wide secondary" on:click={finish} disabled={finishing}>{finishing ? "Opening FreeBank…" : "Continue while it syncs"}</button>
       {/if}
     </div>
+    <!-- The red box's Update, pressed while the node was still running on the old chain: its progress shows here. -->
+    {#if !newChain && (chainBusy || chainUpdError)}
+      <p class={chainUpdError ? "soft-error" : "hint"} data-testid="box-update-progress">
+        {chainUpdError || `Updating the FreeBank node${$update?.latest ? ` to ${$update.latest}` : ""}…`}
+      </p>
+    {/if}
 
     {#if startError}
       <p class="soft-error">{startError}</p>
       {#if newChain}
         <div class="row-actions">
-          <button on:click={updateForNewChain} disabled={!!chainUpd?.running} data-testid="new-chain-update">
-            {chainUpd?.running ? "Updating the node…" : `Update node to ${$update?.latest ?? "the new release"}`}
+          <button on:click={updateForNewChain} disabled={chainBusy} data-testid="new-chain-update">
+            {chainBusy ? "Updating the FreeBank node…" : `Update the FreeBank node to ${$update?.latest ?? "the new release"}`}
           </button>
         </div>
         <p class="fine">
