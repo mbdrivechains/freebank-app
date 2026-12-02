@@ -29,8 +29,10 @@ image_from_lock() {
 }
 image_from_lock || docker build -q -t freebank-app-build -f "$ROOT/build/linux/Dockerfile" "$ROOT/build/linux" >/dev/null
 mkdir -p "$OUT"
+# The commit's own build.sh, not the copy inside the image (v0.7.12): image.lock pins the image by its Dockerfile alone,
+# so a changed build.sh would otherwise run as the saved image's older copy.
 docker run --rm -e SOURCE_DATE_EPOCH="$EPOCH" -e CARGO_BUILD_JOBS="${JOBS:-2}" -e BUNDLES="${BUNDLES:-deb}" \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -v "$WORK":/src:ro -v "$OUT":/out \
-    freebank-app-build
+    --entrypoint /bin/sh freebank-app-build /src/build/linux/build.sh
 echo "Built ${SHA:0:12} in $OUT"

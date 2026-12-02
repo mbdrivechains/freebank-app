@@ -1079,7 +1079,20 @@ async fn history_is_newest_first() {
     assert_eq!(txids, ["cc", "bb", "aa"], "the FreeBank node lists oldest first; the phone gets newest first");
     let times: Vec<u64> = list.iter().map(|t| t["time"].as_u64().unwrap()).collect();
     assert!(times.windows(2).all(|w| w[0] >= w[1]));
-    assert_eq!(list[1], json!({"txid": "bb", "category": "send", "amount": -0.2, "confirmations": 2, "time": 6, "address": "Xdef"}));
+    assert_eq!(list[1], json!({"txid": "bb", "category": "send", "amount": -0.2, "confirmations": 2, "time": 6, "address": "Xdef", "kind": null}));
+}
+
+#[test]
+fn coinbase_lines_say_what_they_are() {
+    // v0.7.12 (ux's FRICTION 57): as the desktop's History tells them apart, by the address's label.
+    let line = |c: &str, amount: f64, label: &str| coinbase_kind(&json!({"category": c, "amount": amount, "label": label}));
+    assert_eq!(line("immature", 0.5, "sidechain"), json!("deposit"));
+    assert_eq!(line("generate", 0.5, "sidechain"), json!("deposit"));
+    assert_eq!(line("generate", 0.1, "withdrawal refund"), json!("refund"));
+    assert_eq!(line("generate", 0.0, ""), json!("won"));
+    assert_eq!(line("orphan", 0.0, "sidechain"), json!("won"));
+    assert_eq!(line("receive", 0.5, "sidechain"), Value::Null);
+    assert_eq!(line("send", -0.5, ""), Value::Null);
 }
 
 #[tokio::test]

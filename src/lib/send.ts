@@ -22,7 +22,7 @@ import type { ReceiptRow } from "./receipts";
 export type Speed = "next" | "hour" | "cheap";
 
 export const SPEED_LABEL: Record<Speed, string> = {
-  next: "Next block",
+  next: "Fastest",
   hour: "Within an hour",
   cheap: "Cheapest",
 };
@@ -36,7 +36,7 @@ export interface FeeChoice {
 }
 
 export interface FeeChoices {
-  /** Next block, Within an hour, Cheapest */
+  /** Fastest, Within an hour, Cheapest */
   choices: FeeChoice[];
   /** All three are the same: show one line. */
   same: boolean;

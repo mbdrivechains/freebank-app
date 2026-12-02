@@ -52,7 +52,7 @@ export function nice(e: unknown): string {
   }
   // One change per house per block (node v1.2.1: a rate post sent while another op on the house waits is refused).
   if (/op for this house is pending/i.test(m)) {
-    return `Another action on this house is waiting for a block. Try again after the next block (${wait()}). Nothing was sent.`;
+    return `Another action on this house is waiting for a block. Try again once that's in a block (${wait()}). Nothing was sent.`;
   }
   // The node's own refusal of a credit op the mempool won't take (FreeBank's release after v1.2.1 returns
   // "Refused: <reason>" and frees the coins at once): usually another op on the same house, note or bill is waiting.
@@ -60,7 +60,7 @@ export function nice(e: unknown): string {
     const r = /Refused:\s*(house-op-in-mempool|house-slot-op-in-mempool|bill-op-in-mempool|note-op-in-mempool|swap-op-pending)/i.exec(m);
     if (r) {
       const what = /bill/.test(r[1]) ? "this bill" : /note/.test(r[1]) ? "these notes" : /swap/.test(r[1]) ? "this swap" : "this house";
-      return `Another action on ${what} is waiting for a block. Try again after the next block (${wait()}). Nothing was sent.`;
+      return `Another action on ${what} is waiting for a block. Try again once that's in a block (${wait()}). Nothing was sent.`;
     }
   }
   // v0.7.9: a failed house pays out once its loan book is empty (node v1.2.8, TG-2). These four wordings are an
@@ -69,13 +69,13 @@ export function nice(e: unknown): string {
     const bill = /Bill (\d+) /.exec(m)?.[1];
     const which = bill ? `bill #${bill}` : "a bill";
     if (/is ready to clear from the failed house's loan book; clearbills=false, so nothing was sent/.test(m)) {
-      return `Before this claim can pay, ${which} must be collected into the failed house's escrow, so its bond counts for holders. Collect it first (a transaction with its own small fee), then claim after the next block. Nothing was sent.`;
+      return `Before this claim can pay, ${which} must be collected into the failed house's escrow, so its bond counts for holders. Collect it first (a transaction with its own small fee), then claim once that's in a block. Nothing was sent.`;
     }
     if (/was still in the failed house's loan book/.test(m)) {
-      return `Before paying out, this claim collected ${which} into the failed house's escrow, so its bond counts for holders. That used the claim's fee. Claim again after the next block (${wait()}).`;
+      return `Before paying out, this claim collected ${which} into the failed house's escrow, so its bond counts for holders. That used the claim's fee. Claim again once that's in a block (${wait()}).`;
     }
     if (/is waiting for a block: run the payout again/.test(m)) {
-      return `A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Claim again after the next block (${wait()}), so the payout counts that money. Nothing was sent.`;
+      return `A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Claim again once that's in a block (${wait()}), so the payout counts that money. Nothing was sent.`;
     }
     if (/The failed house is still collecting its loan book/.test(m)) {
       const out = [...m.matchAll(/(\d+) \((ready now|from block (\d+))\)/g)].map((b) =>
@@ -154,7 +154,7 @@ export function nice(e: unknown): string {
     return "A house's members can change once a block. Try again after the next block.";
   }
   if (/house-state-changing op .*already in the mempool/i.test(m)) {
-    return "This house already has a change waiting for the next block. Try again after it.";
+    return "This house already has a change waiting for a block. Try again once it's in.";
   }
   return m.replace(/^RPC error(?: -?\d+)?: /, "").replace(/^Error: /, "");
 }

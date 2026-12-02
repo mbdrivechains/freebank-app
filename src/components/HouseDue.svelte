@@ -62,7 +62,7 @@
       // One op per house per block: an attestation sent while another is pooled is refused (the walk, 11-08).
       const fresh = await fbCall("listunspent", [0, 0]).catch(() => []);
       if (Array.isArray(fresh) && fresh.length > 0) {
-        error = `Your wallet has a payment still waiting for a block. Attest after the next block (${$network.block_wait}).`;
+        error = `Your wallet has a payment still waiting for a block. Attest once that's in a block (${$network.block_wait}).`;
         return;
       }
       const what = $noteUnit === "mg" ? "till" : "reserves";

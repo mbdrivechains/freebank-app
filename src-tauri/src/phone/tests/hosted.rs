@@ -216,6 +216,14 @@ async fn invite_join_pay_move_and_delete() {
     h.rpc.grams.store(true, Ordering::SeqCst);
     let r = ask(&mut h, &mut shop, 3, 36, "note-send", json!({"house": 5, "address": TO, "amount": 0.01})).await;
     assert_eq!(r["err"], ERR_HOSTED_NOTES_IN_GRAMS, "{r}");
+    // Its notes carry the house's bid, so its till can count a payment in grams (ux, 12-02); none posted: null.
+    let r = ask(&mut h, &mut shop, 3, 37, "notes", json!({})).await;
+    assert_eq!(r["ok"][0]["price_sats_per_gram"], Value::Null, "{r}");
+    h.rpc.rate.store(300_000, Ordering::SeqCst);
+    let r = ask(&mut h, &mut shop, 3, 38, "notes", json!({})).await;
+    assert_eq!(r["ok"][0]["price_sats_per_gram"], 300_000, "{r}");
+    assert_eq!(r["ok"][0]["units_mg"], 6_000_000, "{r}"); // 7 g less the 1 g sent above
+    h.rpc.rate.store(0, Ordering::SeqCst);
     h.rpc.grams.store(false, Ordering::SeqCst);
 
     // Moving home to fresh words : the shopkeeper's own computer's address (here TO) joins the house, the notes
@@ -384,6 +392,30 @@ async fn two_phones_at_most_wait_on_one_invite_and_each_card_says_so() {
     h.feed(4, Sim::new().pair_frame_hosted(&h.d_pub(), &c, "Third", true).0);
     assert_eq!(h.next().await["d"]["t"], "pair-refused");
     assert_eq!(h.phone.hosted_pending().len(), 2);
+}
+
+#[tokio::test]
+async fn a_lapsed_owner_hears_that_a_join_waits_and_sees_it_after_face_id() {
+    // v0.7.12 (ux's FRICTION 51): the owner's Face ID lapsed during the charter's block wait, so the join request never
+    // reached the phone. Now the phone hears a bare "allow-waiting" (no name, no code) and asks for Face ID, which brings
+    // the card.
+    let mut h = harness(None);
+    h.rpc.hosting.store(true, Ordering::SeqCst);
+    let mut owner = Sim::new();
+    paired(&mut h, &mut owner, 1).await;
+    let fid = Authenticator::new(7);
+    add_passkey(&mut h, &mut owner, 1, 1, &fid, false).await;
+    h.rpc.encrypt(PASS);
+    h.phone.phone_send_on(pass(PASS).unwrap()).await.unwrap();
+    let a = auth(&mut h, &mut owner, 1, 3, &fid, "invite").await;
+    let url = ask(&mut h, &mut owner, 1, 4, "invite", json!({"house": 5, "auth": a})).await["ok"]["url"].as_str().unwrap().to_string();
+    h.later(crate::phone::VERIFIED_IDLE_SECS + 1);
+    h.feed(2, Sim::new().pair_frame_hosted(&h.d_pub(), &code_of(&url), "Shop", true).0);
+    assert_eq!(owner.open(&h.next().await["d"]), json!({"allow-waiting": true}), "nothing about who before Face ID");
+    let a = auth(&mut h, &mut owner, 1, 5, &fid, "open").await;
+    let (r, others) = ask_all(&mut h, &mut owner, 1, 6, "auth", a).await;
+    assert!(r["ok"].is_object(), "{r}");
+    assert!(others.iter().any(|m| m["allow"]["name"] == "Shop"), "{others:?}");
 }
 
 #[tokio::test]

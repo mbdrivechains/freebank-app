@@ -180,7 +180,7 @@
       if (/sum exactly/.test(error))
         error =
           "A claim takes whole note coins adding up to exactly that amount, held at one of your addresses. Gather them " +
-          "first (Send, with the address left empty), then claim after the next block.";
+          "first (Send, with the address left empty), then claim once that's in a block.";
     }
     protestBusy = null;
   }
@@ -192,7 +192,7 @@
     error = "";
     try {
       const txid = await withUnlock(() => api.claimBillEscrow(id), { what: `collect Bill #${id} into the failed house's escrow` });
-      showReceipt({ txid, what: `Collected Bill #${id} into ${nameOf(houses, houseId)}'s escrow. Claim your notes after the next block` });
+      showReceipt({ txid, what: `Collected Bill #${id} into ${nameOf(houses, houseId)}'s escrow. Claim your notes once this is in a block` });
       const { [houseId]: _, ...rest } = collectFirst;
       collectFirst = rest;
     } catch (e) {
@@ -344,7 +344,7 @@
         error =
           "A redeem or a demand takes whole note coins adding up to exactly that amount, and your notes of this house " +
           "don't. Use the full amount you hold, or first move that amount to yourself (Send, with the address left " +
-          "empty) to make a coin of that size, then try again after the next block." +
+          "empty) to make a coin of that size, then try again once that's in a block." +
           // Node v1.2.6: a redeem spends only notes already in a block (S1X-24), though the list shows ones still waiting.
           (type === "redeem" ? " Notes that reached you in the last few minutes can be redeemed once their block is in." : "");
     }
@@ -484,7 +484,7 @@
       if (Array.isArray(fresh) && fresh.length > 0) {
         error =
           "Your wallet has a payment still waiting for a block. One change per house goes in each block, so attest " +
-          `after the next block (${$network.block_wait}).`;
+          `once that's in a block (${$network.block_wait}).`;
         regBusy = false;
         return;
       }
@@ -670,7 +670,7 @@
     try {
       const confs = await Promise.all(netWaiting.map(async (t) => (await api.getTransaction(t)).confirmations ?? 0));
       if (confs.every((c) => c >= 1)) netWaiting = [];
-      else error = "Not all of them are in a block yet: try again after the next block.";
+      else error = "Not all of them are in a block yet: try again once they are.";
     } catch (e) {
       error = nice(e);
     }
@@ -1524,7 +1524,7 @@
               <div><span class="stat-label">Posts signed by</span> <span class="mono small">{ks.postingpubkey}</span></div>
             </div>
             {#if ksPending[ks.keysetid] && !ksOnChain?.some((k) => k.id === ks?.keysetid)}
-              <p class="muted small">Recorded, waiting for a block (transaction <span class="mono">{ksPending[ks.keysetid].slice(0, 16)}…</span>). Check it again after the next block.</p>
+              <p class="muted small">Recorded, waiting for a block (transaction <span class="mono">{ksPending[ks.keysetid].slice(0, 16)}…</span>). Check it again once it's in a block ({$network.block_wait}).</p>
             {:else if ksOnChain?.some((k) => k.id === ks?.keysetid)}
               <p class="muted small">Already recorded{ksOnChain.find((k) => k.id === ks?.keysetid)?.postingpubkey === ks.postingpubkey ? "." : ", with another posting key: the mint needs a new keyset."}</p>
             {:else}

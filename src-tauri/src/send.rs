@@ -16,7 +16,7 @@
 //! out (wallet.cpp:2288-2351), so Max never sweeps credit. With no change, a Max send can't be sped
 //! up.
 //!
-//! **Speeds** (Next block, Within an hour, Cheapest) are worked out when the Send tab opens and kept
+//! **Speeds** (Fastest, Within an hour, Cheapest) are worked out when the Send tab opens and kept
 //! for a minute. getmempoolinfo comes first: if the mempool fits in one block, every speed is the
 //! minimum. Only when it doesn't does estimatesmartfee answer for 1, 6 and 144 blocks. Every rate is
 //! at least 1 sat/vB (the wallet's DEFAULT_TRANSACTION_MINFEE) and the node's mempool minimum.
@@ -136,7 +136,7 @@ impl Speed {
 
     pub fn label(self) -> &'static str {
         match self {
-            Speed::Next => "Next block",
+            Speed::Next => "Fastest", // a fee orders a block, it doesn't buy the next one (freebankd, 12-01)
             Speed::Hour => "Within an hour",
             Speed::Cheap => "Cheapest",
         }
@@ -164,7 +164,7 @@ pub struct FeeChoice {
 /// The three speeds, as the Send tab shows them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FeeChoices {
-    /// Next block, Within an hour, Cheapest.
+    /// Fastest, Within an hour, Cheapest.
     pub choices: Vec<FeeChoice>,
     /// All three are the same rate: the screen shows one line instead of a choice.
     pub same: bool,
@@ -1790,7 +1790,7 @@ mod tests {
         let (mut c, calls, _) = node(Node { mempool_vbytes: 2_000_000, estimates: est, ..Default::default() });
         let f = work_out_fees(&mut c).await.unwrap();
         assert_eq!(f.choices.iter().map(|c| (c.speed, c.sat_per_kvb)).collect::<Vec<_>>(), [(Speed::Next, 20_000), (Speed::Hour, 5_000), (Speed::Cheap, 1_000)]);
-        assert_eq!(f.choices.iter().map(|c| c.label).collect::<Vec<_>>(), ["Next block", "Within an hour", "Cheapest"]);
+        assert_eq!(f.choices.iter().map(|c| c.label).collect::<Vec<_>>(), ["Fastest", "Within an hour", "Cheapest"]);
         assert!(!f.same);
         assert_eq!(f.basis, "estimates");
         assert_eq!(params(&calls, "estimatesmartfee"), [json!([1]), json!([6]), json!([144])]);
@@ -1847,7 +1847,7 @@ mod tests {
         let q = prepare(&book, &mut c, req(Some(25_000_000), false, Speed::Next)).await.unwrap();
         // One P2PKH coin in, the payment and change out, at 1 sat/vB over Core's signed size.
         assert_eq!(q.fee, fee_at(1000, size(1, 2, 148)));
-        assert_eq!((q.amount, q.total, q.max, q.speed, q.label), (25_000_000, 25_000_000 + q.fee, false, Speed::Next, "Next block"));
+        assert_eq!((q.amount, q.total, q.max, q.speed, q.label), (25_000_000, 25_000_000 + q.fee, false, Speed::Next, "Fastest"));
         assert_eq!(q.change, 150_000_000 - 25_000_000 - q.fee);
         assert_eq!(q.vsize, size(1, 2, 148), "the signed size, as the fee was worked out");
         assert_eq!(q.address, TO, "the address as the FreeBank node writes it (the typed spaces are gone)");
@@ -2417,7 +2417,7 @@ mod tests {
         assert_eq!(old.replaced_by.as_deref(), Some(b.txid.as_str()));
         let all = all_history(&mut c, &log.read().unwrap()).await.unwrap();
         let text = csv(&all, &HashMap::new());
-        assert!(text.lines().any(|l| l.starts_with(&b.txid) && l.contains(",send,") && l.contains("Next block")));
+        assert!(text.lines().any(|l| l.starts_with(&b.txid) && l.contains(",send,") && l.contains("Fastest")));
         println!("history: {} on page 0 (more: {}), {} in the CSV", h.items.len(), h.more, all.len());
 
         if var("FB_SEND_MAX").as_deref() == Some("1") {

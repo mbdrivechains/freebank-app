@@ -224,6 +224,8 @@ pub struct HostedView {
     pub move_to: Option<String>,
     pub face_id: bool,
     pub online: bool,
+    /// Made before the node moved to its current chain (v0.7.12, ux's FRICTION 58): its house and notes aren't there.
+    pub old_chain: bool,
 }
 
 /// Makes a hosted wallet in the node: the app's implementation creates it, encrypts it and starts the node again
@@ -335,8 +337,10 @@ impl Phone {
 
     pub fn hosted_list(&self) -> Vec<HostedView> {
         let list = self.hosted.lock().unwrap().phones.clone();
+        let since = crate::node::restart::chain_since();
         list.into_iter()
             .map(|h| HostedView {
+                old_chain: since > 0 && h.added < since,
                 online: !self.channels_of(&format!("{PREFIX}{}", h.id)).is_empty(),
                 id: h.id,
                 name: h.name,
@@ -527,6 +531,10 @@ impl Phone {
                 for a in &same {
                     self.send_sealed(c, &self.allow_msg(a));
                 }
+            } else {
+                // v0.7.12 (ux's FRICTION 51): a session whose Face ID has lapsed hears only that someone waits, with no
+                // name or code, so the phone asks for Face ID; proving it brings the cards (tell_allows).
+                self.send_sealed(c, &json!({"allow-waiting": true}));
             }
         }
     }
@@ -902,7 +910,8 @@ impl Phone {
                 JOIN_RETRY_SECS
             }
             Err(Pay::Locked | Pay::WrongPassphrase) => {
-                let _ = self.with_hosted(hid, |x| x.why = Some("Waiting for the house's desktop.".into()));
+                // v0.7.12 (ux's FRICTION 53): read on the house's own desktop too, so say what it waits for.
+                let _ = self.with_hosted(hid, |x| x.why = Some("Waiting for the house's wallet to be unlocked.".into()));
                 JOIN_RETRY_SECS
             }
             Err(Pay::MayHaveGone) => {
@@ -911,10 +920,12 @@ impl Phone {
             }
             Err(Pay::NotTried(e) | Pay::Failed(e)) => {
                 crate::activity::note(&format!("hosted wallets: a member change: {}", crate::activity::mask_numbers(&e)));
-                let _ = self.with_hosted(hid, |x| x.why = Some("Waiting for the house's desktop.".into()));
                 // The node's "one member change per house per block" passes with the next block; anything else waits
                 // longer before it is tried again.
-                if e.contains("member op") || e.contains("next block") { JOIN_RETRY_SECS } else { 300 }
+                let next_block = e.contains("member op") || e.contains("next block");
+                let why = if next_block { "Waiting for the next FreeBank block." } else { "Waiting to try again in a few minutes." };
+                let _ = self.with_hosted(hid, |x| x.why = Some(why.into()));
+                if next_block { JOIN_RETRY_SECS } else { 300 }
             }
         };
         self.events.emit(EV_CHANGED, json!({}));
@@ -1322,7 +1333,8 @@ impl Phone {
                 };
                 let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
                 let grams = self.grams().await?;
-                Ok(notes_view_in(&mine, &houses, grams, &HashMap::new()))
+                let bids = self.bids_of(&mine, grams).await;
+                Ok(notes_view_in(&mine, &houses, grams, &bids))
             }
             "houses" => {
                 let r = self.rpc.call("listhouses", vec![]).await?;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { BASE_TICKER } from "../lib/brand";
+  import { network } from "../lib/network";
   import { fmtEcx } from "../lib/amount";
   import { getPending, type Pending } from "../lib/deposit";
 
@@ -47,7 +48,7 @@
   {#if pending.unconfirmed > 0 || pending.immature > 0}
     <div class="pending">
       {#if pending.unconfirmed > 0}
-        <div><span class="mono">+{fmtEcx(pending.unconfirmed)} {BASE_TICKER}</span> on its way: waiting for a FreeBank block</div>
+        <div><span class="mono">+{fmtEcx(pending.unconfirmed)} {BASE_TICKER}</span> on its way: waiting for a FreeBank block ({$network.block_wait})</div>
       {/if}
       {#if pending.immature > 0}
         <div><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> arriving: a deposit or new coins, spendable after the next block</div>

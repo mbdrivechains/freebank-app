@@ -195,6 +195,8 @@ export interface HostedPhone {
   move_to: string | null;
   face_id: boolean;
   online: boolean;
+  /** Made before the FreeBank node moved to its current chain (v0.7.12): its house and notes aren't on it. */
+  old_chain?: boolean;
 }
 
 /** An invited phone asking to join (the inviting phone usually answers it). */

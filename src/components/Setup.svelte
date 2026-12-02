@@ -396,6 +396,11 @@
   // The node is older than its network's chain needs (v0.7.0: easynet's new chain on v1.1.0): the update is the way on,
   // offered here; it starts the new node itself, which moves the old chain's data aside and syncs the new one.
   $: newChain = startError.includes(NEW_CHAIN_NODE);
+  // v0.7.12 (ux's FRICTION 47): when the red box above already offers the update, this screen says "Update needed"
+  // and drops its own copy of the notice and button, so the way on shows once. Also before the node refuses: on the
+  // first open it still catches up the old chain ("Catching up 59 / 428, 0 peers"), which only stalls (ux's walk of
+  // v0.7.12). Another start error stays in sight.
+  $: boxed = !!$update?.needs && (newChain || !startError);
   $: if (newChain && !$update?.latest) checkForUpdate(true);
   let chainUpd: InstallProgress | null = null;
   let chainUpdError = "";
@@ -1073,16 +1078,19 @@
     {/if}
     {#if backError}<p class="soft-error">{backError}</p>{/if}
     <div class="hero left">
-      <h2>{view?.rpc.state === "up" ? "Catching up" : "Starting FreeBank"}</h2>
+      <h2>{boxed ? "Update needed" : view?.rpc.state === "up" ? "Catching up" : "Starting FreeBank"}</h2>
       <p class="lede">
-        {#if view?.rpc.state === "up"}
+        {#if boxed}
+          Your FreeBank node can't follow {$network.name}'s new chain. Update it with the button in the red box above.
+        {:else if view?.rpc.state === "up"}
           Your FreeBank node is fetching FreeBank blocks from its peers.
         {:else}
-          The first start checks the eCash chain. This can take a few minutes.
+          FreeBank checks the eCash chain before it starts. This can take a few minutes.
         {/if}
       </p>
     </div>
 
+    {#if !boxed}
     <div class="card">
       <div class="big-stat">
         <div>
@@ -1111,14 +1119,15 @@
         <button class="wide secondary" on:click={finish} disabled={finishing}>{finishing ? "Opening FreeBank…" : "Continue while it syncs"}</button>
       {/if}
     </div>
+    {/if}
     <!-- The red box's Update, pressed while the node was still running on the old chain: its progress shows here. -->
-    {#if !newChain && (chainBusy || chainUpdError)}
+    {#if (!newChain || boxed) && (chainBusy || chainUpdError)}
       <p class={chainUpdError ? "soft-error" : "hint"} data-testid="box-update-progress">
         {chainUpdError || `Updating the FreeBank node${$update?.latest ? ` to ${$update.latest}` : ""}…`}
       </p>
     {/if}
 
-    {#if startError}
+    {#if startError && !boxed}
       <p class="soft-error">{startError}</p>
       {#if newChain}
         <div class="row-actions">

@@ -31,7 +31,7 @@
     <p>{$network.name} is a test network: its coins have no value, and its faucet gives you some.</p>
     <ol>
       <li><b>Test coins:</b> Receive › Get {$network.name} coins sends a little sECX here, once a day.</li>
-      <li><b>Pay someone:</b> Send, to another FreeBank address on {$network.name}. The payment confirms with the next block, {$network.block_wait}.</li>
+      <li><b>Pay someone:</b> Send, to another FreeBank address on {$network.name}. The payment confirms with the next block or the one after ({$network.block_wait}).</li>
       <li><b>eCash too:</b> the eCash tab › Receive › Get {$network.name} coins sends ECX, and Deposit brings ECX onto FreeBank at par.</li>
       <li><b>Houses:</b> Credit lists the houses on {$network.name}, their notes and their bills.</li>
     </ol>

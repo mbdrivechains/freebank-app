@@ -598,7 +598,7 @@
           <div class="phone-head">
             <strong>{h.name}</strong>
             {#if h.online}<span class="pill pill-ok">connected</span>{/if}
-            <span class="pill">{h.remove ? "deleting at the FreeBank node's next start" : HOSTED_STEP[h.step]}</span>
+            <span class="pill">{h.remove ? "deleting at the FreeBank node's next start" : h.old_chain ? "from the old chain" : HOSTED_STEP[h.step]}</span>
           </div>
           <span class="muted small">
             {h.house_name || `House #${h.house}`} · invited by {h.by} {when(h.added)} · last seen {when(h.last_seen)}
@@ -606,18 +606,23 @@
           {#if h.move_to && (h.step === "moving" || h.step === "moved")}
             <span class="muted small">Moving to their computer's address <code>{h.move_to}</code></span>
           {/if}
-          {#if h.why}<span class="muted small">{h.why}</span>{/if}
-          {#if !h.remove && h.step === "failed"}
+          {#if h.old_chain && !h.remove}
+            <span class="muted small" data-testid="hosted-old-chain">Made before your FreeBank node moved to the new chain: its house and notes aren't on this chain. Delete the copy here.</span>
+          {:else if h.why}<span class="muted small">{h.why}</span>{/if}
+          {#if !h.remove && !h.old_chain && h.step === "failed"}
             <button class="link-btn inline" on:click={() => retryHosted(h.id)}>Try again</button>
           {/if}
-          {#if !h.remove && h.face_id && h.step !== "moved"}
+          {#if !h.remove && !h.old_chain && h.face_id && h.step !== "moved"}
             <button class="link-btn inline" on:click={() => hostedFaceIdOff(h.id)} title="For a phone that lost its passkey: it sets up Face ID again">Remove Face ID</button>
           {/if}
           {#if !h.remove}
             {#if deleting === h.id}
               <div class="confirm-box">
                 <p>
-                  {#if h.step === "moved" && h.empty}
+                  {#if h.old_chain}
+                    {h.name}'s wallet belongs to the old chain: nothing in it is on this one. Delete the copy? At the
+                    FreeBank node's next start the file moves aside, with its passphrase, into this app's folder.
+                  {:else if h.step === "moved" && h.empty}
                     {h.name}'s money is on their own computer, and this copy holds nothing. Delete it? At the FreeBank node's
                     next start the wallet file and its passphrase are deleted.
                   {:else}

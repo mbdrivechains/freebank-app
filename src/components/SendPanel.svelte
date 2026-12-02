@@ -7,6 +7,7 @@
   import { createEventDispatcher, onMount } from "svelte";
   import Notice from "./Notice.svelte";
   import { BASE_TICKER } from "../lib/brand";
+  import { network } from "../lib/network";
   import { ECX_PROBLEM, fmtEcx, parseEcx } from "../lib/amount";
   import { nice } from "../lib/errors";
   import { withUnlock } from "../lib/wallet";
@@ -195,11 +196,12 @@
         <div class="field">
           <span class="sp-label">Speed</span>
           {#if fees && one}
-            <div class="sp-one"><strong>{one.label}</strong></div>
+            <!-- All three speeds cost the same (a quiet network, or no fee data): it is the lowest fee. -->
+            <div class="sp-one"><strong>Lowest fee</strong></div>
             <p class="hint">
               {fees.basis === "none"
                 ? "Your FreeBank node has no fee data yet, so this is the lowest fee. While the network is busy it may take more than one block."
-                : "The network is quiet, so the lowest fee gets into the next block."}
+                : `The network is quiet, so the lowest fee is enough. It confirms with the next block or the one after (${$network.block_wait}).`}
             </p>
           {:else if fees}
             <div class="sp-choices" role="radiogroup" aria-label="Speed">

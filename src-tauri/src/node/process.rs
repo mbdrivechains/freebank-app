@@ -457,17 +457,48 @@ fn log_line_in(text: &str) -> Option<String> {
         // A reason may be long ("… Restart with -reindex …" comes late in freebankd's). Most start with
         // "Error: "; the ones freebankd asks as a question in a GUI (v0.2.18's "on-disk records … are record
         // format 2 … Restart with -reindex") have an empty caption, so ": ".
-        Some(s) if started.map_or(true, |b| s > b) => msgs[started.map_or(0, |b| b + 1)..s]
-            .iter()
-            .rev()
-            .find_map(|m| m.strip_prefix(": ").or_else(|| m.starts_with("Error: ").then_some(*m)))
-            .map(|m| m.chars().take(400).collect()),
+        Some(s) if started.map_or(true, |b| s > b) => {
+            let run = &msgs[started.map_or(0, |b| b + 1)..s];
+            run.iter()
+                .rev()
+                .find_map(|m| m.strip_prefix(": ").or_else(|| m.starts_with("Error: ").then_some(*m)))
+                .map(|m| m.chars().take(400).collect())
+                .or_else(|| l1_behind(run))
+        }
         _ => msgs
             .iter()
             .rev()
             .find(|m| !LOG_NOISE.iter().any(|n| m.contains(n)))
             .map(|m| m.chars().take(160).collect()),
     }
+}
+
+/// A node that stopped because its next block's eCash block isn't on this computer's eCash node yet (bmm-unknown at
+/// start, which freebankd stops on). After the 12-02 power cut the eCash node had lost its last block and had no peers,
+/// and the app said only "FreeBank stopped (exit status: 0)." (ux's FRICTION 88). The heights come from ConnectBlock's
+/// "its L1 block … (height N) is above the L1's tip (height T)" when it wrote one.
+fn l1_behind(run: &[&str]) -> Option<String> {
+    run.iter().rev().find(|m| m.starts_with("Failed to connect best block (bmm-unknown"))?;
+    let height_after = |m: &str, key: &str| -> Option<u64> {
+        let rest = &m[m.find(key)? + key.len()..];
+        rest[..rest.find(')')?].trim().parse().ok()
+    };
+    let heights = run.iter().rev().find(|m| m.contains("is above the L1's tip (height ")).and_then(|m| {
+        // The first "(height " is the needed block's; -1 (not known) doesn't parse, and the plain sentence shows.
+        Some((height_after(m, "(height ")?, height_after(m, "the L1's tip (height ")?))
+    });
+    Some(match heights {
+        Some((need, tip)) if need > tip => format!(
+            "Its next block needs eCash block {}, and your eCash node has only reached {}. Start again once your eCash \
+             node has caught up.",
+            detect::grouped(need),
+            detect::grouped(tip)
+        ),
+        // No pointer to the Node tab: this shows on the start screen too, which has none (ux's walk of candidate 3).
+        _ => "Its next block needs an eCash block your eCash node doesn't have yet. Start again once your eCash node has \
+              caught up."
+            .into(),
+    })
 }
 
 /// The node this manager started (or recognised) still runs; Err with why once it has stopped (daemon mode's wake
@@ -967,6 +998,15 @@ mod tests {
         assert!(why.starts_with("This datadir's on-disk records"), "{why}");
         assert!(needs_reindex(&why));
         assert!(needs_reindex(error) && !needs_reindex(noise) && !needs_reindex(tip));
+        // Its next block's eCash block isn't on this computer's eCash node (ux's 88, after the 12-02 power cut).
+        let wait = "ConnectBlock: block 5a1e: its L1 block 0c2d (height 4793) is above the L1's tip (height 4792) or unknown \
+                    to it: waiting for the L1 to catch up";
+        let behind = "Failed to connect best block (bmm-unknown: the L1 has not reached block 0c2d yet (still catching up?)) (code 0)";
+        let why = log(&[start, wait, behind, "Shutdown: In progress...", "Shutdown: done"]).unwrap();
+        assert_eq!(why, "Its next block needs eCash block 4,793, and your eCash node has only reached 4,792. Start again once \
+                         your eCash node has caught up.");
+        let why = log(&[start, behind, "Shutdown: In progress...", "Shutdown: done"]).unwrap();
+        assert!(why.starts_with("Its next block needs an eCash block your eCash node doesn't have yet."), "{why}");
         // Started again since: the new run's line, not the old error.
         let again = [start, error, "Shutdown: In progress...", "Shutdown: done", start, "init message: Verifying blocks…"];
         assert_eq!(log(&again).as_deref(), Some("Verifying blocks…"));

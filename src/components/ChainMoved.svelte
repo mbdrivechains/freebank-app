@@ -30,12 +30,11 @@
     card = null;
   }
 
-  /** "0.97 sECX": two decimals, more only when they matter. */
+  /** "0.97 sECX": rounded to two decimals (ux's 48); below 0.01, as many as it takes. */
   function amount(sats: number): string {
-    const full = fmtEcx(sats);
-    const [whole, frac] = full.split(".");
-    const short = frac.replace(/0+$/, "");
-    return `${whole}.${short.length < 2 ? short.padEnd(2, "0") : short} ${BASE_TICKER}`;
+    if (sats < 1_000_000) return `${fmtEcx(sats).replace(/0+$/, "")} ${BASE_TICKER}`;
+    const cents = Math.round(sats / 1_000_000) * 1_000_000;
+    return `${fmtEcx(cents).replace(/(\.\d\d)0+$/, "$1")} ${BASE_TICKER}`;
   }
 </script>
 

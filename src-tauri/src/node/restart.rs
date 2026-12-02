@@ -299,7 +299,13 @@ fn same_disk_as_parent(_: &Path) -> bool {
 /// A wallet payment in no block that the wallet saw before the node's chain moved aside: the old chain's. It is in no
 /// balance, and the lists leave it out.
 pub fn from_old_chain(e: &Value) -> bool {
-    old_payment(e, MOVED_AT.load(Ordering::Relaxed).max(crate::network::current().fb_since.unwrap_or(0)))
+    old_payment(e, chain_since())
+}
+
+/// When this chain began for this node (unix seconds): the later of its last move and the network's chain start; 0 if
+/// neither is known. Anything made before it belongs to an old chain.
+pub fn chain_since() -> u64 {
+    MOVED_AT.load(Ordering::Relaxed).max(crate::network::current().fb_since.unwrap_or(0))
 }
 
 fn old_payment(e: &Value, moved: u64) -> bool {

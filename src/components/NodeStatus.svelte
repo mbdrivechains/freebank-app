@@ -288,7 +288,7 @@
       </div>
       <span class="bar"><span class="bar-fill" style="width:{pct}%"></span></span>
       <dl class="facts">
-        <div><dt>{$network.l1} block</dt><dd>{fmt(st.l1_blocks)}</dd></div>
+        <div><dt>eCash block{$network.l1 === "eCash" ? "" : ` (${$network.l1})`}</dt><dd>{fmt(st.l1_blocks)}</dd></div>
       </dl>
       {#if quietHours != null}
         <p class="soft-error" data-testid="node-quiet-tab">

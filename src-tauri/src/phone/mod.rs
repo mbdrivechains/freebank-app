@@ -794,10 +794,27 @@ fn history_view(r: &Value) -> Value {
             json!({
                 "txid": t["txid"], "category": t["category"], "amount": t["amount"],
                 "confirmations": t["confirmations"], "time": t["time"], "address": t["address"],
+                "kind": coinbase_kind(t),
             })
         })
         .collect();
     Value::Array(list)
+}
+
+/// What a coinbase line is, as the desktop's History tells them apart (TransactionItem.svelte): FreeBank credits a
+/// deposit from eCash and a cancelled withdrawal's refund in the coinbase, to addresses labelled so; any other is a
+/// block this wallet won. Null for anything else. v0.7.12 (ux's FRICTION 57): the phone said "Mined" for a deposit.
+fn coinbase_kind(t: &Value) -> Value {
+    let coinbase = matches!(t["category"].as_str(), Some("generate" | "immature" | "orphan"));
+    if !coinbase {
+        return Value::Null;
+    }
+    let credit = t["amount"].as_f64().unwrap_or(0.0) > 0.0;
+    match t["label"].as_str() {
+        Some("sidechain") if credit => json!("deposit"),
+        Some("withdrawal refund") if credit => json!("refund"),
+        _ => json!("won"),
+    }
 }
 
 /// A wallet's notes (`listmynotes`) as the phone shows them, with their houses' names, states and types.
@@ -2155,6 +2172,13 @@ impl Phone {
         let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
         // The unit unread is an error: a guess of sECX would show grams 100,000 times too small.
         let grams = self.grams().await?;
+        let bids = self.bids_of(&mine, grams).await;
+        Ok(notes_view_in(&mine, &houses, grams, &bids))
+    }
+
+    /// On a gram-notes chain, the bid of each house in `mine` (listmynotes) that has posted one: what the page prices
+    /// notes at. A hosted wallet's notes need it too, or a shop's till can't count a payment in grams (ux, 12-02).
+    pub(super) async fn bids_of(&self, mine: &Value, grams: bool) -> HashMap<u64, u64> {
         let mut bids = HashMap::new();
         if grams {
             let ids: std::collections::BTreeSet<u64> =
@@ -2165,7 +2189,7 @@ impl Phone {
                 }
             }
         }
-        Ok(notes_view_in(&mine, &houses, grams, &bids))
+        bids
     }
 
     /// Hold a send for the desktop, or with the app closed (the background part), refuse it: nobody
