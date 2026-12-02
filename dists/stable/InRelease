@@ -5,7 +5,7 @@ Acquire-By-Hash: yes
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Wed, 02 Dec 2026 17:09:55 +0000
+Date: Wed, 02 Dec 2026 17:13:37 +0000
 Description: FreeBank desktop app
 Label: FreeBank
 Origin: FreeBank
@@ -24,8 +24,8 @@ SHA512:
  7e0a96561c5c568d11da6ea561bfb5ca29e59e0602ecf29c04dbd5adaf0f5ce50d5dd8fb630333d5737204f2e9711ed68451f810625dcba69e68fafb3f3402af            10400 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQQitK9YVWUJ/FXtBtp6gMfMN8lgOwUCaxBQ4wAKCRB6gMfMN8lg
-O5MGAP9y29f3AABOcd2qlm5XOMXtp9xq9BDeO1hphWgxWfiikQD9FFsQnS0fdcGx
-aigbWSl4qh9YxQDJ+vIEFymJ213KHQo=
-=nY/e
+iHUEARYKAB0WIQQitK9YVWUJ/FXtBtp6gMfMN8lgOwUCaxBRwQAKCRB6gMfMN8lg
+O+KcAQCHlzd7nQofHgxm/FfVqdTDzg5EOo75VKm6RUCjg+32FwEA3XHscnXQH4Dw
+I0GDlYhPxGzGd3dKB4al5ZBF3lKySAk=
+=FcNF
 -----END PGP SIGNATURE-----
