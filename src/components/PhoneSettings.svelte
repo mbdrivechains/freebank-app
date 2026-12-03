@@ -26,6 +26,8 @@
   } from "../lib/phone";
   import { holdsWords, walletSeed } from "../lib/walletSeed";
   import { node } from "../lib/node";
+  import { network } from "../lib/network";
+  import { get } from "svelte/store";
   import { nice } from "../lib/errors";
 
   let status: RelayStatus | null = null;
@@ -53,6 +55,20 @@
   let pass = "";
   let sendBusy = false;
   let sendNote = "";
+  // "Let my phone send" was on before FreeBank opened again: the passphrase is never on disk, so it is off now, and
+  // this says so with when (ux's FRICTION 104). Per network, as each has its own wallet.
+  const sendWasOn = () => `freebank-phone-send-on:${get(network).id}`;
+  const openedAt = new Date(performance.timeOrigin).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  let sendWentOff = false;
+  function rememberSend(on: boolean) {
+    try {
+      if (on) localStorage.setItem(sendWasOn(), "1");
+      else localStorage.removeItem(sendWasOn());
+    } catch {
+      // No storage: no note.
+    }
+    sendWentOff = false;
+  }
 
   // Hosted wallets (v0.2.8): wallets this computer keeps for other people's phones, invited from yours.
   let hosted: HostedPhone[] = [];
@@ -107,6 +123,12 @@
       wallet = devices.length ? await phone.wallet() : null;
     } catch {
       wallet = null;
+    }
+    try {
+      if (!devices.length) localStorage.removeItem(sendWasOn());
+      sendWentOff = !!wallet?.encrypted && !wallet.phone_send && localStorage.getItem(sendWasOn()) === "1";
+    } catch {
+      sendWentOff = false;
     }
     try {
       keep = await phone.keepInfo();
@@ -266,6 +288,7 @@
     sendBusy = true;
     try {
       await phone.sendOff();
+      rememberSend(false);
       sendNote = "Off. Phone payments wait for you here.";
     } catch (err) {
       sendNote = String(err);
@@ -281,10 +304,13 @@
     sendNote = "";
     try {
       await phone.sendOn(p);
+      rememberSend(true);
       askPass = false;
+      // The passphrase is never on disk, so when FreeBank opens again (and takes the link back from its background
+      // part) this is off (ux's FRICTION 103: the words said it stays on).
       sendNote = keep?.keep
-        ? "On until you turn it off or remove your last phone. When FreeBank closes, the background part keeps it until FreeBank opens again."
-        : "On until you turn it off, remove your last phone or quit FreeBank.";
+        ? "On while FreeBank is open, and while its background part runs after you close it. It goes off when FreeBank opens again, as the passphrase is never kept on disk: turn it on again then."
+        : "On until you turn it off, remove your last phone or quit FreeBank. The passphrase is never kept on disk, so after FreeBank opens again, turn it on again.";
     } catch (err) {
       sendNote = String(err);
     }
@@ -750,6 +776,12 @@
         </p>
       {/if}
       {#if sendNote}<p class="hint">{sendNote}</p>{/if}
+      {#if sendWentOff && !askPass && !sendNote}
+        <p class="hint" data-testid="phone-send-went-off">
+          Off since FreeBank opened again at {openedAt}: the passphrase is never kept on disk. Turn it on to let your
+          phone send.
+        </p>
+      {/if}
     </div>
   {/if}
 

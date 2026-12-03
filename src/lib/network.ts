@@ -236,7 +236,7 @@ export const stoppedOwnHidden = writable(0);
 export function stoppedOwnWords(s: StoppedOwn): string {
   const name = s.what === "both" ? "The eCash node and the enforcer" : s.what === "node" ? "The eCash node" : "The enforcer";
   const it = s.what === "both" ? "them" : "it";
-  const time = new Date(s.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = new Date(s.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   // stack.rs `last_words` says some things in its own sentence; others are the log's own line.
   const own = !!s.line && /^It(s log ends with no error| stopped normally)/.test(s.line);
   const log = !s.line ? "" : own ? ` ${s.line}` : ` Its log says: “${s.line}”`;

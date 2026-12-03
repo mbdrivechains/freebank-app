@@ -282,9 +282,13 @@ async fn run(app_dir: PathBuf, pass: Option<Zeroizing<String>>, light: bool) -> 
         });
     }
     // Until stopped: the app takes the link back with SIGTERM (`take_back`, L1).
-    tokio::select! {
-        _ = stopped() => {}
-        _ = link => {}
+    let stop = tokio::select! {
+        _ = stopped() => true,
+        _ = link => false,
+    };
+    // The pages on the link hear "bye" before this part goes, and find the app that took the link (ux's FRICTION 104).
+    if stop {
+        phone.say_bye().await;
     }
     phone.forget_passphrase();
     0

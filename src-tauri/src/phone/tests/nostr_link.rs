@@ -308,6 +308,33 @@ async fn after_the_desktop_restarts_a_phone_on_its_old_channel_hears_bye_and_sta
 }
 
 #[tokio::test]
+async fn when_the_link_stops_for_good_each_page_hears_bye_and_nothing_more() {
+    let relay = test_relay(false).await;
+    let (h, link) = desktop(&relay).await;
+    let (mut np, mut sim) = pair_and_open(&h, &link, &relay).await;
+    let r = sim.req(1, "status", json!({}));
+    np.send(r).await;
+    assert_eq!(sim.open(&np.next(5).await.unwrap())["id"], 1);
+
+    // The app quits, or takes the link back from its background part (ux's FRICTION 104).
+    let t = std::time::Instant::now();
+    h.phone.say_bye().await;
+    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    assert_eq!(np.next(5).await, Some(json!({"bye": true})), "the page hears bye on its channel, in order");
+    assert_eq!(h.phone.nostr_status().state, "off");
+    // A hello now goes unanswered: the link stopped, and the next FreeBank answers it.
+    np.new_channel();
+    let mut sim2 = sim.twin();
+    let hello = sim2.hello();
+    np.send(hello).await;
+    assert_eq!(np.next(2).await, None);
+    // With no page on a channel, it's at once.
+    let t = std::time::Instant::now();
+    h.phone.say_bye().await;
+    assert!(t.elapsed() < Duration::from_millis(100));
+}
+
+#[tokio::test]
 async fn frames_out_of_order_arrive_in_order() {
     let relay = test_relay(true).await;
     let (h, link) = desktop(&relay).await;

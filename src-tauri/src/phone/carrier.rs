@@ -41,6 +41,8 @@ const STRANGER_PER_KEY: usize = 2;
 const MAX_STRANGER: usize = 8;
 /// A channel forgotten here isn't opened again this long (a replayed first frame), review M2.
 const GONE_SECS: u64 = 600;
+/// How long the relays get to take the last "bye"s before the link stops (`Phone::say_bye`).
+const BYE_FLUSH: Duration = Duration::from_millis(500);
 /// Unknown channels told "bye" at once, at most (ux's FRICTION 101).
 const MAX_TOLD: usize = 64;
 /// Channel numbers are never reused, even across the pool's restarts (review L1).
@@ -152,6 +154,16 @@ pub async fn run(phone: Arc<Phone>, mut out: mpsc::UnboundedReceiver<Value>) {
                         tokio::time::sleep(Duration::from_millis(300)).await;
                         break;
                     }
+                }
+                _ = phone.bye_all.notified() => {
+                    // The last thing this link does (`Phone::say_bye`): each channel hears "bye", the relays get a
+                    // moment to take it, and the link stops, freeing the lock for the FreeBank that comes next.
+                    chans.bye_all(&phone, &pool);
+                    tokio::time::sleep(BYE_FLUSH).await;
+                    drop(pool);
+                    phone.set_nostr_status("off", "FreeBank is closing.");
+                    phone.bye_said.notify_one();
+                    return;
                 }
                 _ = tick.tick() => {
                     refresh_gate(&phone, &gate);
@@ -428,6 +440,14 @@ impl Chans {
     }
 
     /// The pool is going (the relays changed, or nothing is paired over Nostr any more): its channels are forgotten.
+    /// Every channel hears "bye" (the link stops: `Phone::say_bye`).
+    fn bye_all(&mut self, phone: &Arc<Phone>, pool: &RelayPool) {
+        for ch in self.by_ch.keys().copied().collect::<Vec<_>>() {
+            self.send(phone, pool, ch, json!({"bye": true}));
+        }
+        self.forget_all(phone);
+    }
+
     fn forget_all(&mut self, phone: &Arc<Phone>) {
         for ch in self.by_ch.keys().copied().collect::<Vec<_>>() {
             self.forget(ch);

@@ -8,9 +8,15 @@ use tauri::Manager;
 
 const MARK: &str = "restarted";
 
-/// Just before a restart the app makes itself.
+/// Just before a restart the app makes itself. From now on a start waits for this copy to go (single.rs).
 pub fn mark(top: &Path) {
+    crate::single::quitting();
     let _ = std::fs::write(top.join(MARK), b"");
+}
+
+/// The app restarted itself: the mark is there (not taken).
+pub fn marked(top: &Path) -> bool {
+    top.join(MARK).exists()
 }
 
 /// The mark was there; it is gone now.

@@ -20,6 +20,7 @@ mod recovery;
 mod rpc;
 mod security;
 mod seed;
+mod single;
 mod send;
 mod stack;
 mod wallet;
@@ -151,6 +152,15 @@ pub fn run() {
                 Some(d) => d.into(),
                 None => app.path().app_data_dir()?,
             };
+            // One window per app folder (v0.7.15; ux's FRICTION 103): a second start brings the open one forward and
+            // quits; a restart the app made waits for the old copy to go.
+            match single::start(&top, front::marked(&top)) {
+                single::Start::Go(held) => {
+                    app.manage(held);
+                    single::answer_asks(app.handle(), &top);
+                }
+                single::Start::Quit => std::process::exit(0),
+            }
             // The network this run is on (v0.5.0), and its own app folder: beta's is the top folder, as before.
             let net = network::chosen(&top);
             network::set(net);
@@ -445,10 +455,13 @@ pub fn run() {
         // else started is left alone. Then what "Obliterate" left for exit goes: the screen used it
         // until now.
         if let tauri::RunEvent::Exit = event {
+            // A start from now on waits for this copy to go, rather than ask it forward.
+            single::quitting();
             let mgr = handle.state::<Arc<NodeManager>>().inner().clone();
             // Quit without the close notice (⌘Q on a Mac): the phone stays connected if so set; then
             // the phone-send passphrase leaves memory, and copied recovery words the clipboard.
             if let Some(p) = handle.try_state::<phone::commands::PhoneState>() {
+                phone::commands::bye_at_exit(&p);
                 phone::commands::keep_at_exit(&mgr, &p);
                 p.forget_passphrase();
             }

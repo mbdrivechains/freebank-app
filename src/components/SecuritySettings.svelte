@@ -74,7 +74,7 @@
   // All clear: the list folds away (v0.2.6, the walk-through counted 9 cards when nothing needed doing).
   let showAll = false;
   $: folded = items.length > 0 && reds === 0 && warns === 0 && !showAll;
-  $: at = $security?.at ? new Date($security.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  $: at = $security?.at ? new Date($security.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
 </script>
 
 <div class="card sec-card" id="security" bind:this={card}>

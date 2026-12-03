@@ -190,6 +190,13 @@ pub async fn phone_keep_connected_quit(
 /// with "Keep my phone connected" on, a phone paired and the node left running, start the background
 /// part as the notice's "Keep the phone connected" would. Not after that was done already, after
 /// "Stop everything" (the node is stopped), or after Obliterate.
+/// At exit, first: the pages on the link over Nostr hear "bye" (`Phone::say_bye`), so they don't wait on this app.
+pub fn bye_at_exit(phone: &PhoneState) {
+    if let Ok(p) = &phone.0 {
+        tauri::async_runtime::block_on(p.say_bye());
+    }
+}
+
 pub fn keep_at_exit(mgr: &crate::node::NodeManager, phone: &PhoneState) {
     use std::sync::atomic::Ordering;
     use crate::node::{background as node_bg, process};

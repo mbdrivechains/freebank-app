@@ -577,6 +577,9 @@ pub struct Phone {
     /// Wakes the link over Nostr (`carrier`): it has (or no longer has) something to do. That link's state; and the
     /// desktop's Nostr key.
     pub wake_nostr: tokio::sync::Notify,
+    /// The link stops for good (`say_bye`): `carrier` tells the open channels "bye", then says it has.
+    bye_all: tokio::sync::Notify,
+    bye_said: tokio::sync::Notify,
     nostr_status: Mutex<LinkStatus>,
     pub nkey: nostr::NostrKey,
     /// Nostr keys of phones revoked or removed lately, and until when they are still heard (`GONE_HEARD_SECS`).
@@ -1024,6 +1027,8 @@ impl Phone {
             maker: Mutex::new(None),
             out,
             wake_nostr: tokio::sync::Notify::new(),
+            bye_all: tokio::sync::Notify::new(),
+            bye_said: tokio::sync::Notify::new(),
             nostr_status: Mutex::new(LinkStatus { state: "off".into(), detail: String::new() }),
             nkey,
             gone_np: Mutex::default(),
@@ -1164,6 +1169,18 @@ impl Phone {
 
     pub fn nostr_status(&self) -> LinkStatus {
         self.nostr_status.lock().unwrap().clone()
+    }
+
+    /// The link stops for good: the app quits, or takes the link back from this background part. Each page on a
+    /// channel over Nostr hears "bye" and starts again with hello, finding whichever FreeBank answers next, rather than
+    /// wait on a channel nobody hears and learn it from its next request (ux's FRICTION 104: the first Face ID after a
+    /// restart was lost). The link answers nothing after. At once when no page is on a channel, else at most a second.
+    pub async fn say_bye(&self) {
+        if !self.chans.lock().unwrap().keys().any(|ch| carrier::is_nostr(*ch)) {
+            return;
+        }
+        self.bye_all.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.bye_said.notified()).await;
     }
 
     /// The link over Nostr dropped: every channel with it, and the pair requests that came on them.
