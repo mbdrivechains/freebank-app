@@ -274,6 +274,9 @@ export const phone = {
   hostedRemove: (id: string) => tauriInvoke("phone_hosted_remove", { id }) as Promise<void>,
   hostedRetry: (id: string) => tauriInvoke("phone_hosted_retry", { id }) as Promise<void>,
   hostedRemovePasskey: (id: string) => tauriInvoke("phone_hosted_remove_passkey", { id }) as Promise<void>,
+  /** v0.7.14: whose each address is, of the wallets this desktop holds ("this wallet", "Shop Five's wallet (kept
+   *  here)"); addresses held by none are left out. */
+  addressOwners: (addresses: string[]) => tauriInvoke("phone_address_owners", { addresses }) as Promise<Record<string, string>>,
 };
 
 const EVENTS = ["phone-pair-request", "phone-held-send", "phone-send", "phone-changed", "phone-approval", "phone-hosted-moved", "phone-hosted-moving", "phone-move-notice"];

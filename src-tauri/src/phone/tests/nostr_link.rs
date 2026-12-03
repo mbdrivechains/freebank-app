@@ -167,6 +167,10 @@ impl NPhone {
                 self.others.push(c);
                 continue;
             }
+            // A desktop that no longer knows this channel says bye at 0, as the page takes it (ux's FRICTION 101).
+            if c["bye"] == true && c["s"] == 0 && self.s_in > 0 {
+                return Some(json!({"bye": true}));
+            }
             self.early.insert(c["s"].as_u64().unwrap(), c);
         }
     }
@@ -248,6 +252,59 @@ async fn a_phone_pairs_and_asks_over_nostr() {
     let reply = sim.open(&np.next(5).await.unwrap());
     assert_eq!(reply["id"], 1);
     assert!(reply["ok"]["confirmed"].is_number(), "{reply}");
+}
+
+#[tokio::test]
+async fn after_the_desktop_restarts_a_phone_on_its_old_channel_hears_bye_and_starts_again() {
+    let relay = test_relay(false).await;
+    let mut h = harness(None);
+    h.phone.set_nostr_relays(&[relay.to_string()]).unwrap();
+    let rx = std::mem::replace(&mut h.rx, mpsc::unbounded_channel().1);
+    let first = tokio::spawn(carrier::run(h.phone.clone(), rx));
+    let (url, _) = h.phone.pair_start().unwrap();
+    let link = link_of(&url);
+    for _ in 0..250 {
+        if h.phone.nostr_status().state == "online" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (mut np, mut sim) = pair_and_open(&h, &link, &relay).await;
+    let r = sim.req(1, "status", json!({}));
+    np.send(r).await;
+    assert_eq!(sim.open(&np.next(5).await.unwrap())["id"], 1);
+
+    // The app quits and starts again on the same folder (ux, 12-03: "Only while FreeBank is open", then a restart).
+    first.abort();
+    let _ = first.await;
+    h.restart();
+    let rx = std::mem::replace(&mut h.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(carrier::run(h.phone.clone(), rx));
+    for _ in 0..250 {
+        if h.phone.nostr_status().state == "online" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.phone.nostr_status().state, "online", "{}", h.phone.nostr_status().detail);
+    // The page, still on its old channel, asks again: it hears bye, where it heard nothing before.
+    let r = sim.req(2, "status", json!({}));
+    np.send(r).await;
+    assert_eq!(np.next(10).await, Some(json!({"bye": true})));
+    // Once only: a second frame on that channel isn't answered again.
+    let r = sim.req(3, "status", json!({}));
+    np.send(r).await;
+    assert_eq!(np.next(2).await, None);
+    // A new channel, hello again, and it is answered.
+    np.new_channel();
+    let mut sim2 = sim.twin();
+    let hello = sim2.hello();
+    np.send(hello).await;
+    let ok = np.next(5).await.unwrap();
+    sim2.hello_ok(&h.d_pub(), &ok);
+    let r = sim2.req(4, "status", json!({}));
+    np.send(r).await;
+    assert_eq!(sim2.open(&np.next(5).await.unwrap())["id"], 4);
 }
 
 #[tokio::test]
@@ -393,14 +450,31 @@ async fn revoking_a_phone_over_nostr_ends_its_session_and_the_link() {
 async fn nostr_page_e2e() {
     let relay = std::env::var("FB_NOSTR_RELAY").expect("FB_NOSTR_RELAY");
     let out = std::env::var("FB_NOSTR_OUT").expect("FB_NOSTR_OUT");
-    let (h, _) = desktop(&relay).await;
+    let mut h = harness(None);
+    h.phone.set_nostr_relays(&[relay.to_string()]).unwrap();
+    let rx = std::mem::replace(&mut h.rx, mpsc::unbounded_channel().1);
+    let mut link = Some(tokio::spawn(carrier::run(h.phone.clone(), rx)));
     // The page checks the link's expiry against its own clock: the harness's runs at today's time here.
     h.now.store(unix_now(), Ordering::SeqCst);
     let (url, _) = h.phone.pair_start().unwrap();
     std::fs::write(&out, format!("link {url}\n")).unwrap();
     let t0 = std::time::Instant::now();
     let mut allowed = false;
-    while t0.elapsed() < Duration::from_secs(90) {
+    let mut restarted = false;
+    while t0.elapsed() < Duration::from_secs(150) {
+        // The page asks for a restart of the app (ux's FRICTION 101): quit, and start again on the same folder.
+        if !restarted && std::path::Path::new(&format!("{out}.restart")).exists() {
+            if let Some(first) = link.take() {
+                first.abort();
+                let _ = first.await;
+            }
+            h.restart();
+            let rx = std::mem::replace(&mut h.rx, mpsc::unbounded_channel().1);
+            link = Some(tokio::spawn(carrier::run(h.phone.clone(), rx)));
+            restarted = true;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&out).unwrap();
+            std::io::Write::write_all(&mut f, b"restarted 1\n").unwrap();
+        }
         if !allowed {
             if let Some(a) = h.phone.pair_pending().first().cloned() {
                 let mut f = std::fs::OpenOptions::new().append(true).open(&out).unwrap();

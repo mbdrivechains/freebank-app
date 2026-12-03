@@ -522,6 +522,8 @@
     const id = parseInt(rateHouse);
     const bid = rateBidSats ?? 0;
     const ask = rateAskSats ?? 0;
+    // By its name (ux, 12-03: "post House #5's rate" for a house called uxtwo).
+    const who = houses.find((h) => h.id === id)?.classid ?? `House #${id}`;
     regBusy = true;
     error = "";
     try {
@@ -539,14 +541,14 @@
               return await fbCall("sethouseratekey", [id]);
             }
           },
-          { what: `post House #${id}'s rate` },
+          { what: `post ${who}'s rate` },
         ),
       );
       showReceipt({
         txid,
         what: keyed
-          ? `Set House #${id}'s rate key. Post the rate again once that is in a block (${$network.block_wait}).`
-          : `Posted House #${id}'s rate: it pays ${fmtEcx(bid)} ${BASE_TICKER} a gram and asks ${fmtEcx(ask)} ${BASE_TICKER}`,
+          ? `Set ${who}'s rate key. Post the rate again once that is in a block (${$network.block_wait}).`
+          : `Posted ${who}'s rate: it pays ${fmtEcx(bid)} ${BASE_TICKER} a gram and asks ${fmtEcx(ask)} ${BASE_TICKER}`,
       });
       await loadHouses();
     } catch (e) {
@@ -1343,7 +1345,7 @@
                 <div><span class="stat-label">Notes outstanding</span> {A.fmt(h.mintedunits)}{h.mintcapunits > 0 ? ` of a ${A.fmt(h.mintcapunits)} limit` : ""}</div>
                 {#if cards[h.id]}
                   <div><span class="stat-label">Status</span> {statusWords(cards[h.id].status, cards[h.id])}</div>
-                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].bid ? (cards[h.id].rateFresh ? "" : ": older than 24 hours, so it can't issue until it posts again") : ", so it can't issue notes until it posts one"}</div>
+                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].bid ? (cards[h.id].rateFresh ? "" : ": older than 24 hours, so it can't issue until it posts again") : ", so it can't issue notes until it posts one (its owner posts it under House tools, at the bottom of this tab)"}</div>
                   {#if cards[h.id].escrowSats > 0}<div><span class="stat-label">{BASE_TICKER} escrow</span> {fmtEcx(cards[h.id].escrowSats)} {BASE_TICKER}{cards[h.id].escrowRatio !== null ? `, ${pct1(cards[h.id].escrowRatio ?? 0)} of notes and deposits` : ""}</div>{/if}
                   {#if cards[h.id].tillSats > 0}<div><span class="stat-label">Till</span> {fmtEcx(cards[h.id].tillSats)} {BASE_TICKER}{cards[h.id].tillRatio !== null ? `, ${pct1(cards[h.id].tillRatio ?? 0)} of notes` : ""}{cards[h.id].tillAt ? `, at block ${(cards[h.id].tillAt ?? 0).toLocaleString("en-US")} (it may have spent it since)` : ""}</div>{/if}
                   {#if cards[h.id].demandInterestMg > 0}<div><span class="stat-label">Interest owed on demanded notes</span> {A.fmt(cards[h.id].demandInterestMg)}</div>{/if}
@@ -1452,6 +1454,9 @@
               <option value="redeem">Members only, and notes pass only between the house and the holder</option>
             </select>
           </label>
+          <!-- ux, 11-29 and 12-03: an owner who picked Anyone found out on the phone that only members-only houses invite. -->
+          <p class="hint">A members-only house can invite people from your phone (Invite to my house) and keep their wallets
+            for them. A house whose notes anyone may hold can't.</p>
           {#if regEscrowLow}<p class="blocked-why">A house's {BASE_TICKER} escrow must be at least {MIN_PLEDGE} {BASE_TICKER}.</p>{/if}
           <button on:click={doRegister} disabled={regBusy || !regName || !regEscrow || regEscrowLow || balance === 0}>
             {regBusy ? "…" : "Charter house"}

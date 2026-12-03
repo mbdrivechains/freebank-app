@@ -44,6 +44,14 @@
   import { nice } from "./lib/errors";
   import { cancelUnlock, submitUnlock, unlockRequest, walletLocked, withUnlock } from "./lib/wallet";
   import { clearReceipts, dismissReceipt, receipts, showReceipt } from "./lib/receipts";
+  // A new receipt is scrolled into view (ux, 12-03: a house chartered at the bottom of a long page showed its receipt
+  // at the top, out of sight, so it looked as if nothing happened). Not for one the app made by itself.
+  let receiptsTop: HTMLElement | undefined;
+  let lastReceipt = -1;
+  $: if ($receipts[0] && $receipts[0].id !== lastReceipt) {
+    lastReceipt = $receipts[0].id;
+    if (!$receipts[0].quiet) tick().then(() => receiptsTop?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
   // v0.2.0 panels: the Security card and Home's red items, the Deposit panel, the Receive QR code
   import SecuritySettings from "./components/SecuritySettings.svelte";
   import HelpSettings from "./components/HelpSettings.svelte";
@@ -626,6 +634,7 @@
 
     <!-- Receipts for what this session sent, newest first, on every tab until closed -->
     <!-- Older ones fold to their headline; each new confirmation refreshes the balance, the list and the header -->
+    <div class="receipts-top" bind:this={receiptsTop}></div>
     {#each $receipts as r, i (r.id)}
       <SendReceipt
         receiptId={r.id}

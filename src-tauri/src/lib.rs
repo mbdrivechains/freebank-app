@@ -362,6 +362,7 @@ pub fn run() {
             phone::commands::phone_hosted_remove,
             phone::commands::phone_hosted_retry,
             phone::commands::phone_hosted_remove_passkey,
+            phone::commands::phone_address_owners,
             commands::member_addresses,
             phone::commands::phone_approve_info,
             phone::commands::phone_approve_set,

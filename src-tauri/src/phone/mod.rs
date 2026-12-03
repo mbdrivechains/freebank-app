@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -808,6 +808,44 @@ pub(super) fn node_synced(info: &Value) -> bool {
     info["initialblockdownload"].as_bool() != Some(true) && h.saturating_sub(b) <= 1
 }
 
+/// The note receipts kept per wallet (`remember_receipts`), the newest this many.
+const RECEIPTS_KEPT: usize = 500;
+static RECEIPTS_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `coins` (`listnotecoins`) with the note receipts this wallet's history showed before (v0.7.14, ux's FRICTION 95:
+/// "+10 g" turned into "+0.00001" once part was paid on, as the coin had left the wallet). Each new (txid, house) is
+/// kept as first seen, and the whole kept list comes back in `listnotecoins`' shape for `with_notes`. A receipt passed
+/// on before any history showed it stays unnamed.
+fn remember_receipts(store: &store::Store, wallet: &str, coins: &Value) -> Value {
+    let mut now: Vec<(String, u64, u64)> = Vec::new();
+    for c in coins.as_array().map(|v| v.as_slice()).unwrap_or(&[]) {
+        if let (Some(txid), Some(house), Some(units)) = (c["txid"].as_str(), c["house_id"].as_u64(), c["units"].as_u64()) {
+            match now.iter_mut().find(|(t, h, _)| t == txid && *h == house) {
+                Some(e) => e.2 += units,
+                None => now.push((txid.to_string(), house, units)),
+            }
+        }
+    }
+    let _one = RECEIPTS_FILE.lock().unwrap();
+    let mut all = store.load_note_receipts();
+    let kept = all.wallets.entry(wallet.to_string()).or_default();
+    let before = kept.clone();
+    for (t, h, u) in now {
+        if !kept.iter().any(|(kt, kh, _)| *kt == t && *kh == h) {
+            kept.push((t, h, u));
+        }
+    }
+    if kept.len() > RECEIPTS_KEPT {
+        let n = kept.len() - RECEIPTS_KEPT;
+        kept.drain(..n);
+    }
+    let out = json!(kept.iter().map(|(t, h, u)| json!({"txid": t, "house_id": h, "units": u})).collect::<Vec<_>>());
+    if *kept != before {
+        let _ = store.save_note_receipts(&all);
+    }
+    out
+}
+
 /// Note payments in a wallet's history (ux, 12-02): a note rides on 0.00001 sECX, which is all `listtransactions`
 /// shows ("+0.00001"). A line gets `notes` ({house, name, units, unit}) when its txid holds a note coin the wallet still
 /// has (`listnotecoins`: received) or is a note send a phone made, as this desktop logged it (`sent`: its "sent" log
@@ -921,6 +959,12 @@ fn plausible_address(a: &str) -> bool {
     a.starts_with('X') && (26..=35).contains(&a.len()) && a.chars().all(|c| B58.contains(c))
 }
 
+/// The running phone links, by their folder (`app_dir/phone`). A link keeps its own copy of the hosted list and saves
+/// it whole at every change, so the node's start sweeps the deleted copies out of that copy, under its lock (v0.7.14
+/// candidate 1, ux: a sweep of the file alone was written back over within minutes, and a deleted copy stayed
+/// "deleting" for good). Held while a link loads its list, so no sweep falls between the load and the registration.
+pub(super) static LIVE: Mutex<Vec<(PathBuf, std::sync::Weak<Phone>)>> = Mutex::new(Vec::new());
+
 impl Phone {
     /// Load (or make) the desktop key, the device list and the link's settings from `app_dir/phone`.
     /// Sends still held when the app last stopped are cancelled here, never paid.
@@ -942,6 +986,7 @@ impl Phone {
         }
         let config = store.load_config();
         let saved = store.load_held();
+        let mut live = LIVE.lock().unwrap();
         let mut hosted = store.load_hosted();
         for h in hosted.phones.iter_mut() {
             h.name = clean_name(&h.name);
@@ -986,6 +1031,9 @@ impl Phone {
             events,
             clock,
         });
+        live.retain(|(dir, w)| w.strong_count() > 0 && *dir != phone.store.dir);
+        live.push((phone.store.dir.clone(), Arc::downgrade(&phone)));
+        drop(live);
         phone.cancel_after_restart(saved.held);
         phone.post_scheduled();
         Ok((phone, rx))
@@ -1709,6 +1757,7 @@ impl Phone {
                 // Note payments by name (ux, 12-02): only with the unit known, or grams could read as sats.
                 if let Ok(grams) = self.grams().await {
                     let coins = self.rpc.call("listnotecoins", vec![]).await.unwrap_or(Value::Null);
+                    let coins = remember_receipts(&self.store, "", &coins);
                     let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
                     let sent: Vec<Value> = self.store.recent_sends(SENT_LOOKBACK).into_iter().filter(|e| e["hosted"].is_null()).collect();
                     with_notes(&mut list, &coins, &sent, &houses, grams);
@@ -1749,6 +1798,9 @@ impl Phone {
                     "add_asks": self.first_passkey_asks(dev),
                     // v0.7.13: how long a block takes on this network, for the phone's waits (ux, 12-02).
                     "block_wait": crate::network::current().block_wait,
+                    // v0.7.14: what notes are counted in here ("mg" or "sat"), for a wallet that holds none yet (ux,
+                    // 12-03: "0.00 sECX in uxtwo's notes" on a gram chain).
+                    "note_unit": if r["note_unit"].as_str() == Some("mg") { "mg" } else { "sat" },
                 });
                 // Over Nostr (v0.6.0): the relays, so a phone follows a changed list.
                 if self.np_of(dev).is_some() {

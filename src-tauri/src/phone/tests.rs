@@ -1050,7 +1050,7 @@ async fn door_methods_and_replay() {
     assert_eq!(
         r["ok"],
         json!({"blocks": 120, "synced": true, "limit_left": 0.1, "face_id": false, "face_id_sends": false, "credit": true, "add_asks": false,
-               "block_wait": crate::network::current().block_wait})
+               "block_wait": crate::network::current().block_wait, "note_unit": "sat"})
     );
 
     let r = ask(&mut h, &mut sim, 7, 4, "dumpprivkey", json!({})).await;
@@ -1094,6 +1094,27 @@ fn coinbase_lines_say_what_they_are() {
     assert_eq!(line("orphan", 0.0, "sidechain"), json!("won"));
     assert_eq!(line("receive", 0.5, "sidechain"), Value::Null);
     assert_eq!(line("send", -0.5, ""), Value::Null);
+}
+
+#[test]
+fn a_note_receipt_keeps_its_name_after_its_coin_is_passed_on() {
+    // ux, 12-03: "Received uxtest's notes +10 g" became "+0.00001" once 5 g of it was paid on.
+    let dir = std::env::temp_dir().join(format!("fb-phone-receipts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = store::Store::new(&dir);
+    let held = json!([{"house_id": 4, "txid": "aa", "vout": 1, "units": 6000}, {"house_id": 4, "txid": "aa", "vout": 2, "units": 4000}]);
+    let c = super::remember_receipts(&store, "", &held);
+    assert_eq!(c, json!([{"txid": "aa", "house_id": 4, "units": 10_000}]));
+    // Paid on: aa's coins are gone, the change sits in the send "bb".
+    let c = super::remember_receipts(&store, "", &json!([{"house_id": 4, "txid": "bb", "vout": 0, "units": 5000}]));
+    let mut l = json!([{"txid": "aa", "category": "receive", "amount": 0.00001}]);
+    with_notes(&mut l, &c, &[], &json!([{"id": 4, "classid": "uxtest"}]), true);
+    assert_eq!(l[0]["notes"], json!({"house": 4, "name": "uxtest", "units": 10_000, "unit": "mg"}));
+    // Kept per wallet: a hosted wallet's list is its own.
+    assert_eq!(super::remember_receipts(&store, "h1", &Value::Null), json!([]));
+    assert_eq!(store.load_note_receipts().wallets[""].len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

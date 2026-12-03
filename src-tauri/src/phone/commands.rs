@@ -328,6 +328,12 @@ pub fn phone_hosted_answer(phone: State<'_, PhoneState>, id: String, allow: bool
     phone.get()?.hosted_answer(&id, allow)
 }
 
+/// Whose each address is, of the wallets this desktop holds (v0.7.14): Settings › Phone names a payment's payee.
+#[tauri::command]
+pub async fn phone_address_owners(phone: State<'_, PhoneState>, addresses: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
+    Ok(phone.get()?.address_owners(addresses).await)
+}
+
 /// "Try again" for a hosted wallet that failed.
 #[tauri::command]
 pub fn phone_hosted_retry(phone: State<'_, PhoneState>, id: String) -> Result<(), String> {

@@ -31,6 +31,8 @@
   let status: RelayStatus | null = null;
   let devices: PhoneDevice[] = [];
   let sends: PhoneSend[] = [];
+  // A payee this desktop holds, by name (ux, 12-03: "to X…" even for a wallet kept here).
+  let owners: Record<string, string> = {};
   let error = "";
   // The link over Nostr's relays, one per line (v0.6.0).
   let nostrInput = "";
@@ -63,9 +65,12 @@
       error = nice(e);
     }
   }
+  // Asked first, as for this desktop's own phones (ux, 12-03: a kept wallet's Remove Face ID asked nothing).
+  let hostedUnlocking: string | null = null;
   async function hostedFaceIdOff(id: string) {
     try {
       await phone.hostedRemovePasskey(id);
+      hostedUnlocking = null;
       load();
     } catch (e) {
       error = nice(e);
@@ -90,6 +95,8 @@
     houseNames().then((n) => (names = n));
     try {
       [status, devices, sends] = await Promise.all([phone.status(), phone.devices(), phone.recentSends()]);
+      const payees = [...new Set(sends.map((s) => s.address).filter((a): a is string => !!a))];
+      if (payees.length) phone.addressOwners(payees).then((o) => (owners = o), () => {});
       if (!nostrDirty) nostrInput = status.nostr_relays.join("\n");
       for (const d of devices) if (!(d.id in limits)) limits[d.id] = String(d.limit);
       error = "";
@@ -619,7 +626,20 @@
             <button class="link-btn inline" on:click={() => retryHosted(h.id)}>Try again</button>
           {/if}
           {#if !h.remove && !h.old_chain && h.face_id && h.step !== "moved"}
-            <button class="link-btn inline" on:click={() => hostedFaceIdOff(h.id)} title="For a phone that lost its passkey: it sets up Face ID again">Remove Face ID</button>
+            {#if hostedUnlocking === h.id}
+              <div class="confirm-box" data-testid="hosted-faceid-confirm">
+                <p>
+                  {h.name}'s phone then sets up Face ID afresh, so whoever holds that phone can, and then spend from the
+                  wallet. Do this only when {h.name} has lost their passkey (a new phone, or its passwords reset).
+                </p>
+                <div class="row-actions">
+                  <button class="danger" on:click={() => hostedFaceIdOff(h.id)}>Remove Face ID</button>
+                  <button class="secondary" on:click={() => (hostedUnlocking = null)}>Cancel</button>
+                </div>
+              </div>
+            {:else}
+              <button class="link-btn inline" on:click={() => (hostedUnlocking = h.id)} title="For a phone that lost its passkey: it sets up Face ID again">Remove Face ID…</button>
+            {/if}
           {/if}
           {#if !h.remove}
             {#if deleting === h.id}
@@ -811,7 +831,7 @@
     <ul class="phone-sends">
       {#each sends as s}
         <li>
-          <span>{s.name}: {paymentWhat(s, names)}{#if s.address}{" "}to <code>{s.address}</code>{/if}</span>
+          <span>{s.name}: {paymentWhat(s, names)}{#if s.address && owners[s.address]}{" "}to {owners[s.address]}{:else if s.address}{" "}to <code>{s.address}</code>{/if}</span>
           <span class="muted small">{when(s.time)} · {resultText(s, status?.held ?? [])}</span>
         </li>
       {/each}

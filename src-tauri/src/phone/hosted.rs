@@ -335,6 +335,38 @@ impl Phone {
         self.store.save_hosted(&list).unwrap();
     }
 
+    /// Whose each address is, of the wallets this desktop holds (v0.7.14, ux's FRICTION 96: a phone's payment to a
+    /// wallet kept here showed a bare address): "this wallet" for the desktop's own, "<name>'s wallet (kept here)" for a
+    /// kept one. Addresses held by none are left out; at most 20 are asked.
+    pub async fn address_owners(&self, addrs: Vec<String>) -> std::collections::HashMap<String, String> {
+        let mut out = std::collections::HashMap::new();
+        let kept: Vec<(String, String)> = self
+            .store
+            .load_hosted()
+            .phones
+            .into_iter()
+            .filter(|h| !h.remove && h.step != Step::Setup)
+            .map(|h| (h.wallet, h.name))
+            .collect();
+        let mine = |i: &Value| i["ismine"] == true;
+        for a in addrs.into_iter().take(20) {
+            if out.contains_key(&a) {
+                continue;
+            }
+            if self.rpc.call("getaddressinfo", vec![json!(a)]).await.is_ok_and(|i| mine(&i)) {
+                out.insert(a, "this wallet".to_string());
+                continue;
+            }
+            for (w, name) in &kept {
+                if self.rpc.call_in(w, "getaddressinfo", vec![json!(a)]).await.is_ok_and(|i| mine(&i)) {
+                    out.insert(a.clone(), format!("{name}'s wallet (kept here)"));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     pub fn hosted_list(&self) -> Vec<HostedView> {
         let list = self.hosted.lock().unwrap().phones.clone();
         let since = crate::node::restart::chain_since();
@@ -1325,6 +1357,7 @@ impl Phone {
                 // Note payments by name (ux, 12-02), as for an owner's phone.
                 if let Ok(grams) = self.grams().await {
                     let coins = self.rpc.call_in(w, "listnotecoins", vec![]).await.unwrap_or(Value::Null);
+                    let coins = super::remember_receipts(&self.store, hid, &coins);
                     let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
                     let sent: Vec<Value> = self.store.recent_sends(SENT_LOOKBACK).into_iter().filter(|e| e["hosted"] == hid).collect();
                     with_notes(&mut list, &coins, &sent, &houses, grams);
@@ -1484,6 +1517,11 @@ impl Phone {
             "notes_mg": true,
             "block_wait": crate::network::current().block_wait,
         });
+        // v0.7.14: what notes are counted in here, for a wallet that holds none yet (ux, 12-03: "0.00 sECX in uxtwo's
+        // notes" on a gram chain). Only when the node answered.
+        if r.is_object() {
+            st["note_unit"] = json!(if r["note_unit"].as_str() == Some("mg") { "mg" } else { "sat" });
+        }
         if h.np.is_some() {
             st["relays"] = json!(self.nostr_relays());
         }
@@ -1578,18 +1616,41 @@ where
 /// - any other moves into `<app data>/hosted-removed/` (owner-only) with its passphrase beside it, since money may
 ///   still be in it.
 ///
-/// The file is looked for wherever the node keeps wallets (`walletdir=` included). One that isn't found, or can't be
-/// moved, stays on the list with why, and is tried again at the next start.
+/// The file is looked for wherever the node keeps wallets (`walletdir=` included). One that can't be moved stays on the
+/// list with why, and is tried again at the next start. One that isn't found (v0.7.14, ux's FRICTION 97: it stayed
+/// "deleting" for good, e.g. a copy from an old chain whose folder was set aside) leaves the list, its passphrase kept
+/// in `hosted-removed/` all the same, in case the file turns up elsewhere.
+///
+/// While the phone link runs, its own copy of the list is the one swept, under its lock: the link saves that copy whole
+/// at every change (v0.7.14 candidate 1, ux: a sweep of the file alone came back within minutes).
 pub fn sweep_removed(app_dir: &Path, datadir: &Path) {
     let store = store::Store::new(app_dir);
-    let mut list = store.load_hosted();
+    let live = super::LIVE.lock().unwrap();
+    let link = live.iter().find(|(dir, _)| *dir == store.dir).and_then(|(_, w)| w.upgrade());
+    match link {
+        Some(phone) => {
+            drop(live);
+            let swept = sweep_list(&store, &mut phone.hosted.lock().unwrap(), app_dir, datadir);
+            if swept {
+                phone.events.emit(EV_CHANGED, json!({}));
+            }
+        }
+        None => {
+            sweep_list(&store, &mut store.load_hosted(), app_dir, datadir);
+            drop(live);
+        }
+    }
+}
+
+/// `sweep_removed` on one copy of the list; true when it had deleted copies to sweep.
+fn sweep_list(store: &store::Store, list: &mut HostedList, app_dir: &Path, datadir: &Path) -> bool {
     if !list.phones.iter().any(|h| h.remove) {
-        return;
+        return false;
     }
     let _one = KEYS.lock().unwrap();
     let Ok(mut keys) = store.load_hosted_keys_checked() else {
         crate::activity::note("hosted wallets: the keys file can't be read; deleted copies wait");
-        return;
+        return false;
     };
     let aside = app_dir.join("hosted-removed");
     let stamp = unix_now();
@@ -1600,8 +1661,26 @@ pub fn sweep_removed(app_dir: &Path, datadir: &Path) {
             continue;
         }
         let Some(from) = crate::node::wallet_dirs(datadir).into_iter().map(|d| d.join(&h.wallet)).find(|f| f.exists()) else {
-            h.why = Some("Its wallet file wasn't found where the FreeBank node keeps wallets.".into());
-            kept.push(h);
+            let pass = keys.keys.iter().find(|k| k.id == h.id).map(|k| k.pass.clone());
+            let had_pass = pass.is_some();
+            let kept_aside = match pass {
+                Some(p) => pass_aside(&aside, &format!("{}-{stamp}.passphrase", h.wallet), &p),
+                None => Ok(()),
+            };
+            match kept_aside {
+                Ok(()) => {
+                    keys.keys.retain(|k| k.id != h.id);
+                    crate::activity::note(if had_pass {
+                        "hosted wallets: a deleted hosted copy had no wallet file; its passphrase was kept aside"
+                    } else {
+                        "hosted wallets: a deleted hosted copy had no wallet file and no passphrase left here; it left the list"
+                    });
+                }
+                Err(e) => {
+                    h.why = Some(format!("Its wallet file wasn't found, and its passphrase couldn't be kept aside: {e}"));
+                    kept.push(h);
+                }
+            }
             continue;
         };
         let done = if h.empty {
@@ -1629,8 +1708,22 @@ pub fn sweep_removed(app_dir: &Path, datadir: &Path) {
         }
     }
     list.phones = kept;
-    let _ = store.save_hosted(&list);
+    let _ = store.save_hosted(list);
     let _ = store.save_hosted_keys(&keys);
+    true
+}
+
+/// Keep a deleted copy's passphrase as `dir/name`, owner-only, for a wallet file that wasn't found.
+fn pass_aside(dir: &Path, name: &str, pass: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    use std::io::Write;
+    let mut f = crate::node::install::private_file(&dir.join(name)).map_err(|e| e.to_string())?;
+    writeln!(f, "{pass}").map_err(|e| e.to_string())
 }
 
 /// Remove a wallet file (or folder).

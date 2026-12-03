@@ -44,7 +44,7 @@
         await listen<{ id: number; name: string; txid?: string; error?: string }>("house-attested", (e) => {
           const h = e.payload;
           if (h.txid) {
-            showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)` });
+            showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)`, quiet: true });
             const due = houses.find((x) => x.id === h.id);
             if (due) sent = { ...sent, [h.id]: due.deadline };
           }

@@ -259,6 +259,15 @@ pub struct Store {
     pub dir: PathBuf,
 }
 
+/// The note receipts each wallet's history has shown (v0.7.14, ux's FRICTION 95), by wallet: "" for this desktop's
+/// own, a hosted wallet's id. Each is (txid, house, units) as first seen in `listnotecoins`, oldest first, so a receipt
+/// keeps its name after its coin is passed on.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct NoteReceipts {
+    #[serde(default)]
+    pub wallets: std::collections::HashMap<String, Vec<(String, u64, u64)>>,
+}
+
 impl Store {
     pub fn new(app_dir: &Path) -> Self {
         Self { dir: app_dir.join("phone") }
@@ -377,6 +386,14 @@ impl Store {
 
     /// The last `n` sends in sends.log, newest first. A held send is listed once, with its latest state:
     /// its lines carry its id (`held`). Before v0.2.2 only its "held" and "expired" lines had the id.
+    pub fn load_note_receipts(&self) -> NoteReceipts {
+        self.read_json("note-receipts.json")
+    }
+
+    pub fn save_note_receipts(&self, r: &NoteReceipts) -> Result<(), String> {
+        self.write_private("note-receipts.json", &serde_json::to_vec(r).unwrap())
+    }
+
     pub fn recent_sends(&self, n: usize) -> Vec<serde_json::Value> {
         let s = std::fs::read_to_string(self.dir.join("sends.log")).unwrap_or_default();
         let mut seen = std::collections::HashSet::new();

@@ -150,6 +150,12 @@ async fn invite_join_pay_move_and_delete() {
     let hp = h.phone.hosted_list()[0].clone();
     let wallet = format!("hosted-{}", hp.id);
     let member = hp.member.clone().unwrap();
+    // Settings › Phone names a payee this desktop holds (ux's FRICTION 96): its own wallet, or a wallet kept here.
+    let own = crate::seed::p2pkh_address(&hex::decode(tests_partner_pubkey()).unwrap());
+    let names = h.phone.address_owners(vec![member.clone(), own.clone(), "Xsomeoneelse".into(), member.clone()]).await;
+    assert_eq!(names.get(&own).map(String::as_str), Some("this wallet"));
+    assert_eq!(names.get(&member).cloned(), Some(format!("{}'s wallet (kept here)", hp.name)));
+    assert_eq!(names.len(), 2, "an address held by none is left out");
     assert!(h.rpc.hosted.lock().unwrap()[&wallet].pass.is_some());
     assert_eq!(h.rpc.hosted.lock().unwrap()[&wallet].unlocked_until, 0, "locked again");
 
@@ -310,22 +316,29 @@ async fn invite_join_pay_move_and_delete() {
 }
 
 #[tokio::test]
-async fn a_copy_that_still_holds_money_moves_aside_and_a_missing_file_waits() {
+async fn a_copy_that_still_holds_money_moves_aside_and_a_missing_file_leaves_its_passphrase() {
     let mut h = harness(None);
     let datadir = h.dir.join("node");
     std::fs::create_dir_all(&datadir).unwrap();
-    for (id, empty) in [("a", false), ("b", false)] {
-        h.phone.host_for_test(real::HostedPhone { id: id.into(), wallet: format!("hosted-{id}"), remove: true, empty, ..Default::default() });
+    for (id, remove) in [("a", true), ("b", true), ("c", false)] {
+        h.phone.host_for_test(real::HostedPhone { id: id.into(), wallet: format!("hosted-{id}"), remove, ..Default::default() });
     }
-    h.phone.store.save_hosted_keys(&real::HostedKeys { keys: vec![real::HostedKey { id: "a".into(), pass: "pa".into(), entropy: None }] }).unwrap();
+    let key = |id: &str| real::HostedKey { id: id.into(), pass: format!("p{id}"), entropy: None };
+    h.phone.store.save_hosted_keys(&real::HostedKeys { keys: vec![key("a"), key("b")] }).unwrap();
     std::fs::write(datadir.join("hosted-a"), b"wallet").unwrap();
     real::sweep_removed(&h.dir, &datadir);
     let aside: Vec<String> = std::fs::read_dir(h.dir.join("hosted-removed")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(aside.len(), 2, "{aside:?}");
-    assert!(aside.iter().any(|n| n.ends_with(".passphrase")));
-    let left = h.phone.store.load_hosted().phones;
-    assert_eq!(left.len(), 1, "b's file wasn't found: it waits");
-    assert!(left[0].why.as_deref().unwrap().contains("wasn't found"));
+    assert_eq!(aside.len(), 3, "a's file and passphrase, b's passphrase: {aside:?}");
+    let b_pass = aside.iter().find(|n| n.starts_with("hosted-b-") && n.ends_with(".passphrase")).expect("b's passphrase kept");
+    assert_eq!(std::fs::read_to_string(h.dir.join("hosted-removed").join(b_pass)).unwrap(), "pb\n");
+    // ux's FRICTION 97: b's file wasn't found, and it leaves the list all the same.
+    let ids = |l: Vec<String>| l.join(",");
+    assert_eq!(ids(h.phone.store.load_hosted().phones.into_iter().map(|p| p.id).collect()), "c");
+    assert!(h.phone.store.load_hosted_keys_checked().unwrap().keys.is_empty());
+    // The running link's own list was swept, so its next change doesn't write a and b back (v0.7.14 candidate 1, ux).
+    assert_eq!(ids(h.phone.hosted_list().into_iter().map(|p| p.id).collect()), "c");
+    h.phone.with_hosted("c", |p| p.name = "Shop C".into()).unwrap();
+    assert_eq!(ids(h.phone.store.load_hosted().phones.into_iter().map(|p| p.id).collect()), "c");
     // A damaged keys file is never written over (security review of v0.2.8, L1).
     std::fs::write(h.dir.join("phone/hosted-keys.json"), b"{not json").unwrap();
     assert!(h.phone.store.load_hosted_keys_checked().is_err());

@@ -41,6 +41,8 @@ const STRANGER_PER_KEY: usize = 2;
 const MAX_STRANGER: usize = 8;
 /// A channel forgotten here isn't opened again this long (a replayed first frame), review M2.
 const GONE_SECS: u64 = 600;
+/// Unknown channels told "bye" at once, at most (ux's FRICTION 101).
+const MAX_TOLD: usize = 64;
 /// Channel numbers are never reused, even across the pool's restarts (review L1).
 static NEXT_CH: AtomicU64 = AtomicU64::new(0);
 /// Events whose time is further than this from ours are dropped: an old event replayed can't open a channel.
@@ -208,6 +210,8 @@ struct Chans {
     by_ch: HashMap<u64, Chan>,
     /// Channels forgotten lately, by (key, channel), and when: not opened again (M2).
     gone: HashMap<(String, String), Instant>,
+    /// Channels of paired phones that this link doesn't know, told "bye" once each, lately (ux's FRICTION 101).
+    told: HashMap<(String, String), Instant>,
     /// When this process's link started (unix seconds): a first frame made before it is a replay at best (M2).
     started: u64,
 }
@@ -232,6 +236,7 @@ impl Chans {
                 // A channel starts at its first frame, made since this pool started, and never twice.
                 self.gone.retain(|_, t| t.elapsed() < Duration::from_secs(GONE_SECS));
                 if s != 0 || e.created_at + 2 < self.started || self.gone.contains_key(&key) {
+                    self.tell_bye(phone, pool, e, &c, key, known);
                     return;
                 }
                 let mine = |x: &Chan| x.np == e.pubkey;
@@ -371,6 +376,23 @@ impl Chans {
         chan.next_out += 1;
         chan.last = Instant::now();
         pool.publish(phone.nkey.message(&chan.np, body.to_string(), super::unix_now()));
+    }
+
+    /// A paired phone's frame, made since this link started, on a channel this link doesn't know (the app restarted, or
+    /// the channel was closed here and its bye lost): a page that has heard this channel before would otherwise wait
+    /// on it for good, "Connected" (ux's FRICTION 101). It hears "bye" at 0, as this side can't know how far the
+    /// channel had got (the page, from v0.7.14, takes a bye at 0 after other frames), once per channel, and starts
+    /// again with hello. Not for a bye, nor for anyone else's key.
+    fn tell_bye(&mut self, phone: &Phone, pool: &RelayPool, e: &Event, c: &Value, key: (String, String), known: bool) {
+        self.told.retain(|_, t| t.elapsed() < Duration::from_secs(GONE_SECS));
+        if !known || c["bye"] == true || e.created_at + 2 < self.started || self.told.len() >= MAX_TOLD {
+            return;
+        }
+        if self.told.insert(key.clone(), Instant::now()).is_some() {
+            return;
+        }
+        let body = json!({"v": 1, "c": key.1, "s": 0, "bye": true});
+        pool.publish(phone.nkey.message(&key.0, body.to_string(), super::unix_now()));
     }
 
     /// Close a channel from this side: the phone hears "bye" (and starts again), `Phone` hears "closed".

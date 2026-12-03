@@ -35,6 +35,8 @@ export interface Receipt {
   /** ms since the epoch */
   sentAt: number;
   rows: ReceiptRow[];
+  /** Shown without scrolling to it: a receipt for something the app did by itself (an automatic attest). */
+  quiet?: boolean;
 }
 
 /** TxReceipt's `status` event, on every change. */
@@ -57,9 +59,9 @@ let nextId = 1;
 export const receipts = writable<Receipt[]>([]);
 
 /** Show a receipt under the tabs. Returns its id, for dismissReceipt. */
-export function showReceipt(r: { txid: string; what: string; rows?: ReceiptRow[]; sentAt?: number }): number {
+export function showReceipt(r: { txid: string; what: string; rows?: ReceiptRow[]; sentAt?: number; quiet?: boolean }): number {
   const id = nextId++;
-  const receipt: Receipt = { id, txid: r.txid, what: r.what, rows: r.rows ?? [], sentAt: r.sentAt ?? Date.now() };
+  const receipt: Receipt = { id, txid: r.txid, what: r.what, rows: r.rows ?? [], sentAt: r.sentAt ?? Date.now(), quiet: r.quiet };
   receipts.update((list) => [receipt, ...list].slice(0, KEEP));
   return id;
 }
