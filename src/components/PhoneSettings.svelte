@@ -8,10 +8,12 @@
   import QrCode from "./QrCode.svelte";
   import { BASE_TICKER } from "../lib/brand";
   import {
+    houseNames,
     onPhoneEvent,
     paymentWhat,
     phone,
     when,
+    type HouseNames,
     type HeldSend,
     type KeepInfo,
     type PhoneDevice,
@@ -80,8 +82,12 @@
     }
   }
 
+  // Sends from phones name their house (ux, 12-02).
+  let names: HouseNames = {};
+
   async function load() {
     phone.hosted().then((h) => (hosted = h.phones), () => (hosted = []));
+    houseNames().then((n) => (names = n));
     try {
       [status, devices, sends] = await Promise.all([phone.status(), phone.devices(), phone.recentSends()]);
       if (!nostrDirty) nostrInput = status.nostr_relays.join("\n");
@@ -805,7 +811,7 @@
     <ul class="phone-sends">
       {#each sends as s}
         <li>
-          <span>{s.name}: {paymentWhat(s)}{#if s.address}{" "}to <code>{s.address}</code>{/if}</span>
+          <span>{s.name}: {paymentWhat(s, names)}{#if s.address}{" "}to <code>{s.address}</code>{/if}</span>
           <span class="muted small">{when(s.time)} · {resultText(s, status?.held ?? [])}</span>
         </li>
       {/each}
@@ -908,8 +914,14 @@
   }
   .phone-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+  }
+  /* A long state ("deleting at the FreeBank node's next start") wraps inside its card (ux, 12-02). */
+  .phone-head .pill {
+    white-space: normal;
+    max-width: 100%;
   }
   .limit-row {
     display: flex;

@@ -1343,7 +1343,7 @@
                 <div><span class="stat-label">Notes outstanding</span> {A.fmt(h.mintedunits)}{h.mintcapunits > 0 ? ` of a ${A.fmt(h.mintcapunits)} limit` : ""}</div>
                 {#if cards[h.id]}
                   <div><span class="stat-label">Status</span> {statusWords(cards[h.id].status, cards[h.id])}</div>
-                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].bid && !cards[h.id].rateFresh ? ": older than 24 hours, so it can't issue until it posts again" : ""}</div>
+                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].bid ? (cards[h.id].rateFresh ? "" : ": older than 24 hours, so it can't issue until it posts again") : ", so it can't issue notes until it posts one"}</div>
                   {#if cards[h.id].escrowSats > 0}<div><span class="stat-label">{BASE_TICKER} escrow</span> {fmtEcx(cards[h.id].escrowSats)} {BASE_TICKER}{cards[h.id].escrowRatio !== null ? `, ${pct1(cards[h.id].escrowRatio ?? 0)} of notes and deposits` : ""}</div>{/if}
                   {#if cards[h.id].tillSats > 0}<div><span class="stat-label">Till</span> {fmtEcx(cards[h.id].tillSats)} {BASE_TICKER}{cards[h.id].tillRatio !== null ? `, ${pct1(cards[h.id].tillRatio ?? 0)} of notes` : ""}{cards[h.id].tillAt ? `, at block ${(cards[h.id].tillAt ?? 0).toLocaleString("en-US")} (it may have spent it since)` : ""}</div>{/if}
                   {#if cards[h.id].demandInterestMg > 0}<div><span class="stat-label">Interest owed on demanded notes</span> {A.fmt(cards[h.id].demandInterestMg)}</div>{/if}
@@ -1473,7 +1473,7 @@
             <input type="number" bind:value={rateHouse} placeholder="e.g. 1" />
           </label>
           {#if cards[Number(rateHouse)]}
-            <p class="hint">Now: {rateWords(cards[Number(rateHouse)])}{cards[Number(rateHouse)].bid ? (cards[Number(rateHouse)].rateFresh ? "" : ". Older than 24 hours: it can't issue until you post again.") : ""}</p>
+            <p class="hint">Now: {rateWords(cards[Number(rateHouse)])}{cards[Number(rateHouse)].bid ? (cards[Number(rateHouse)].rateFresh ? "" : ". Older than 24 hours: it can't issue until you post again.") : ". Post one to issue notes."}</p>
           {/if}
           <label>
             It pays ({BASE_TICKER} a gram)

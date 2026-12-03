@@ -20,11 +20,15 @@
   let error = "";
   let timer: ReturnType<typeof setInterval> | undefined;
   const unlisten: (() => void)[] = [];
+  // An attestation sent, by house, with the deadline it was sent against: until that deadline moves (once it's in a
+  // block), the card says so in place of Attest now (ux, 12-02).
+  let sent: Record<number, number> = {};
 
   async function load() {
     try {
       const r = await housesDue();
       houses = r.houses;
+      sent = Object.fromEntries(Object.entries(sent).filter(([id, d]) => houses.some((h) => h.id === Number(id) && h.deadline === d)));
       autoWithin = r.auto_within;
       auto = r.auto_here;
     } catch {
@@ -39,7 +43,11 @@
       unlisten.push(
         await listen<{ id: number; name: string; txid?: string; error?: string }>("house-attested", (e) => {
           const h = e.payload;
-          if (h.txid) showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)` });
+          if (h.txid) {
+            showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)` });
+            const due = houses.find((x) => x.id === h.id);
+            if (due) sent = { ...sent, [h.id]: due.deadline };
+          }
           else error = `${h.name ?? `House #${h.id}`} couldn't attest automatically: ${h.error ?? "the FreeBank node refused it"}. Try Attest now.`;
           load();
         }),
@@ -68,6 +76,7 @@
       const what = $noteUnit === "mg" ? "till" : "reserves";
       const txid = await withUnlock(() => api.attestHouse(h.id), { what: `attest ${h.name}'s ${what}` });
       showReceipt({ txid, what: `${h.name} attested its ${what}` });
+      sent = { ...sent, [h.id]: h.deadline };
       await load();
     } catch (e) {
       error = nice(e);
@@ -108,7 +117,9 @@
       <strong>{h.name} must attest within {h.left.toLocaleString()} blocks</strong>
       <span>Its deadline is block {h.deadline.toLocaleString()}. Past it, the house turns stressed and can't issue new notes.</span>
     {/if}
-    {#if h.cause !== "other"}
+    {#if h.cause !== "other" && sent[h.id] === h.deadline}
+      <span class="hd-sent" data-testid="house-due-sent">Attestation sent. It counts once it's in a block ({$network.block_wait}).</span>
+    {:else if h.cause !== "other"}
       <div class="hd-actions">
         <button on:click={() => attestNow(h)} disabled={busy}>Attest now</button>
       </div>

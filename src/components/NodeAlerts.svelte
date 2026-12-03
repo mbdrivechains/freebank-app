@@ -4,7 +4,7 @@
   // v0.7.11 (ux's FRICTION 41-43): a FreeBank node the network's chain left behind (the update check's `needs`) gets
   // the box at once, headed so, with the Update button in it; its quiet or stalled alert then says nothing more.
   import { createEventDispatcher } from "svelte";
-  import { nodeAlerts, type NodeAlert } from "../lib/alerts";
+  import { networkPaused, networkTip, nodeAlerts, type NodeAlert } from "../lib/alerts";
   import { appUpdate } from "../lib/appUpdate";
   import { network } from "../lib/network";
   import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
@@ -33,6 +33,10 @@
     shown = false;
   }
 
+  /** No new block anywhere: FreeBank's explorer for this test network has had none for two hours either (v0.7.13, ux's
+   *  FRICTION 89), so the box doesn't send the user to check their Wi-Fi or look for an update. */
+  $: paused = networkPaused($networkTip);
+
   /** The FreeBank node is on a release the network's chain no longer runs on (easynet's new chains). */
   $: behind = !!$update?.needs;
   // Its own quiet or stalled alert would only repeat the left-behind words (and "no peers to hear of newer ones").
@@ -59,7 +63,11 @@
       {#if a.kind === "quiet"}
         <p data-testid="node-quiet">
           Its newest block, {(a.blocks ?? 0).toLocaleString()}, is from {a.tip_time ? when(a.tip_time) : "hours ago"}.
-          {#if !a.peers}
+          {#if paused && $networkTip}
+            <span data-testid="node-network-paused">{$network.name} seems to have stopped: FreeBank's explorer has had no new
+            block since {when($networkTip.time)} either. There's nothing to do on your side; FreeBank carries on when it
+            restarts.</span>
+          {:else if !a.peers}
             It has no peers to hear of newer ones from: check that this computer is online. If it is, the network may
             have moved on to a release it isn't running.
           {:else}
@@ -88,7 +96,7 @@
         FreeBank {$appUpdate.latest} is out, and you have {$appUpdate.current}.
         <button class="link" on:click={() => dispatch("open", "about")}>Update it in Settings › About</button>
       </p>
-    {:else}
+    {:else if !paused}
       <p class="muted">
         No update is offered yet. When one is needed, the app offers it here, or it comes as a new FreeBank app, which
         updates the nodes it installs:

@@ -1,6 +1,6 @@
 // The phone link (desktop app only): typed wrappers over the Rust phone_* commands and its events.
 
-import { tauriInvoke } from "./api";
+import { api, tauriInvoke } from "./api";
 import { BASE_TICKER } from "./brand";
 
 /** A phone payment (v0.2.5): sECX, or a house's notes sent, redeemed or demanded. */
@@ -10,18 +10,25 @@ interface Payment {
   kind?: PaymentKind;
   house?: number | null;
   /** sECX: a send's amount, or what a note action's notes are worth. */
-  amount: number;
-  /** A note action on a gram-notes chain (v0.7.2): its notes in grams; `amount` is then their worth in sECX. */
+  amount: number | null;
+  /** A note action on a gram-notes chain (v0.7.2): its notes in grams; `amount` is then what the phone's daily limit
+   *  counts them at (the house's highest ask of 30 days), or null for a hosted phone's (v0.7.13: no limit counts them). */
   grams?: number | null;
 }
 
-/** What a phone's payment does, in a few words: "send 0.5 sECX", "redeem 0.5 sECX of house #3's notes". */
-export function paymentWhat(p: Payment): string {
+/** House names by id, for the words below: `listhouses`' class ids. */
+export type HouseNames = Record<number, string>;
+
+/** What a phone's payment does, in a few words: "send 0.5 sECX", "redeem 0.5 sECX of Bank of Leith's notes" (the
+ *  house by number when `names` doesn't have it). In grams, the sECX figure is the daily limit's count, not what the
+ *  notes fetch (ux, 12-02). */
+export function paymentWhat(p: Payment, names: HouseNames = {}): string {
   const amt = `${p.amount} ${BASE_TICKER}`;
+  const house = (p.house != null && names[p.house]) || `house #${p.house}`;
   const notes =
     typeof p.grams === "number"
-      ? `${p.grams.toLocaleString("en-US", { maximumFractionDigits: 3 })} g of house #${p.house}'s notes (about ${amt}${p.kind === "note-redeem" ? " before any spread" : ""})`
-      : `${amt} of house #${p.house}'s notes`;
+      ? `${p.grams.toLocaleString("en-US", { maximumFractionDigits: 3 })} g of ${house}'s notes${p.amount === null ? "" : ` (${amt} for the daily limit)`}`
+      : `${amt} of ${house}'s notes`;
   switch (p.kind ?? "send") {
     case "note-send":
       return `send ${notes}`;
@@ -34,9 +41,9 @@ export function paymentWhat(p: Payment): string {
   }
 }
 
-/** The same, done: "Sent 0.5 sECX", "Redeemed 0.5 sECX of house #3's notes". */
-export function paymentDone(p: Payment): string {
-  const w = paymentWhat(p);
+/** The same, done: "Sent 0.5 sECX", "Redeemed 0.5 sECX of Bank of Leith's notes". */
+export function paymentDone(p: Payment, names: HouseNames = {}): string {
+  const w = paymentWhat(p, names);
   const done: Record<string, string> = { send: "Sent", redeem: "Redeemed", demand: "Demanded" };
   const [verb, ...rest] = w.split(" ");
   return [done[verb] ?? verb, ...rest].join(" ");
@@ -145,8 +152,9 @@ export interface PhoneSend {
   device: string;
   name: string;
   address: string;
-  amount: number;
-  /** A note action on a gram-notes chain (v0.7.2): its notes in grams; `amount` is then their worth in sECX. */
+  /** Null: a hosted phone's notes in grams (v0.7.13), which no limit counts. */
+  amount: number | null;
+  /** A note action on a gram-notes chain (v0.7.2): its notes in grams; `amount` is then the daily limit's count. */
   grams?: number | null;
   /** v0.2.5: a note action and its house (absent for a send). */
   kind?: PaymentKind;
@@ -280,4 +288,13 @@ export async function onPhoneEvent(cb: (name: string, payload: unknown) => void)
 export function when(unix: number | null): string {
   if (!unix) return "never";
   return new Date(unix * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** The house names `paymentWhat` uses, from the node's house list; none if it can't be read. */
+export async function houseNames(): Promise<HouseNames> {
+  try {
+    return Object.fromEntries((await api.listHouses()).map((h) => [h.id, h.classid]));
+  } catch {
+    return {};
+  }
 }

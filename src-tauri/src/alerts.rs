@@ -14,7 +14,9 @@
 //!   down, its one "peer" a relay with nothing behind it). With how many peers it has that finished the handshake.
 //!
 //! Only the user's own nodes are asked: no explorer or public tip, so the check works the same with no service built
-//! in.
+//! in. One exception, on test networks only (v0.7.13, ux's FRICTION 89): when a node hears no new block, the box asks
+//! FreeBank's explorer for that network (`network_tip`) whether the network itself has paused, so it doesn't send
+//! the user to check their Wi-Fi when easynet's own machines are off.
 
 use crate::commands::ClientState;
 use crate::node::NodeManager;
@@ -271,6 +273,34 @@ fn reading(info: Value, header: Option<Value>, peers: Option<Value>) -> Reading 
     }
 }
 
+/// The newest FreeBank block FreeBank's explorer has for this network (v0.7.13, ux's FRICTION 89).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NetworkTip {
+    pub height: u64,
+    /// Unix seconds, the block's own time.
+    pub time: u64,
+}
+
+/// The explorer's newest block, for the red box to tell a paused network from a computer that can't reach it. Test
+/// networks only: on eCash's mainnet nothing is asked of a service built in. None: not a test network, no explorer,
+/// or no answer.
+#[tauri::command]
+pub async fn network_tip(mgr: State<'_, Arc<NodeManager>>) -> Result<Option<NetworkTip>, String> {
+    let n = crate::network::current();
+    if n.l1_kind != crate::network::L1Kind::Test {
+        return Ok(None);
+    }
+    let Some(explorer) = n.explorer else { return Ok(None) };
+    let Ok(r) = mgr.http.get(format!("{explorer}/api/blocks")).timeout(WAIT).send().await else { return Ok(None) };
+    Ok(r.json::<Value>().await.ok().and_then(|v| tip_of(&v)))
+}
+
+/// The newest block in the explorer's `/api/blocks` (newest first).
+fn tip_of(v: &Value) -> Option<NetworkTip> {
+    let b = v.get(0)?;
+    Some(NetworkTip { height: b["height"].as_u64()?, time: b["timestamp"].as_u64()? })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +413,13 @@ mod tests {
         let fresh = Reading { info: json!({ "blocks": 285, "headers": 285 }), tip_time: Some(unix - 60), peers: Some(1) };
         assert!(of("freebank", &fresh, &mut seen, t0 + QUIET_HOLD * 2, unix).is_empty());
         assert_eq!(seen.quiet, None);
+    }
+
+    #[test]
+    fn the_explorers_newest_block() {
+        let v = serde_json::json!([{"height": 565, "timestamp": 1_796_274_277u64, "id": "aa"}, {"height": 564, "timestamp": 1}]);
+        assert_eq!(tip_of(&v), Some(NetworkTip { height: 565, time: 1_796_274_277 }));
+        assert_eq!(tip_of(&serde_json::json!([])), None);
+        assert_eq!(tip_of(&serde_json::json!({"error": "x"})), None);
     }
 }

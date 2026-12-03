@@ -923,7 +923,12 @@ impl Phone {
                 // The node's "one member change per house per block" passes with the next block; anything else waits
                 // longer before it is tried again.
                 let next_block = e.contains("member op") || e.contains("next block");
-                let why = if next_block { "Waiting for the next FreeBank block." } else { "Waiting to try again in a few minutes." };
+                // v0.7.13 (ux's FRICTION 86): the hosted phone shows this while it joins, so say why it takes longer.
+                let why = if next_block {
+                    "Another member is joining this house first, so this change goes in a block later."
+                } else {
+                    "Waiting to try again in a few minutes."
+                };
                 let _ = self.with_hosted(hid, |x| x.why = Some(why.into()));
                 if next_block { JOIN_RETRY_SECS } else { 300 }
             }
@@ -1316,7 +1321,16 @@ impl Phone {
             "history" => {
                 let count = a["count"].as_u64().unwrap_or(20).clamp(1, HISTORY_MAX);
                 let r = self.rpc.call_in(w, "listtransactions", vec![json!("*"), json!(count)]).await?;
-                Ok(history_view(&r))
+                let mut list = history_view(&r);
+                // Note payments by name (ux, 12-02), as for an owner's phone.
+                if let Ok(grams) = self.grams().await {
+                    let coins = self.rpc.call_in(w, "listnotecoins", vec![]).await.unwrap_or(Value::Null);
+                    let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
+                    let sent: Vec<Value> = self.store.recent_sends(SENT_LOOKBACK).into_iter().filter(|e| e["hosted"] == hid).collect();
+                    with_notes(&mut list, &coins, &sent, &houses, grams);
+                }
+                mark_float(&mut list, h.float_txid.as_deref());
+                Ok(list)
             }
             "notes" => {
                 let mine = match self.rpc.call_in(w, "listmynotes", vec![]).await {
@@ -1349,10 +1363,10 @@ impl Phone {
                 if h.step != Step::Ready {
                     return Err("The wallet isn't ready yet.".into());
                 }
-                // v0.7.1: a hosted phone's note actions wait for its page to speak grams, as an owner's do.
-                if m != "send" && self.grams().await? {
-                    return Err(ERR_HOSTED_NOTES_IN_GRAMS.into());
-                }
+                // v0.7.13: on a gram-notes chain a hosted phone's note actions move whole mg, as an owner's have since
+                // v0.7.2 (`units_mg`); a page that sends an sECX amount there is refused. A hosted wallet has no daily
+                // limit, so no rate is needed to count them.
+                let grams = m != "send" && self.grams().await?;
                 self.check_assertion(ch, dev, "send", &a["auth"], None)?;
                 // One payment every few seconds per hosted phone (security review of v0.2.8, L8).
                 {
@@ -1365,7 +1379,8 @@ impl Phone {
                     map.insert(hid.to_string(), now);
                 }
                 let kind = Kind::from_method(m).expect("one of the three");
-                let sats = store::json_to_sats(&a["amount"])?;
+                // sats, or on a gram-notes chain mg of notes.
+                let sats = if grams { a["units_mg"].as_u64().ok_or(ERR_PAGE_IN_SECX)? } else { store::json_to_sats(&a["amount"])? };
                 if sats == 0 {
                     return Err("amount must be more than zero".into());
                 }
@@ -1388,9 +1403,15 @@ impl Phone {
                     Kind::NoteSend => "note-send",
                     _ => "note-redeem",
                 };
+                // In grams the entry gives the notes' weight and no sECX amount: no limit counts a hosted wallet's.
                 let entry = |result: &str, detail: Value| {
-                    json!({"time": self.now(), "hosted": hid, "name": h.name, "kind": what, "house": house,
-                           "address": address, "amount": to_ecx(sats), "result": result, "detail": detail})
+                    let mut e = json!({"time": self.now(), "hosted": hid, "name": h.name, "kind": what, "house": house,
+                           "address": address, "amount": to_ecx(sats), "result": result, "detail": detail});
+                    if grams {
+                        e["grams"] = json!(sats as f64 / 1000.0);
+                        e["amount"] = Value::Null;
+                    }
+                    e
                 };
                 match &r {
                     Ok(v) => self.write_log(entry("sent", json!(v))),
@@ -1455,13 +1476,13 @@ impl Phone {
 
     async fn hosted_status(&self, h: &HostedPhone) -> Result<Value, String> {
         let r = self.rpc.call("getblockchaininfo", vec![]).await.unwrap_or(Value::Null);
-        let synced = match r["initialblockdownload"].as_bool() {
-            Some(ibd) => !ibd,
-            None => !r.is_null() && r["blocks"] == r["headers"],
-        };
+        let synced = super::node_synced(&r);
         let mut st = json!({
             "hosted": true, "house": h.house, "house_name": h.house_name, "step": h.step, "why": h.why, "move_to": h.move_to,
             "blocks": r["blocks"], "synced": synced, "face_id": h.passkey.is_some(), "credit": true,
+            // v0.7.13: note actions in grams (`units_mg`) from this hosted phone too, and how long a block takes here.
+            "notes_mg": true,
+            "block_wait": crate::network::current().block_wait,
         });
         if h.np.is_some() {
             st["relays"] = json!(self.nostr_relays());
@@ -1486,6 +1507,17 @@ impl Phone {
             Err(e) if e.maybe => Err(ERR_MAY_HAVE_GONE.into()),
             Err(e) if e.message.contains(NO_FEE_MONEY) => Err(ERR_NO_FEE_MONEY.into()),
             Err(e) => Err(e.plain()),
+        }
+    }
+}
+
+/// The house's float for a hosted wallet's payment fees, named as such in its history (`kind` "float"; ux, 12-02: it
+/// read "Received +0.01" and nothing more).
+pub(super) fn mark_float(list: &mut Value, float_txid: Option<&str>) {
+    let Some(f) = float_txid else { return };
+    for t in list.as_array_mut().map(|v| v.as_mut_slice()).unwrap_or(&mut []) {
+        if t["txid"] == f && t["category"] == "receive" {
+            t["kind"] = json!("float");
         }
     }
 }

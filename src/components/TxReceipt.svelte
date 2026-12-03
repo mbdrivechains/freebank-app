@@ -16,6 +16,7 @@
   // confirmations, confirmed and replaced. `status` fires on every change (TxStatus, lib/receipts.ts).
   // `collapsed` folds it to its headline; the chevron opens and folds it again.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
   import { api, type WalletTx } from "../lib/api";
   import { RPC, rpcCode } from "../lib/errors";
   import { openUrl } from "../lib/node";
@@ -48,6 +49,12 @@
   let following = "";
   let now = Date.now();
   let destroyed = false;
+  // The FreeBank tip when this receipt began following the transaction. A payment can miss the block already on its
+  // way, so it goes into the next or the one after; still unconfirmed past both, the receipt says so (ux, 12-02:
+  // after a restart the wallet sent it again only on its own timer, 26 minutes later).
+  let tipAtStart: number | null = null;
+  $: if (tipAtStart === null && $tip !== null) tipAtStart = $tip;
+  $: missedTo = live && confirmations === 0 && tipAtStart !== null && $tip !== null && $tip >= tipAtStart + 2 ? $tip : null;
 
   $: confirmed = confirmations >= CONFIRMED_AT;
   $: live = !confirmed && !replaced && !missing;
@@ -73,6 +80,7 @@
     baseHash = "";
     seenAt = [];
     firstLook = true;
+    tipAtStart = get(tip);
     check();
   }
 
@@ -258,7 +266,12 @@
           </li>
         {/each}
       </ol>
-      {#if !confirmed}
+      {#if missedTo !== null && tipAtStart !== null}
+        <p class="hint rc-note" data-testid="receipt-missed">
+          Not in blocks {(tipAtStart + 1).toLocaleString()} to {missedTo.toLocaleString()}.
+          Your FreeBank node sends it again by itself; after a restart that can take up to half an hour.
+        </p>
+      {:else if !confirmed}
         <p class="hint rc-note">
           Each confirmation is a new FreeBank block. They follow eCash blocks, so expect minutes, not seconds.
         </p>

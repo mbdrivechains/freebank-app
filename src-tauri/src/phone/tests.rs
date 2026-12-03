@@ -1049,7 +1049,8 @@ async fn door_methods_and_replay() {
     let r = ask(&mut h, &mut sim, 7, 3, "status", json!({})).await;
     assert_eq!(
         r["ok"],
-        json!({"blocks": 120, "synced": true, "limit_left": 0.1, "face_id": false, "face_id_sends": false, "credit": true, "add_asks": false})
+        json!({"blocks": 120, "synced": true, "limit_left": 0.1, "face_id": false, "face_id_sends": false, "credit": true, "add_asks": false,
+               "block_wait": crate::network::current().block_wait})
     );
 
     let r = ask(&mut h, &mut sim, 7, 4, "dumpprivkey", json!({})).await;
@@ -1093,6 +1094,59 @@ fn coinbase_lines_say_what_they_are() {
     assert_eq!(line("orphan", 0.0, "sidechain"), json!("won"));
     assert_eq!(line("receive", 0.5, "sidechain"), Value::Null);
     assert_eq!(line("send", -0.5, ""), Value::Null);
+}
+
+#[test]
+fn note_payments_say_so_in_the_history() {
+    // ux, 12-02: a note rides on 0.00001 sECX, which was all the phone's Recent showed. A note coin still held names
+    // the receipt; a phone's logged note send names the send; anything else stays as the node lists it.
+    let list = || json!([
+        {"txid": "aa", "category": "receive", "amount": 0.00001},
+        {"txid": "bb", "category": "send", "amount": -0.00001},
+        {"txid": "cc", "category": "send", "amount": -0.00001},
+        {"txid": "dd", "category": "receive", "amount": 0.5},
+    ]);
+    let coins = json!([{"house_id": 4, "txid": "aa", "vout": 1, "units": 6000}, {"house_id": 4, "txid": "aa", "vout": 2, "units": 4000},
+                       {"house_id": 4, "txid": "zz", "vout": 0, "units": 1}]);
+    let houses = json!([{"id": 4, "classid": "uxtest"}]);
+    let sent = vec![
+        json!({"result": "sent", "kind": "note-send", "house": 4, "grams": 2.5, "amount": 0.0025, "detail": "bb"}),
+        json!({"result": "failed", "kind": "note-send", "house": 4, "grams": 1.0, "detail": "nope"}),
+        json!({"result": "sent", "address": "X", "amount": 0.1, "detail": "cc"}),
+    ];
+    let mut l = list();
+    with_notes(&mut l, &coins, &sent, &houses, true);
+    assert_eq!(l[0]["notes"], json!({"house": 4, "name": "uxtest", "units": 10_000, "unit": "mg"}));
+    assert_eq!(l[1]["notes"], json!({"house": 4, "name": "uxtest", "units": 2_500, "unit": "mg"}));
+    assert!(l[2].get("notes").is_none(), "a plain send");
+    assert!(l[3].get("notes").is_none(), "a plain receipt");
+    // On a chain whose notes count sats, the units are sats; a house the list doesn't have, no name.
+    let mut l = list();
+    let sent = vec![json!({"result": "sent", "kind": "note-send", "house": 9, "amount": 0.003, "detail": "bb"})];
+    with_notes(&mut l, &coins, &sent, &Value::Null, false);
+    assert_eq!(l[0]["notes"], json!({"house": 4, "name": null, "units": 10_000, "unit": "sat"}));
+    assert_eq!(l[1]["notes"], json!({"house": 9, "name": null, "units": 300_000, "unit": "sat"}));
+}
+
+#[test]
+fn synced_needs_the_blocks_not_just_the_flag() {
+    use crate::phone::node_synced;
+    assert!(node_synced(&json!({"blocks": 120, "headers": 120, "initialblockdownload": false})));
+    assert!(node_synced(&json!({"blocks": 119, "headers": 120, "initialblockdownload": false})), "a header just ahead");
+    assert!(!node_synced(&json!({"blocks": 100, "headers": 5000, "initialblockdownload": false})), "far behind");
+    assert!(!node_synced(&json!({"blocks": 120, "headers": 120, "initialblockdownload": true})));
+    assert!(node_synced(&json!({"blocks": 120, "headers": 120})), "an older node without the flag");
+    assert!(!node_synced(&Value::Null));
+}
+
+#[test]
+fn a_hosted_wallets_fee_float_says_so() {
+    let mut l = json!([{"txid": "ff", "category": "receive", "amount": 0.01, "kind": null},
+                       {"txid": "ff", "category": "send", "amount": -0.01, "kind": null},
+                       {"txid": "aa", "category": "receive", "amount": 0.5, "kind": null}]);
+    crate::phone::hosted::mark_float(&mut l, Some("ff"));
+    assert_eq!((l[0]["kind"].clone(), l[1]["kind"].clone(), l[2]["kind"].clone()), (json!("float"), Value::Null, Value::Null));
+    crate::phone::hosted::mark_float(&mut l, None);
 }
 
 #[tokio::test]

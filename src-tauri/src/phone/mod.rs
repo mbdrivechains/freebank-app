@@ -193,9 +193,6 @@ pub const ERR_PAGE_IN_SECX: &str = "On this chain notes count in grams of gold, 
 /// there is no chain price): its worth, and so the daily limit, can't be counted.
 pub const ERR_NO_RATE: &str = "This house has no rate posted right now, so these notes' worth can't be counted \
                                against this phone's limit: try again later, or move them from your desktop.";
-/// A hosted wallet's phone asking for a note action on a gram-notes chain: not yet (v0.7.2).
-pub const ERR_HOSTED_NOTES_IN_GRAMS: &str = "On this chain notes count in grams of gold, and a hosted wallet's notes \
-                                             can't move from the phone yet.";
 pub const ERR_NOTES_IN_GRAMS: &str = "On this chain notes count in grams of gold, and this phone doesn't handle them yet: \
                                       send, redeem or demand notes from FreeBank on your desktop.";
 pub const ERR_NOTES_LOCKED: &str = "Your desktop wallet is locked. To see your notes here, turn on \"Let my phone send while \
@@ -782,6 +779,9 @@ fn house_view_in(h: &Value, grams: bool) -> Value {
 
 /// A FreeBank legacy address: 'X', base58, 26 to 35 characters. The node checks the rest.
 /// A wallet's transactions as the phone shows them, newest first (the node lists oldest first).
+/// How many of the send log's latest lines the history looks through for a phone's note sends.
+const SENT_LOOKBACK: usize = 500;
+
 fn history_view(r: &Value) -> Value {
     let list: Vec<Value> = r
         .as_array()
@@ -799,6 +799,59 @@ fn history_view(r: &Value) -> Value {
         })
         .collect();
     Value::Array(list)
+}
+
+/// Whether a phone may call the node synced, from its `getblockchaininfo` (v0.7.13): out of initial block download
+/// and its blocks within one of its headers, so a node still catching up shows as syncing.
+pub(super) fn node_synced(info: &Value) -> bool {
+    let (Some(b), Some(h)) = (info["blocks"].as_u64(), info["headers"].as_u64()) else { return false };
+    info["initialblockdownload"].as_bool() != Some(true) && h.saturating_sub(b) <= 1
+}
+
+/// Note payments in a wallet's history (ux, 12-02): a note rides on 0.00001 sECX, which is all `listtransactions`
+/// shows ("+0.00001"). A line gets `notes` ({house, name, units, unit}) when its txid holds a note coin the wallet still
+/// has (`listnotecoins`: received) or is a note send a phone made, as this desktop logged it (`sent`: its "sent" log
+/// lines). Any other note payment stays as the node lists it, until the node says a credit transaction's type. `grams`:
+/// the chain's unit (units are mg, else sats).
+fn with_notes(list: &mut Value, coins: &Value, sent: &[Value], houses: &Value, grams: bool) {
+    let name_of = |house: u64| -> Value {
+        houses.as_array().and_then(|v| v.iter().find(|h| h["id"].as_u64() == Some(house))).map(|h| h["classid"].clone()).unwrap_or(Value::Null)
+    };
+    let unit = if grams { "mg" } else { "sat" };
+    // Received: the note coins each transaction left in this wallet, by house.
+    let mut got: HashMap<(String, u64), u64> = HashMap::new();
+    for c in coins.as_array().map(|v| v.as_slice()).unwrap_or(&[]) {
+        if let (Some(txid), Some(house), Some(units)) = (c["txid"].as_str(), c["house_id"].as_u64(), c["units"].as_u64()) {
+            *got.entry((txid.to_string(), house)).or_default() += units;
+        }
+    }
+    // Sent: a phone's note sends that went out, by txid.
+    let mut gave: HashMap<String, (u64, u64)> = HashMap::new();
+    for e in sent {
+        let (Some(txid), Some(house)) = (e["detail"].as_str(), e["house"].as_u64()) else { continue };
+        if e["result"] != "sent" || e["kind"] != "note-send" {
+            continue;
+        }
+        let units = if grams {
+            e["grams"].as_f64().map(|g| (g * 1000.0).round() as u64)
+        } else {
+            e["amount"].as_f64().map(|a| (a * 1e8).round() as u64)
+        };
+        if let Some(u) = units {
+            gave.insert(txid.to_string(), (house, u));
+        }
+    }
+    for t in list.as_array_mut().map(|v| v.as_mut_slice()).unwrap_or(&mut []) {
+        let txid = t["txid"].as_str().unwrap_or("").to_string();
+        let notes = match t["category"].as_str() {
+            Some("receive") => got.iter().find(|((id, _), _)| *id == txid).map(|((_, h), u)| (*h, *u)),
+            Some("send") => gave.get(&txid).copied(),
+            _ => None,
+        };
+        if let Some((house, units)) = notes {
+            t["notes"] = json!({"house": house, "name": name_of(house), "units": units, "unit": unit});
+        }
+    }
 }
 
 /// What a coinbase line is, as the desktop's History tells them apart (TransactionItem.svelte): FreeBank credits a
@@ -1652,7 +1705,15 @@ impl Phone {
             "history" => {
                 let count = a["count"].as_u64().unwrap_or(20).clamp(1, HISTORY_MAX);
                 let r = self.rpc.call("listtransactions", vec![json!("*"), json!(count)]).await?;
-                Ok(history_view(&r))
+                let mut list = history_view(&r);
+                // Note payments by name (ux, 12-02): only with the unit known, or grams could read as sats.
+                if let Ok(grams) = self.grams().await {
+                    let coins = self.rpc.call("listnotecoins", vec![]).await.unwrap_or(Value::Null);
+                    let houses = self.rpc.call("listhouses", vec![]).await.unwrap_or(Value::Null);
+                    let sent: Vec<Value> = self.store.recent_sends(SENT_LOOKBACK).into_iter().filter(|e| e["hosted"].is_null()).collect();
+                    with_notes(&mut list, &coins, &sent, &houses, grams);
+                }
+                Ok(list)
             }
             "receive" => {
                 // A new wallet gives out no address until it has its passphrase and recovery words
@@ -1676,10 +1737,7 @@ impl Phone {
             }
             "status" => {
                 let r = self.rpc.call("getblockchaininfo", vec![]).await?;
-                let synced = match r["initialblockdownload"].as_bool() {
-                    Some(ibd) => !ibd,
-                    None => r["blocks"] == r["headers"],
-                };
+                let synced = node_synced(&r);
                 let left = self.devices.lock().unwrap().devices.iter().find(|d| d.id == dev).map(|d| d.left_on(self.today()));
                 let key = self.passkey_of(dev);
                 let mut st = json!({
@@ -1689,6 +1747,8 @@ impl Phone {
                     "credit": true,
                     // Turning Face ID on here waits for another phone's approval first (security review M2).
                     "add_asks": self.first_passkey_asks(dev),
+                    // v0.7.13: how long a block takes on this network, for the phone's waits (ux, 12-02).
+                    "block_wait": crate::network::current().block_wait,
                 });
                 // Over Nostr (v0.6.0): the relays, so a phone follows a changed list.
                 if self.np_of(dev).is_some() {

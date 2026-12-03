@@ -12,9 +12,11 @@
     type PhoneDevice,
     onPhoneEvent,
     paymentButton,
+    houseNames,
     paymentDone,
     paymentWhat,
     phone,
+    type HouseNames,
     type HeldSend,
     type HostedAsk,
     type PairAsk,
@@ -72,7 +74,11 @@
 
   let off: (() => void) | null = null;
   let tick: ReturnType<typeof setInterval>;
+  // Payments name their house (ux, 12-02).
+  let names: HouseNames = {};
+
   onMount(async () => {
+    houseNames().then((n) => (names = n));
     await load();
     off = await onPhoneEvent((name, payload) => {
       if (name === "phone-hosted-moved") moved = payload as { id: string; name: string };
@@ -159,7 +165,7 @@
         // An in-page receipt, not an alert() (macOS shows none): the txid stays on screen.
         showReceipt({
           txid: r.txid,
-          what: `${paymentDone(h)} for ${h.name}`,
+          what: `${paymentDone(h, names)} for ${h.name}`,
           rows: h.address ? [{ label: "To", value: h.address, mono: true }] : [],
         });
       }
@@ -323,7 +329,7 @@
 {:else if send}
   <div class="phone-modal-back">
     <div class="phone-modal card" role="dialog" aria-modal="true" aria-labelledby="held-title">
-      <h3 id="held-title">{send.name} wants to {paymentWhat(send)}</h3>
+      <h3 id="held-title">{send.name} wants to {paymentWhat(send, names)}</h3>
       {#if send.address}
         <p class="muted small">to</p>
         <code class="phone-addr">{send.address}</code>

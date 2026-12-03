@@ -191,6 +191,28 @@ check("the notice: one text in the app, the README and the release notes", () =>
   assert.equal(nt.L3_TESTNET("easynet"), "easynet is a public test network. Its coins, notes and tokens have no value, and it may be restarted. Never pay for them or accept them as payment.");
 });
 
+// A phone's payment in Settings and the desktop's alerts (ux, 12-02, 96): the house by name, and in grams the sECX
+// figure is the daily limit's count, not what the notes fetch; a hosted phone's (no limit) has none.
+const ph = await load("src/lib/phone.ts");
+check("a phone's payment names its house, and says what the limit counted", () => {
+  const names = { 4: "uxtest" };
+  assert.equal(ph.paymentWhat({ kind: "note-send", house: 4, amount: 0.0101, grams: 10 }, names), "send 10 g of uxtest's notes (0.0101 sECX for the daily limit)");
+  assert.equal(ph.paymentWhat({ kind: "note-send", house: 4, amount: null, grams: 1.5 }, names), "send 1.5 g of uxtest's notes");
+  assert.equal(ph.paymentWhat({ kind: "note-redeem", house: 7, amount: 0.5 }, names), "redeem 0.5 sECX of house #7's notes");
+  assert.equal(ph.paymentDone({ kind: "note-send", house: 4, amount: 0.0101, grams: 10 }, names), "Sent 10 g of uxtest's notes (0.0101 sECX for the daily limit)");
+  assert.equal(ph.paymentWhat({ amount: 0.5 }), "send 0.5 sECX");
+});
+
+// The red box (ux, 12-02, 89): easynet itself seems to have stopped when its explorer has had no block for two hours
+// either; a newer one, or none read (mainnet asks nothing), and the box says what it said before.
+const al = await load("src/lib/alerts.ts");
+check("the red box tells a paused network from a computer that can't reach it", () => {
+  const now = 1_796_274_277;
+  assert.equal(al.networkPaused({ height: 455, time: now - 2 * 3600 }, now), true);
+  assert.equal(al.networkPaused({ height: 455, time: now - 2 * 3600 + 60 }, now), false);
+  assert.equal(al.networkPaused(null, now), false);
+});
+
 // A failed house's payouts wait for its loan book (node v1.2.8, TG-2): the card's blocks and Claim's four answers, in
 // the node's exact words (wallet.cpp, HousePayoutReady), never "insolvent".
 const er = await load("src/lib/errors.ts");

@@ -16,21 +16,21 @@ until someone does.
 **Not a bank, no guarantee.** FreeBank is not a bank. Nothing on it is insured or guaranteed by any government or by
 its developers.
 
-**Houses and notes.** A note is a claim on the house that issued it, not on FreeBank, its developers or any gold.
-Houses are run by independent operators. To issue new notes, a house must hold sECX in escrow on FreeBank worth at
-least 10% of its notes and deposits, and show that it controls further sECX worth at least 2% of its notes (checked at
-a recent block; it can spend it afterwards), both counted at the highest rate it asked in the last 30 days. Escrow
-counts for more over time: each pledge counts double after each 180 days without a protest, up to ten times, so after
-about two clean years escrow of 1% is enough. A protest sets every pledge back to its face value. A house can fall
-below either floor. If a demand goes unpaid past its deadline, the house has 7 days to pay it or to suspend payment;
-otherwise it fails. A suspended house owes interest on queued demands, and fails if it hasn't resumed within 12 months
-or stops proving its sECX to the chain on schedule. The 7 days are given once in any 180 days: a new unpaid demand
-within 180 days of the last one, or of the end of a suspension, fails the house at once. FreeBank can't see a house's
-gold tokens or whether its loans are good, so it never closes one for either. The app shows the bills the chain sees
-as overdue, but a house can repay a bill for its borrower, so not every bad loan shows. If a house fails, holders are
-paid from what the chain can seize, mainly its sECX escrow, and that may not cover them in full. The chain can't seize
-gold tokens a house keeps elsewhere: holders depend on its owners to pay those out. Every note shows its house's
-escrow and whether it pays.
+**Houses and notes.** A note is a claim on the house that issued it, not on FreeBank, its developers or any gold. Houses
+are run by independent operators. To issue new notes, a house must hold sECX in escrow on FreeBank worth at least 10% of
+its notes and deposits, and show that it controls further sECX worth at least 2% of its notes (checked at a recent
+block; it can spend it afterwards), both counted at the highest rate it asked in the last 30 days. Escrow counts for
+more the longer it stays (the till doesn't): each payment into escrow counts double after about every 180 days without a
+protest, up to ten times, so after about two clean years escrow of 1% is enough. A protest sets all escrow back to its
+face value, and time spent suspended doesn't count. A house can fall below either floor. If a demand goes unpaid past
+its deadline, the house has 7 days to pay it or to suspend payment; otherwise it fails. A suspended house owes interest
+on queued demands, and fails if it hasn't resumed within 12 months or stops proving its sECX to the chain on schedule.
+The 7 days are given once in any 180 days: a new unpaid demand within 180 days of the last one, or of the end of a
+suspension, fails the house at once. FreeBank can't see a house's gold tokens or whether its loans are good, so it never
+closes one for either. The app shows the bills the chain sees as overdue, but a house can repay a bill for its borrower,
+so not every bad loan shows. If a house fails, holders are paid from what the chain can seize, mainly its sECX escrow,
+and that may not cover them in full. The chain can't seize gold tokens a house keeps elsewhere: holders depend on its
+owners to pay those out. Every note shows its house's escrow and whether it pays.
 
 **Grams and sECX.** Notes are denominated in grams of gold. A house pays them in sECX at a rate it sets itself and can
 lower at any time; you see the rate before you demand. FreeBank sets no gold price. When you redeem, you sign for what

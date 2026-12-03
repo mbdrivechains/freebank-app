@@ -21,9 +21,26 @@ export interface NodeAlert {
 
 export const nodeAlerts = writable<NodeAlert[]>([]);
 
+/** The newest block FreeBank's explorer has on a test network (v0.7.13, ux's FRICTION 89), read while a node hears no
+ *  new block: null when nothing is asked (eCash mainnet) or nothing answers. */
+export interface NetworkTip {
+  height: number;
+  /** unix seconds */
+  time: number;
+}
+export const networkTip = writable<NetworkTip | null>(null);
+
+/** The network itself seems to have paused: its explorer has had no new block for as long as a quiet alert waits
+ *  (two hours), so there is nothing to fix on this computer. */
+export function networkPaused(tip: NetworkTip | null, now = Date.now() / 1000): boolean {
+  return !!tip && now - tip.time >= 2 * 60 * 60;
+}
+
 export async function checkNodeAlerts(): Promise<void> {
   try {
-    nodeAlerts.set((await tauriInvoke("node_alerts")) as NodeAlert[]);
+    const alerts = (await tauriInvoke("node_alerts")) as NodeAlert[];
+    nodeAlerts.set(alerts);
+    networkTip.set(alerts.some((a) => a.kind === "quiet") ? ((await tauriInvoke("network_tip")) as NetworkTip | null) : null);
   } catch {
     // Not now: the screens already say when a node is down.
   }

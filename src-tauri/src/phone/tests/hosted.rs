@@ -212,17 +212,29 @@ async fn invite_join_pay_move_and_delete() {
     assert_eq!(sent, vec![vec![json!(5), json!(1_000_000), json!(NOTE_FEE), json!(TO)]]);
     assert!(h.rpc.params_of("transfernote").is_empty(), "never from the owner's wallet");
     assert_eq!(h.rpc.hosted.lock().unwrap()[&wallet].unlocked_until, 0);
-    // v0.7.1: on a gram-notes chain a hosted phone's note actions wait for its page to speak grams too.
+    // v0.7.13: on a gram-notes chain a hosted phone's note actions move whole mg, as an owner's do, with no rate
+    // needed (no limit counts a hosted wallet's); its status says so. A page that sends an sECX amount is refused.
     h.rpc.grams.store(true, Ordering::SeqCst);
-    let r = ask(&mut h, &mut shop, 3, 36, "note-send", json!({"house": 5, "address": TO, "amount": 0.01})).await;
-    assert_eq!(r["err"], ERR_HOSTED_NOTES_IN_GRAMS, "{r}");
+    assert_eq!(ask(&mut h, &mut shop, 3, 36, "status", json!({})).await["ok"]["notes_mg"], true);
+    h.later(real::PAY_GAP_SECS);
+    let a = auth(&mut h, &mut shop, 3, 360, &sfid, "send").await;
+    let r = ask(&mut h, &mut shop, 3, 361, "note-send", json!({"house": 5, "address": TO, "amount": 0.01, "auth": a})).await;
+    assert_eq!(r["err"], ERR_PAGE_IN_SECX, "{r}");
+    h.later(real::PAY_GAP_SECS);
+    let a = auth(&mut h, &mut shop, 3, 362, &sfid, "send").await;
+    let r = ask(&mut h, &mut shop, 3, 363, "note-send", json!({"house": 5, "address": TO, "units_mg": 1_500, "auth": a})).await;
+    assert!(r["ok"]["txid"].is_string(), "{r}");
+    assert_eq!(h.rpc.params_of(&format!("{wallet}/transfernote"))[1], vec![json!(5), json!(1_500), json!(NOTE_FEE), json!(TO)]);
+    // Its line in Settings gives the weight, and no sECX amount (no limit counted it).
+    let log = h.phone.store.recent_sends(1);
+    assert_eq!((log[0]["grams"].clone(), log[0]["amount"].clone(), log[0]["house"].clone()), (json!(1.5), Value::Null, json!(5)), "{log:?}");
     // Its notes carry the house's bid, so its till can count a payment in grams (ux, 12-02); none posted: null.
     let r = ask(&mut h, &mut shop, 3, 37, "notes", json!({})).await;
     assert_eq!(r["ok"][0]["price_sats_per_gram"], Value::Null, "{r}");
     h.rpc.rate.store(300_000, Ordering::SeqCst);
     let r = ask(&mut h, &mut shop, 3, 38, "notes", json!({})).await;
     assert_eq!(r["ok"][0]["price_sats_per_gram"], 300_000, "{r}");
-    assert_eq!(r["ok"][0]["units_mg"], 6_000_000, "{r}"); // 7 g less the 1 g sent above
+    assert_eq!(r["ok"][0]["units_mg"], 5_998_500, "{r}"); // less the two sends above
     h.rpc.rate.store(0, Ordering::SeqCst);
     h.rpc.grams.store(false, Ordering::SeqCst);
 
@@ -261,11 +273,11 @@ async fn invite_join_pay_move_and_delete() {
     assert_eq!(h.rpc.params_of("addhousemembers")[1], vec![json!(5), json!([TO]), json!(real::MEMBER_FEE)]);
     assert_eq!(h.rpc.sends().len(), 1, "no second fee float");
     assert_eq!(step(&h), Step::Moving, "nothing goes before his address is a member");
-    assert!(h.rpc.params_of(&format!("{wallet}/transfernote")).len() == 1);
+    assert!(h.rpc.params_of(&format!("{wallet}/transfernote")).len() == 2, "the two payments above");
     h.rpc.members.lock().unwrap().iter_mut().for_each(|m| m.1 = true);
     until(&h, "moved", |h| step(h) == Step::Moved).await;
     let moved_notes = h.rpc.params_of(&format!("{wallet}/transfernote"));
-    assert_eq!(moved_notes[1], vec![json!(5), json!(6_000_000), json!(NOTE_FEE), json!(TO)], "all of house 5's notes");
+    assert_eq!(moved_notes[2], vec![json!(5), json!(5_998_500), json!(NOTE_FEE), json!(TO)], "all of house 5's notes");
     assert_eq!(h.rpc.params_of(&format!("{wallet}/sendtoaddress")).last().unwrap(), &vec![json!(TO), json!(0.25), json!(""), json!(""), json!(true)]);
     assert!(h.phone.store.load_hosted().phones[0].empty);
     assert_eq!(h.ev.named(EV_HOSTED_MOVED).len(), 1);

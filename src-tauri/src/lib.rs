@@ -433,6 +433,8 @@ pub fn run() {
             app_update::app_update_restart,
             // v0.7.6: update alerts (the nodes' warnings, a stalled node)
             alerts::node_alerts,
+            // v0.7.13: whether the test network itself has paused (ux 89)
+            alerts::network_tip,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
