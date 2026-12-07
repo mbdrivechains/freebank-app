@@ -2464,7 +2464,8 @@ async fn the_phone_sees_its_notes_and_the_houses() {
         r["ok"][0],
         json!({"house": 3, "name": "Bank of Leith", "state": "o", "state_name": "Open", "amount": 0.05, "demanded": 0.0,
                "redeemable": 0.05, "can_redeem": true, "can_demand": true, "rate_bps": 1000, "type": "open",
-               "unit": "sat", "units_mg": null, "demanded_mg": null, "redeemable_mg": null, "price_sats_per_gram": null})
+               "unit": "sat", "units_mg": null, "demanded_mg": null, "redeemable_mg": null, "price_sats_per_gram": null,
+               "pending_units": null})
     );
     // Suspended: only the demanded notes can be redeemed, with their interest.
     assert_eq!(r["ok"][1]["state_name"], "Suspended");
@@ -2586,6 +2587,20 @@ fn the_phone_views_say_the_note_unit() {
     assert_eq!(n[0]["price_sats_per_gram"], 100_000, "the house's bid (Gold B)");
     assert_eq!(notes_view_in(&mine, &json!([h]), true, &HashMap::new())[0]["price_sats_per_gram"], Value::Null, "no rate posted");
     assert_eq!(notes_view(&mine, &json!([h]))[0]["unit"], "sat");
+    assert_eq!(n[0]["pending_units"], Value::Null, "an older node can't tell pending from in a block");
+}
+
+#[test]
+fn the_notes_view_says_what_still_waits_for_a_block() {
+    // node v1.2.10: listmynotes' pending_units, in the chain's note unit, never more than the units held.
+    let h = json!({"id": 1, "classid": "kelso", "effective_status": "open"});
+    let mine = json!([{"house_id": 1, "units": 300_000, "pending_units": 120_000, "house_status": "o"},
+                      {"house_id": 2, "units": 50, "pending_units": 0, "house_status": "o"},
+                      {"house_id": 3, "units": 10, "pending_units": 99, "house_status": "o"}]);
+    let n = notes_view_in(&mine, &json!([h]), true, &HashMap::new());
+    assert_eq!((n[0]["pending_units"].clone(), n[1]["pending_units"].clone(), n[2]["pending_units"].clone()),
+               (json!(120_000), json!(0), json!(10)));
+    assert_eq!(notes_view(&mine, &json!([h]))[0]["pending_units"], 120_000, "sats on an sECX chain");
 }
 
 #[tokio::test]

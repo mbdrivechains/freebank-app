@@ -40,7 +40,7 @@ const WAIT: Duration = Duration::from_secs(10);
 pub struct Alert {
     /// "freebank" or "ecash": whose node.
     pub node: &'static str,
-    /// "warning" (the node's own text), "stalled" or "quiet".
+    /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled" or "quiet".
     pub kind: &'static str,
     /// The node's warning; otherwise empty.
     pub text: String,
@@ -156,10 +156,29 @@ pub struct Seen {
     pub quiet: Option<Instant>,
 }
 
+/// FreeBank's warning while its next block waits for an eCash block this computer's eCash node doesn't have yet (node
+/// v1.2.10, FB-15): the node stays up and carries on by itself, where an older one stopped (ux's FRICTION 88).
+const L1_WAIT: &str = "Waiting for the L1 (mainchain) to catch up";
+
 /// The alerts for one node's reading.
 pub fn of(node: &'static str, r: &Reading, seen: &mut Seen, now: Instant, unix: u64) -> Vec<Alert> {
-    let mut out: Vec<Alert> =
-        warnings_of(&r.info).into_iter().map(|text| Alert { text, ..Alert::new(node, "warning") }).collect();
+    let mut out: Vec<Alert> = warnings_of(&r.info)
+        .into_iter()
+        .map(|text| {
+            if node == "freebank" && text.starts_with(L1_WAIT) {
+                // Its own words, the reject reason after the colon, stay in `text` for the log; the box says it plainly.
+                Alert { text, blocks: r.info["blocks"].as_u64(), ..Alert::new(node, "l1-wait") }
+            } else {
+                Alert { text, ..Alert::new(node, "warning") }
+            }
+        })
+        .collect();
+    // Waiting for the eCash node is why it adds no blocks: its stalled or quiet alert would only blame it.
+    if out.iter().any(|a| a.kind == "l1-wait") {
+        seen.behind = None;
+        seen.quiet = None;
+        return out;
+    }
     if let Some((b, h)) = stalled(&r.info, &mut seen.behind, now) {
         out.push(Alert { blocks: Some(b), headers: Some(h), ..Alert::new(node, "stalled") });
     }
@@ -362,6 +381,23 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!((a[0].node, a[0].kind, a[0].text.as_str()), ("ecash", "warning", "Disk space is low!"));
         assert_eq!((a[1].kind, a[1].blocks, a[1].headers), ("stalled", Some(1), Some(2)));
+    }
+
+    #[test]
+    fn a_freebank_node_waiting_for_the_l1_says_so_and_nothing_else() {
+        // node v1.2.10 (FB-15): it stays up, its headers ahead, warning that it waits; no stalled or quiet blame.
+        let t0 = Instant::now();
+        let mut seen = Seen { behind: Some(t0), quiet: Some(t0) };
+        let wait = "Waiting for the L1 (mainchain) to catch up: bmm-unknown";
+        let info = json!({ "blocks": 41, "headers": 44, "initialblockdownload": false, "warnings": wait });
+        let r = Reading { info: info.clone(), tip_time: Some(1_000), peers: Some(0) };
+        let a = of("freebank", &r, &mut seen, t0 + STALL, 1_000 + QUIET * 10);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].kind, a[0].text.as_str(), a[0].blocks), ("l1-wait", wait, Some(41)));
+        assert_eq!((seen.behind, seen.quiet), (None, None), "their clocks start again once it carries on");
+        // The same words from the eCash node aren't FreeBank's wait.
+        let r = Reading { info, tip_time: Some(1_000), peers: Some(1) };
+        assert_eq!(of("ecash", &r, &mut Seen::default(), t0, 1_000)[0].kind, "warning");
     }
 
     #[test]

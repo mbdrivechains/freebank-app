@@ -8,8 +8,9 @@ export interface NodeAlert {
   /** Whose node: FreeBank's, or the eCash node the app uses. */
   node: "freebank" | "ecash";
   /** "warning": the node's own text. "stalled": 30 minutes with headers ahead of blocks, out of initial sync.
-   *  "quiet": no new block for two hours (`hours`), with nothing left to download. */
-  kind: "warning" | "stalled" | "quiet";
+   *  "quiet": no new block for two hours (`hours`), with nothing left to download. "l1-wait" (FreeBank's node, v1.2.10
+   *  on): its next block waits for an eCash block the eCash node doesn't have yet; it carries on by itself. */
+  kind: "warning" | "stalled" | "quiet" | "l1-wait";
   text: string;
   blocks: number | null;
   headers: number | null;

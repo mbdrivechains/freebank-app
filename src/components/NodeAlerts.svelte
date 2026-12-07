@@ -16,6 +16,7 @@
     return a.node === "freebank" ? "Your FreeBank node" : "Your eCash node";
   }
   function title(a: NodeAlert): string {
+    if (a.kind === "l1-wait") return "Your FreeBank node is waiting for your eCash node";
     if (a.kind === "quiet") return `${whose(a)} has had no new block for ${quietFor(a.hours ?? 2)}`;
     return a.kind === "stalled" ? `${whose(a)} has stopped adding blocks` : `${whose(a)} has a warning`;
   }
@@ -43,6 +44,8 @@
   $: shownAlerts = behind
     ? $nodeAlerts.filter((a) => !(a.node === "freebank" && (a.kind === "quiet" || a.kind === "stalled")))
     : $nodeAlerts;
+  /** FreeBank waits for the eCash node, and nothing else is wrong: no update to point at. */
+  $: waitingOnly = !behind && shownAlerts.some((a) => a.kind === "l1-wait") && shownAlerts.every((a) => a.kind === "l1-wait" || (a.node === "ecash" && a.kind !== "warning"));
 </script>
 
 {#if behind || $nodeAlerts.length}
@@ -74,6 +77,12 @@
             It has {peers(a.peers)}, and none has a newer block: the network may have paused.
           {/if}
         </p>
+      {:else if a.kind === "l1-wait"}
+        <p data-testid="node-l1-wait">
+          Its next block needs an eCash block your eCash node doesn't have yet, so it stays at block
+          {(a.blocks ?? 0).toLocaleString()} for now. It carries on by itself once your eCash node has caught up: there's
+          nothing to restart.
+        </p>
       {:else if a.kind === "stalled"}
         <p>
           It has block {(a.blocks ?? 0).toLocaleString()} and knows of blocks up to {(a.headers ?? 0).toLocaleString()},
@@ -86,6 +95,8 @@
     {/each}
     {#if behind && $update?.available}
       <!-- The button above is the way on. -->
+    {:else if waitingOnly}
+      <!-- Nothing to update: the eCash node catching up is the way on (its own alert, if any, says how it's doing). -->
     {:else if $update?.available}
       <p>
         A newer FreeBank node is ready ({$update.latest}).

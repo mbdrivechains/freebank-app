@@ -951,6 +951,10 @@ fn notes_view_in(mine: &Value, houses: &Value, grams: bool, bids: &HashMap<u64, 
                 "demanded_mg": if grams { n["demanded_units"].clone() } else { Value::Null },
                 "redeemable_mg": if grams { json!(redeemable) } else { Value::Null },
                 "price_sats_per_gram": if grams { json!(bids.get(&id)) } else { Value::Null },
+                // v0.7.16 (node v1.2.10): of `units`, those in coins still waiting for a block, in the chain's note
+                // unit (sats, or mg on a gram chain), so the till says Paid once a payment is in a block; null from an
+                // older node, which can't tell (the till then says Received, as before).
+                "pending_units": n["pending_units"].as_u64().map_or(Value::Null, |p| json!(p.min(units))),
             })
         })
         .collect();
