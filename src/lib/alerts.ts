@@ -9,8 +9,10 @@ export interface NodeAlert {
   node: "freebank" | "ecash";
   /** "warning": the node's own text. "stalled": 30 minutes with headers ahead of blocks, out of initial sync.
    *  "quiet": no new block for two hours (`hours`), with nothing left to download. "l1-wait" (FreeBank's node, v1.2.10
-   *  on): its next block waits for an eCash block the eCash node doesn't have yet; it carries on by itself. */
-  kind: "warning" | "stalled" | "quiet" | "l1-wait";
+   *  on): its next block waits for an eCash block the eCash node doesn't have yet; it carries on by itself. "lonely"
+   *  (v0.7.17, ux's FRICTION 106): no peer for 10 minutes (`minutes`), so it can't hear of new blocks; in place of
+   *  "quiet". */
+  kind: "warning" | "stalled" | "quiet" | "l1-wait" | "lonely";
   text: string;
   blocks: number | null;
   headers: number | null;
@@ -18,6 +20,8 @@ export interface NodeAlert {
   tip_time: number | null;
   hours: number | null;
   peers: number | null;
+  /** For "lonely": whole minutes since the app first saw it with no peers. */
+  minutes?: number | null;
 }
 
 export const nodeAlerts = writable<NodeAlert[]>([]);

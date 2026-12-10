@@ -12,6 +12,10 @@
 //! - **Quiet:** a node with nothing left to download whose newest block is two hours old hears no new ones: its
 //!   network has paused, or it can't reach it (a Mac on 2026-11-11: "In sync" at 284 for hours while easynet was
 //!   down, its one "peer" a relay with nothing behind it). With how many peers it has that finished the handshake.
+//! - **No peers** (v0.7.17, ux's FRICTION 106): a node with no peer that finished the handshake for 10 minutes can't
+//!   hear of new blocks. An eCash node cut off so leaves FreeBank's node silent too: node v1.2.10 takes no FreeBank
+//!   header whose eCash block it lacks, so it has no warning to give, and "quiet" would wait two hours (ux, 12-07: 31
+//!   minutes off, six FreeBank blocks missed, nothing said). In place of "quiet" while it holds.
 //!
 //! Only the user's own nodes are asked: no explorer or public tip, so the check works the same with no service built
 //! in. One exception, on test networks only (v0.7.13, ux's FRICTION 89): when a node hears no new block, the box asks
@@ -33,6 +37,9 @@ pub const STALL: Duration = Duration::from_secs(30 * 60);
 pub const QUIET: u64 = 2 * 60 * 60;
 /// The banner waits this long before saying so: a node just started hears of newer blocks within a minute or two.
 pub const QUIET_HOLD: Duration = Duration::from_secs(5 * 60);
+/// No peer that finished the handshake for this long: the node can't hear of new blocks. Past a restart's or a
+/// network change's reconnecting, short of the two hours "quiet" waits.
+pub const LONELY: Duration = Duration::from_secs(10 * 60);
 /// Each node gets this long to answer (an eCash node on another computer may be unreachable).
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -40,7 +47,8 @@ const WAIT: Duration = Duration::from_secs(10);
 pub struct Alert {
     /// "freebank" or "ecash": whose node.
     pub node: &'static str,
-    /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled" or "quiet".
+    /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled", "quiet" or "lonely"
+    /// (no peers).
     pub kind: &'static str,
     /// The node's warning; otherwise empty.
     pub text: String,
@@ -51,11 +59,13 @@ pub struct Alert {
     pub tip_time: Option<u64>,
     pub hours: Option<u64>,
     pub peers: Option<u64>,
+    /// For "lonely": whole minutes since the app first saw it with no peers.
+    pub minutes: Option<u64>,
 }
 
 impl Alert {
     fn new(node: &'static str, kind: &'static str) -> Self {
-        Alert { node, kind, text: String::new(), blocks: None, headers: None, tip_time: None, hours: None, peers: None }
+        Alert { node, kind, text: String::new(), blocks: None, headers: None, tip_time: None, hours: None, peers: None, minutes: None }
     }
 }
 
@@ -149,11 +159,25 @@ pub fn quiet(r: &Reading, since: &mut Option<Instant>, now: Instant, unix: u64) 
     }
 }
 
-/// When a node was first seen behind (headers ahead of blocks) and first seen quiet.
+/// Whether the node has had no peer that finished the handshake for `LONELY`, given when it was first seen with none
+/// (`since`): whole minutes since then. Unknown peers (getpeerinfo didn't answer) start the count again.
+pub fn lonely(r: &Reading, since: &mut Option<Instant>, now: Instant) -> Option<u64> {
+    if r.peers == Some(0) {
+        let first = *since.get_or_insert(now);
+        let d = now.duration_since(first);
+        (d >= LONELY).then_some(d.as_secs() / 60)
+    } else {
+        *since = None;
+        None
+    }
+}
+
+/// When a node was first seen behind (headers ahead of blocks), quiet, and with no peers.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Seen {
     pub behind: Option<Instant>,
     pub quiet: Option<Instant>,
+    pub lonely: Option<Instant>,
 }
 
 /// FreeBank's warning while its next block waits for an eCash block this computer's eCash node doesn't have yet (node
@@ -177,12 +201,19 @@ pub fn of(node: &'static str, r: &Reading, seen: &mut Seen, now: Instant, unix: 
     if out.iter().any(|a| a.kind == "l1-wait") {
         seen.behind = None;
         seen.quiet = None;
+        seen.lonely = None;
         return out;
     }
     if let Some((b, h)) = stalled(&r.info, &mut seen.behind, now) {
         out.push(Alert { blocks: Some(b), headers: Some(h), ..Alert::new(node, "stalled") });
     }
-    if let Some(hours) = quiet(r, &mut seen.quiet, now, unix) {
+    // No peers is why it hears no new block: its quiet alert (whose clock still runs) would say less, later.
+    let quiet_hours = quiet(r, &mut seen.quiet, now, unix);
+    if let Some(minutes) = lonely(r, &mut seen.lonely, now) {
+        out.push(Alert { blocks: r.info["blocks"].as_u64(), peers: Some(0), minutes: Some(minutes), ..Alert::new(node, "lonely") });
+        return out;
+    }
+    if let Some(hours) = quiet_hours {
         out.push(Alert {
             blocks: r.info["blocks"].as_u64(),
             tip_time: r.tip_time,
@@ -374,7 +405,7 @@ mod tests {
     #[test]
     fn of_tags_each_alert_with_its_node() {
         let t0 = Instant::now();
-        let mut seen = Seen { behind: Some(t0), quiet: None };
+        let mut seen = Seen { behind: Some(t0), ..Seen::default() };
         let info = json!({ "blocks": 1, "headers": 2, "initialblockdownload": false, "warnings": ["Disk space is low!"] });
         let r = Reading { info, tip_time: Some(1_000), peers: Some(1) };
         let a = of("ecash", &r, &mut seen, t0 + STALL, 1_000 + QUIET * 10);
@@ -387,17 +418,44 @@ mod tests {
     fn a_freebank_node_waiting_for_the_l1_says_so_and_nothing_else() {
         // node v1.2.10 (FB-15): it stays up, its headers ahead, warning that it waits; no stalled or quiet blame.
         let t0 = Instant::now();
-        let mut seen = Seen { behind: Some(t0), quiet: Some(t0) };
+        let mut seen = Seen { behind: Some(t0), quiet: Some(t0), lonely: Some(t0) };
         let wait = "Waiting for the L1 (mainchain) to catch up: bmm-unknown";
         let info = json!({ "blocks": 41, "headers": 44, "initialblockdownload": false, "warnings": wait });
         let r = Reading { info: info.clone(), tip_time: Some(1_000), peers: Some(0) };
         let a = of("freebank", &r, &mut seen, t0 + STALL, 1_000 + QUIET * 10);
         assert_eq!(a.len(), 1, "{a:?}");
         assert_eq!((a[0].kind, a[0].text.as_str(), a[0].blocks), ("l1-wait", wait, Some(41)));
-        assert_eq!((seen.behind, seen.quiet), (None, None), "their clocks start again once it carries on");
+        assert_eq!((seen.behind, seen.quiet, seen.lonely), (None, None, None), "their clocks start again once it carries on");
         // The same words from the eCash node aren't FreeBank's wait.
         let r = Reading { info, tip_time: Some(1_000), peers: Some(1) };
         assert_eq!(of("ecash", &r, &mut Seen::default(), t0, 1_000)[0].kind, "warning");
+    }
+
+    #[test]
+    fn an_ecash_node_with_no_peers_for_ten_minutes_says_so_in_place_of_quiet() {
+        // ux, 12-07: the app's eCash node off the network (setnetworkactive false) for 31 minutes.
+        let t0 = Instant::now();
+        let mut seen = Seen::default();
+        let info = json!({ "blocks": 300, "headers": 300, "initialblockdownload": false });
+        let r = Reading { info: info.clone(), tip_time: Some(1_000), peers: Some(0) };
+        assert!(of("ecash", &r, &mut seen, t0, 1_000 + 60).is_empty());
+        assert!(of("ecash", &r, &mut seen, t0 + LONELY - Duration::from_secs(1), 1_000 + 660).is_empty());
+        let a = of("ecash", &r, &mut seen, t0 + LONELY, 1_000 + 660);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].node, a[0].kind, a[0].blocks, a[0].peers, a[0].minutes), ("ecash", "lonely", Some(300), Some(0), Some(10)));
+        // Two hours on, still no peers: no "quiet" beside it.
+        let a = of("ecash", &r, &mut seen, t0 + Duration::from_secs(QUIET + 600), 1_000 + QUIET + 600);
+        assert_eq!(a.iter().map(|a| a.kind).collect::<Vec<_>>(), ["lonely"]);
+        assert_eq!(a[0].minutes, Some((QUIET + 600) / 60));
+        // A peer back: gone, and the count starts again.
+        let back = Reading { info: info.clone(), tip_time: Some(1_000), peers: Some(1) };
+        of("ecash", &back, &mut seen, t0 + Duration::from_secs(QUIET + 660), 1_000 + 60);
+        assert_eq!(seen.lonely, None);
+        // Peers unknown (getpeerinfo didn't answer): no claim, and the count starts again.
+        let unknown = Reading { info, tip_time: Some(1_000), peers: None };
+        let mut seen = Seen { lonely: Some(t0), ..Seen::default() };
+        assert!(of("freebank", &unknown, &mut seen, t0 + LONELY * 2, 1_000 + 60).is_empty());
+        assert_eq!(seen.lonely, None);
     }
 
     #[test]

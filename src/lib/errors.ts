@@ -3,6 +3,7 @@
 
 import { get } from "svelte/store";
 import { network } from "./network";
+import { noSpareCoinWhy } from "./tillcap";
 
 /** How long the next block takes on this network, in words ("about ten minutes"; easynet's "usually 10 to 40 minutes"). */
 const wait = () => get(network).block_wait;
@@ -85,6 +86,11 @@ export function nice(e: unknown): string {
       const list = out.length ? ` Bills still out: ${out.join(", ")}${more ? ` and ${more} more` : ""}.` : "";
       return `Payouts at this failed house haven't opened yet: it's still collecting the bills it holds. They open once every bill is repaid or retired, or about 3 months after its collection window ends at the latest.${list} Nothing was sent.`;
     }
+  }
+  // v0.7.17 (ux, after FRICTION 107): a mint or a discount with all the house's plain sECX in one coin.
+  {
+    const why = noSpareCoinWhy(m, wait());
+    if (why) return why;
   }
   // v0.7.5: protests and claims, the node's refusals in plain words.
   if (/No lapsed unprotested pre-auth demand to protest/i.test(m)) {

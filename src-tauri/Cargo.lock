@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "freebank"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "aes-gcm",
  "arboard",

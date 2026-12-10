@@ -42,6 +42,7 @@
     type HouseCard,
   } from "../lib/grams";
   import { nice } from "../lib/errors";
+  import { isTillCap, plainSplit, tillCapWhy } from "../lib/tillcap";
   import { walletLocked, withUnlock } from "../lib/wallet";
   import { showReceipt } from "../lib/receipts";
   import Notice from "./Notice.svelte";
@@ -287,6 +288,15 @@
       await loadNotes();
     } catch (e) {
       error = nice(e);
+      // Over the till cap: say what this wallet could prove, and whether sECX is only waiting for a block (ux's 107).
+      if (isTillCap(String(e))) {
+        try {
+          const { inBlock, waiting } = plainSplit(await fbCall("listunspent", [0]));
+          error = tillCapWhy(inBlock, waiting, get(network).block_wait);
+        } catch {
+          // the node's own words stand
+        }
+      }
     }
     actionBusy = false;
   }

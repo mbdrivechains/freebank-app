@@ -17,6 +17,7 @@
   }
   function title(a: NodeAlert): string {
     if (a.kind === "l1-wait") return "Your FreeBank node is waiting for your eCash node";
+    if (a.kind === "lonely") return `${whose(a)} has no connection to the network`;
     if (a.kind === "quiet") return `${whose(a)} has had no new block for ${quietFor(a.hours ?? 2)}`;
     return a.kind === "stalled" ? `${whose(a)} has stopped adding blocks` : `${whose(a)} has a warning`;
   }
@@ -46,6 +47,8 @@
     : $nodeAlerts;
   /** FreeBank waits for the eCash node, and nothing else is wrong: no update to point at. */
   $: waitingOnly = !behind && shownAlerts.some((a) => a.kind === "l1-wait") && shownAlerts.every((a) => a.kind === "l1-wait" || (a.node === "ecash" && a.kind !== "warning"));
+  /** Only nodes with no peers (ux's FRICTION 106): the way on is this computer's connection, not an update. */
+  $: lonelyOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "lonely");
 </script>
 
 {#if behind || $nodeAlerts.length}
@@ -83,6 +86,19 @@
           {(a.blocks ?? 0).toLocaleString()} for now. It carries on by itself once your eCash node has caught up: there's
           nothing to restart.
         </p>
+      {:else if a.kind === "lonely"}
+        <p data-testid="node-lonely">
+          {#if a.node === "ecash"}
+            It has had no peers for {a.minutes ?? 10} minutes, so it can't hear of new eCash blocks, and your FreeBank
+            node, which follows it, hears of no new FreeBank blocks either. A payment to you can show as received, but
+            not as paid, until it's back. Check that this computer is online. It reconnects by itself, and your FreeBank
+            node catches up by the network's next FreeBank block.
+          {:else}
+            It has had no peers for {a.minutes ?? 10} minutes, so it can't hear of new FreeBank blocks or payments. A
+            payment to you shows once it's back. Check that this computer is online. It reconnects by itself and
+            catches up.
+          {/if}
+        </p>
       {:else if a.kind === "stalled"}
         <p>
           It has block {(a.blocks ?? 0).toLocaleString()} and knows of blocks up to {(a.headers ?? 0).toLocaleString()},
@@ -97,6 +113,8 @@
       <!-- The button above is the way on. -->
     {:else if waitingOnly}
       <!-- Nothing to update: the eCash node catching up is the way on (its own alert, if any, says how it's doing). -->
+    {:else if lonelyOnly}
+      <!-- Nothing to update: a connection is the way on. -->
     {:else if $update?.available}
       <p>
         A newer FreeBank node is ready ({$update.latest}).
