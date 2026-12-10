@@ -2,20 +2,20 @@ Acquire-By-Hash: yes
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Thu, 10 Dec 2026 09:52:16 +0000
+Date: Thu, 10 Dec 2026 19:17:50 +0000
 Description: FreeBank desktop app
 Label: FreeBank
 Origin: FreeBank
 Suite: stable
 MD5Sum:
- 3af1227d7b713923bc2407d19110f2cd            52217 main/binary-amd64/Packages
- 3346b583564fe606c3326f6cd4d49128            11139 main/binary-amd64/Packages.gz
+ b8c3c26f83891050ad0af77dbbb3ff4a            53259 main/binary-amd64/Packages
+ 636eafb8dbee4ace0a97dbf12cbd4051            11323 main/binary-amd64/Packages.gz
 SHA1:
- 7c7fd8689b84ceec20f3fc3279c9bdab7d6b8247            52217 main/binary-amd64/Packages
- 139783455e20471c8dda8512e15213def83836ae            11139 main/binary-amd64/Packages.gz
+ 9b55e37cbed8ed19db8f88ce4fb1845f8b40d0ea            53259 main/binary-amd64/Packages
+ f1d54e66471ae6e9bc942c632746af89410d9b1e            11323 main/binary-amd64/Packages.gz
 SHA256:
- c81625b63c1a49436e6d6a7fbb03faf05e3b518b3972bc2069d2dfcc162b3b39            52217 main/binary-amd64/Packages
- c0d6e0be0fa07b66c7a64f4ffcbf9b71f082c114c7affd56aae77123b3c238fd            11139 main/binary-amd64/Packages.gz
+ 65168086b5174423375e831fe29598ec3d7a20c67735d75a7fb7dfa9f6c832a5            53259 main/binary-amd64/Packages
+ 18681079dec5cbc6965388798fca2674175fb8f9678b92f8e32ddf1d56e6ee88            11323 main/binary-amd64/Packages.gz
 SHA512:
- 82582efd16de0eebcede978f8e6f929174ea8bd47a7b5243e2fbfe2f0d84a51372920cfdc07bf0f614e1a3cda89eafe50933bb74202a245b7a84b75b7710e0e4            52217 main/binary-amd64/Packages
- 5b475371beff147191ee4d22454ef36a751d16ba9b0d43587f2ef25f4fb82c237da22ab10a6e7813d6951ec026a0827b5bd9130aea6af3d528057b8c7ec19142            11139 main/binary-amd64/Packages.gz
+ 516fc371cf38b855ff91dcb2e44ef6f90aafcf8e83de19df0a5834c0b3d7149467dd61bc85c432d658b806589a0baa137b75f67a0b22867a56f7b5e813fdc2ea            53259 main/binary-amd64/Packages
+ 92fde87565d5f91e9e5f485ccc55810b5c094f8aa4c3baec94c3aa98472d8766dbe9a588e29d6856967b8bc8cdc792d387d020477fb8c4bb2200e5e42dea7be6            11323 main/binary-amd64/Packages.gz
