@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Home (v0.4.6): a house this wallet runs that must attest its reserves soon, or is stressed for want of it. A
-  // house that misses its deadline turns stressed (no new notes), and insolvent after 1008 blocks stressed. The
-  // deadline counts blocks, so FreeBank watches it: Attest now, or attest automatically while FreeBank is open.
+  // Home (v0.4.6; v0.7.18): a house this wallet runs that is suspended or stressed. Since the node's gold rules (11-01)
+  // a missed attestation doesn't stress an open house, so an open one isn't shown (ux's FRICTION 109: a red box
+  // threatened stress at a deadline 173 blocks gone). A suspended house fails at its deadline unless it attests before
+  // then, and the deadline counts blocks, so FreeBank watches it: Attest now, or attest automatically while FreeBank is
+  // open. A stressed house has a protested demand, which an attest won't lift.
   import { onDestroy, onMount } from "svelte";
   import { api, fbCall } from "../lib/api";
   import { noteUnit } from "../lib/grams";
@@ -106,20 +108,21 @@
 
 {#each houses as h (h.id)}
   <div class="hd" class:hd-warn={h.status === "stressed" || h.left <= autoWithin} data-testid="house-due">
-    {#if h.status === "stressed" && h.cause === "other"}
+    {#if h.status === "stressed"}
       <strong>{h.name} is stressed</strong>
-      <span>Its reserves are under the floor, or a demand on it stands protested, so it can't issue new notes. An attest
-        won't reopen it, and the app can't fix this yet: ask in FreeBank's Telegram group.</span>
-    {:else if h.status === "stressed"}
-      <strong>{h.name} is stressed</strong>
-      <span>It missed its attest deadline, so it can't issue new notes. Attest its reserves to reopen it.</span>
+      <span>A demand on its notes stands protested, so it can't issue new notes. An attest won't reopen it, and the app
+        can't fix this yet: ask in FreeBank's Telegram group.</span>
+    {:else if h.deadline > 0}
+      <strong>{h.name} is suspended and must attest within {h.left.toLocaleString()} blocks</strong>
+      <span>If it hasn't attested before block {h.deadline.toLocaleString()}, it fails there. Each attestation moves
+        the deadline on.</span>
     {:else}
-      <strong>{h.name} must attest within {h.left.toLocaleString()} blocks</strong>
-      <span>Its deadline is block {h.deadline.toLocaleString()}. Past it, the house turns stressed and can't issue new notes.</span>
+      <strong>{h.name} is suspended</strong>
+      <span>Your FreeBank node gives no attest deadline for it. Attesting keeps a suspended house from failing.</span>
     {/if}
-    {#if h.cause !== "other" && sent[h.id] === h.deadline}
+    {#if h.status !== "stressed" && sent[h.id] === h.deadline}
       <span class="hd-sent" data-testid="house-due-sent">Attestation sent. It counts once it's in a block ({$network.block_wait}).</span>
-    {:else if h.cause !== "other"}
+    {:else if h.status !== "stressed"}
       <div class="hd-actions">
         <button on:click={() => attestNow(h)} disabled={busy}>Attest now</button>
       </div>
@@ -128,11 +131,11 @@
 {/each}
 
 <!-- Shown whenever automatic attests are on, so they can always be turned off (the passphrase is in memory). -->
-{#if houses.length || auto}
+{#if houses.some((h) => h.status === "deferred") || auto}
   <div class="hd-auto">
     {#if auto}
-      <span>Automatic attests are on: FreeBank attests this wallet's houses by itself, {autoWithin} blocks before each
-        deadline, while it's open.</span>
+      <span>Automatic attests are on: FreeBank attests this wallet's suspended houses by itself, {autoWithin} blocks
+        before each deadline, while it's open.</span>
       <button class="link-btn" on:click={turnOff}>Turn off</button>
     {:else if asking}
       <form on:submit|preventDefault={turnOn}>

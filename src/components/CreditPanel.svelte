@@ -89,6 +89,31 @@
   const SEGS: [Seg, string][] = [["notes", "Notes"], ["houses", "Houses"], ["pools", "Pools"], ["bills", "Bills"]];
   let seg: Seg = "notes";
   let error = "";
+  // A refusal shows under the button that asked for it, not in the notice at the top of the tab, which can be three
+  // screens up (ux's FRICTION 110). Each click on a button of this tab notes the button's row. An error set within
+  // NEAR_MS of it goes after that row; any other error goes at the top, as before.
+  const NEAR_MS = 10 * 60_000;
+  let firstMark: HTMLElement;
+  let lastMark: HTMLElement;
+  let nearRow: Element | null = null;
+  let nearAt = 0;
+  function noteRow(e: Event) {
+    const b = (e.target as Element | null)?.closest?.("button");
+    if (!b || !firstMark || !lastMark || b.closest('[role="dialog"], .notice, nav.segments')) return;
+    const mine =
+      firstMark.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING &&
+      lastMark.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING;
+    if (!mine || !b.parentElement) return;
+    nearRow = b.parentElement;
+    nearAt = Date.now();
+  }
+  function placeNear(node: HTMLElement) {
+    const row = nearRow;
+    if (!row || !row.isConnected || Date.now() - nearAt > NEAR_MS) return;
+    row.insertAdjacentElement("afterend", node);
+    node.style.marginTop = "10px";
+    node.scrollIntoView?.({ block: "nearest" });
+  }
   $: NEED_COINS = $network.faucet
     ? `You need FreeBank coins first: Home › Receive › Get ${$network.name} coins brings some.`
     : "You need FreeBank coins first: Home › Deposit brings them in from eCash.";
@@ -291,8 +316,8 @@
       // Over the till cap: say what this wallet could prove, and whether sECX is only waiting for a block (ux's 107).
       if (isTillCap(String(e))) {
         try {
-          const { inBlock, waiting } = plainSplit(await fbCall("listunspent", [0]));
-          error = tillCapWhy(inBlock, waiting, get(network).block_wait);
+          const { inBlock, waiting, other } = plainSplit(await fbCall("listunspent", [0]));
+          error = tillCapWhy(inBlock, waiting, get(network).block_wait, other);
         } catch {
           // the node's own words stand
         }
@@ -1114,9 +1139,15 @@
   {/each}
 </nav>
 <button class="link-btn ways-open" on:click={() => waysOpen.set("")} data-testid="ways-open-credit">Ways to use FreeBank ›</button>
+<svelte:window on:click|capture={noteRow} />
+<span bind:this={firstMark} hidden></span>
 
 {#if error}
-  <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+  {#key error}
+    <div use:placeNear data-testid="credit-error">
+      <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+    </div>
+  {/key}
 {/if}
 
 {#if seg === "notes"}
@@ -1999,6 +2030,7 @@
       </div>
       </details>
 {/if}
+<span bind:this={lastMark} hidden></span>
 
 <style>
   /* The issuer's forms, folded at the foot of each segment (v0.2.6), in the app's fold (.advanced, v0.2.7: the

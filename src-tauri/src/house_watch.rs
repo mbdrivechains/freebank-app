@@ -1,7 +1,12 @@
-//! Houses this wallet runs (v0.4.6): Home's reminder when one nears its attest deadline, and an opt-in "Attest
-//! automatically while FreeBank is open". A house that misses its deadline turns stressed (no new notes) and, left
-//! stressed for 1008 blocks on the beta, insolvent. The deadline counts blocks, and the beta's pace varies (3 to 12
-//! minutes a block), so a person can't keep it by the clock.
+//! Houses this wallet runs (v0.4.6): Home's card for one that is suspended or stressed, and an opt-in "Attest
+//! automatically while FreeBank is open".
+//!
+//! Since the node's gold rules (8ce6a886, 11-01), a missed attestation doesn't stress an open house, and an attest
+//! never reopens a stressed one: stress starts only on a protested demand. An open house's stale attestation only keeps
+//! it out of settle rounds and par exchanges, which the node says when asked. The one deadline left is a suspended
+//! house's: it fails at `defer_silence_insolvent_height` unless it attests before then (freebankd confirmed, 12-10;
+//! ux's FRICTION 109: Home threatened stress at a deadline 173 blocks gone, on an open house). That deadline counts
+//! blocks, whose pace varies, so a person can't keep it by the clock.
 //!
 //! Attesting signs with the house's key, so the wallet must be unlocked, and the app never stores the passphrase. For
 //! automatic attests it is kept in memory only, as for phone sends, until turned off or the app quits; it's checked
@@ -18,9 +23,10 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-/// Home's card shows from this many blocks before the deadline (and whenever the house is stressed).
+/// Home's card offers Attest now from this many blocks before a suspended house's deadline. (It shows a suspended or
+/// stressed house whenever it is one.)
 pub const REMIND_WITHIN: u64 = 144;
-/// Automatic attests start this many blocks before it: about half the beta's 288-block cadence.
+/// Automatic attests start this many blocks before it.
 pub const AUTO_WITHIN: u64 = 72;
 /// An automatic attest not in a block after this many blocks, and gone from the mempool, may be tried again.
 const RETRY_BLOCKS: u64 = 12;
@@ -74,48 +80,39 @@ pub fn runs(house: &Value, ismine: impl Fn(&str) -> bool) -> bool {
     held >= need
 }
 
-/// What Home shows for one house. `cause` for a stressed house: "deadline" when it missed its attest deadline and no
-/// demand stands protested (an attest reopens it), else "other" (reserves under the floor, or a protest: an attest
-/// won't).
-pub fn view(house: &Value, height: u64, protest_open: u64) -> Value {
-    let deadline = house["attest_deadline"].as_u64().unwrap_or(0);
+/// What Home shows for one house. `deadline`: a suspended house's, the first block at which it has failed unless it
+/// attested before (0 for any other house); `left`: the blocks still to come before it, in which an attestation can
+/// land.
+pub fn view(house: &Value, height: u64) -> Value {
     let status = house["effective_status"].as_str().unwrap_or("");
-    let cause = if status != "stressed" {
-        ""
-    } else if height > deadline && protest_open == 0 {
-        "deadline"
-    } else {
-        "other"
-    };
+    let deadline = if status == "deferred" { house["defer_silence_insolvent_height"].as_u64().unwrap_or(0) } else { 0 };
     json!({
         "id": house["id"],
         "name": house["classid"],
         "status": status,
-        "cause": cause,
         "deadline": deadline,
-        "left": deadline.saturating_sub(height),
+        "left": deadline.saturating_sub(height + 1),
         "last": house["lastattestheight"],
     })
 }
 
-/// Due for Home's card (`within` REMIND_WITHIN) or an automatic attest (AUTO_WITHIN): near the deadline, or stressed
-/// for missing it. A house stressed for another reason shows on the card, but an attest wouldn't help it.
+/// On Home's card (`within` REMIND_WITHIN): every suspended or stressed house. For an automatic attest (AUTO_WITHIN):
+/// a suspended house near its deadline, never a stressed one (an attest won't help it: no fee loop), nor an open one.
 pub fn due(v: &Value, within: u64) -> bool {
     match v["status"].as_str().unwrap_or("") {
-        "stressed" => within == REMIND_WITHIN || v["cause"] == "deadline",
-        "open" | "deferred" => v["left"].as_u64().unwrap_or(u64::MAX) <= within,
+        "stressed" => within == REMIND_WITHIN,
+        "deferred" if within == REMIND_WITHIN => true,
+        "deferred" => v["deadline"].as_u64().unwrap_or(0) > 0 && v["left"].as_u64().unwrap_or(u64::MAX) <= within,
         _ => false,
     }
 }
 
-/// Whether to send an automatic attest now, given the last one: never twice while one waits, never again for a house
-/// still stressed after one confirmed (it won't help: no fee loop), and again for an open house only when its next
-/// deadline comes near.
-fn try_now(v: &Value, height: u64, last_try: Option<&Tried>, pending: bool) -> bool {
+/// Whether to send an automatic attest now, given the last one: never twice while one waits, and once one is in a
+/// block, again only when the deadline it moved comes near (due() says when).
+fn try_now(height: u64, last: u64, last_try: Option<&Tried>, pending: bool) -> bool {
     let Some(t) = last_try else { return true };
-    let confirmed = v["last"].as_u64().unwrap_or(0) >= t.height;
-    if confirmed {
-        return v["status"] != "stressed";
+    if last >= t.height {
+        return true;
     }
     !pending && height >= t.height + RETRY_BLOCKS
 }
@@ -156,15 +153,7 @@ async fn houses_run(c: &mut FreeBankClient, state: &AutoAttest) -> Result<(u64, 
         if unknown || !runs(h, |a| known.get(a).copied().unwrap_or(false)) {
             continue;
         }
-        let protest = if h["effective_status"] == "stressed" {
-            match c.call_ui("gethouse", vec![h["id"].clone()]).await {
-                Ok(full) => full["protest_open"].as_u64().unwrap_or(0),
-                Err(_) => continue,
-            }
-        } else {
-            0
-        };
-        out.push(view(h, height, protest));
+        out.push(view(h, height));
     }
     Ok((height, out))
 }
@@ -286,7 +275,7 @@ async fn round_on(c: &mut FreeBankClient, guard: &RelockState, state: &AutoAttes
             Some(txid) => c.call_ui("getmempoolentry", vec![json!(txid)]).await.is_ok(),
             None => false,
         };
-        if !try_now(h, height, last_try.as_ref(), pending) {
+        if !try_now(height, h["last"].as_u64().unwrap_or(0), last_try.as_ref(), pending) {
             continue;
         }
         let locked = wallet::status(c).await.map(|s| s.encrypted && s.unlocked_until == 0).unwrap_or(true);
@@ -371,49 +360,63 @@ mod tests {
         assert!(!runs(&house(1, &[(&a, "retired")]), ours), "a retired partner key doesn't count");
     }
 
-    fn v(status: &str, deadline: u64, protest: u64, last: u64) -> Value {
-        view(&json!({"id": 1, "classid": "mick1", "effective_status": status, "attest_deadline": deadline,
-                     "lastattestheight": last}), 1424, protest)
+    fn v(status: &str, deadline: u64, last: u64) -> Value {
+        let mut h = json!({"id": 1, "classid": "mick1", "effective_status": status, "lastattestheight": last,
+                           "attest_deadline": last + 288});
+        if status == "deferred" {
+            h["defer_silence_insolvent_height"] = json!(deadline);
+        }
+        view(&h, 1424)
     }
 
     #[test]
-    fn due_when_near_the_deadline_or_stressed_for_missing_it() {
-        assert_eq!(v("open", 1474, 0, 1186)["left"], 50);
-        assert!(due(&v("open", 1474, 0, 1186), REMIND_WITHIN) && due(&v("open", 1474, 0, 1186), AUTO_WITHIN));
-        assert!(due(&v("open", 1568, 0, 1280), REMIND_WITHIN) && !due(&v("open", 1568, 0, 1280), AUTO_WITHIN));
-        assert!(!due(&v("open", 1700, 0, 1412), REMIND_WITHIN));
-        let missed = v("stressed", 1153, 0, 865);
-        assert_eq!(missed["cause"], "deadline");
-        assert!(due(&missed, AUTO_WITHIN), "stressed for a missed deadline: an attest reopens it");
-        // Stressed with the deadline still ahead (reserves under the floor), or with a demand protested: an attest
-        // won't help, so the card says so and nothing attests automatically (security review of v0.4.6, M1).
-        for other in [v("stressed", 1500, 0, 1300), v("stressed", 1153, 1, 865)] {
-            assert_eq!(other["cause"], "other");
-            assert!(due(&other, REMIND_WITHIN) && !due(&other, AUTO_WITHIN));
-        }
-        assert!(!due(&v("insolvent", 1153, 0, 865), REMIND_WITHIN) && !due(&v("wounddown", 1153, 0, 865), REMIND_WITHIN));
+    fn an_open_house_is_never_due_whatever_its_last_attest() {
+        // ux's v0.7.17 walk: open, last attest 24, attest_deadline 312, the chain at 485. Nothing happens to an open
+        // house at that deadline any more, so Home says nothing and nothing attests by itself.
+        let open = v("open", 0, 24);
+        assert_eq!((open["deadline"].as_u64(), open["left"].as_u64()), (Some(0), Some(0)));
+        assert!(!due(&open, REMIND_WITHIN) && !due(&open, AUTO_WITHIN));
+        assert!(!due(&v("open", 0, 1400), REMIND_WITHIN));
+    }
+
+    #[test]
+    fn a_suspended_house_shows_with_its_deadline_and_attests_near_it() {
+        let far = v("deferred", 5000, 1300);
+        assert_eq!((far["deadline"].as_u64(), far["left"].as_u64()), (Some(5000), Some(3575)));
+        assert!(due(&far, REMIND_WITHIN), "a suspended house is always on the card");
+        assert!(!due(&far, AUTO_WITHIN), "but attests by itself only near its deadline");
+        let near = v("deferred", 1490, 1300);
+        assert_eq!(near["left"], 65, "the blocks before the deadline, the next one included");
+        assert!(due(&near, AUTO_WITHIN));
+        assert!(!due(&v("deferred", 0, 1300), AUTO_WITHIN), "no deadline from the node: nothing by itself");
+    }
+
+    #[test]
+    fn a_stressed_house_is_on_the_card_but_never_attests_by_itself() {
+        // Stress starts only on a protested demand now: an attest won't lift it (security review of v0.4.6, M1).
+        let s = v("stressed", 0, 865);
+        assert!(due(&s, REMIND_WITHIN) && !due(&s, AUTO_WITHIN));
+        assert!(!due(&v("insolvent", 0, 865), REMIND_WITHIN) && !due(&v("wounddown", 0, 865), REMIND_WITHIN));
     }
 
     #[test]
     fn no_attest_loops() {
-        let open = v("open", 1474, 0, 1186);
-        assert!(try_now(&open, 1424, None, false));
+        assert!(try_now(1424, 1300, None, false));
         let sent = Tried { height: 1424, txid: Some("t".into()) };
-        assert!(!try_now(&open, 1430, Some(&sent), true), "not while the last one waits in the mempool");
-        assert!(!try_now(&open, 1430, Some(&sent), false), "nor before RETRY_BLOCKS");
-        assert!(try_now(&open, 1436, Some(&sent), false), "gone from the mempool and still not in a block: again");
-        // Confirmed (its last attest is at or after the try): a stressed house that stays stressed isn't tried again.
-        assert!(!try_now(&v("stressed", 1153, 0, 1425), 1440, Some(&sent), false));
-        // An open house's next deadline comes near a cadence later: tried again then.
-        assert!(try_now(&v("open", 1713, 0, 1425), 1650, Some(&sent), false));
+        assert!(!try_now(1430, 1300, Some(&sent), true), "not while the last one waits in the mempool");
+        assert!(!try_now(1430, 1300, Some(&sent), false), "nor before RETRY_BLOCKS");
+        assert!(try_now(1436, 1300, Some(&sent), false), "gone from the mempool and still not in a block: again");
+        // In a block: its deadline moved on, and due() keeps it off until the new one comes near.
+        assert!(try_now(1440, 1425, Some(&sent), false));
+        assert!(!due(&v("deferred", 5400, 1425), AUTO_WITHIN));
     }
 
-    /// Against a regtest node, by hand: a wallet with a passphrase that runs a house near its deadline.
+    /// Against a regtest node, by hand: a wallet with a passphrase that runs a suspended house near its deadline.
     /// FB_TEST_RPC=http://127.0.0.1:<port> FB_TEST_WALLET=<wallet> FB_TEST_PASS=<passphrase> FB_TEST_HOUSE=<id> \
     ///   cargo test --lib house_watch -- --ignored
     #[tokio::test]
     #[ignore]
-    async fn a_round_attests_a_house_near_its_deadline() {
+    async fn a_round_attests_a_suspended_house_near_its_deadline() {
         let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
         let mut c = FreeBankClient::default();
         c.configure(&env("FB_TEST_RPC"), "t", "t");

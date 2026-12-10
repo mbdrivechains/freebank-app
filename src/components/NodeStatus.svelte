@@ -9,6 +9,7 @@
   // signatures isn't started, and is downloaded and checked again from here.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import PathText from "./PathText.svelte";
+  import { nodeAlerts } from "../lib/alerts";
   import WhatsRunning from "./WhatsRunning.svelte";
   import {
     friendlyLog,
@@ -75,7 +76,10 @@
   // hours with easynet down, against an explorer stuck at 284 too; and a node at block 0 with no peers read "In sync"
   // against an explorer at block 1 on a chain the node can't follow.
   $: quietHours = st && up ? st.quiet_hours : null;
-  $: inSync = !!st && up && tip != null && st.blocks >= tip - 1 && st.peers.length > 0 && quietHours == null;
+  // Nor while a node the app uses has had no peer for 10 minutes (v0.7.18, ux's v0.7.17 walk): the box above says it
+  // hears of no new blocks, and a green "In sync" under it read as the opposite.
+  $: lonely = $nodeAlerts.some((a) => a.kind === "lonely");
+  $: inSync = !!st && up && tip != null && st.blocks >= tip - 1 && st.peers.length > 0 && quietHours == null && !lonely;
   $: pct = st && tip ? Math.min(100, (st.blocks / tip) * 100) : 0;
   $: outbound = st ? st.peers.filter((p) => !p.inbound).length : 0;
   $: inbound = st ? st.peers.length - outbound : 0;
@@ -102,6 +106,8 @@
             ? "Not ours"
             : $update?.needs
               ? "Update needed"
+              : lonely
+              ? "No connection"
               : quietHours != null
               ? "No new block"
               : inSync

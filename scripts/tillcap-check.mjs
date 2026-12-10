@@ -39,16 +39,34 @@ check("the capital cap is another refusal", () =>
 
 // ux's walk, 12-07: the wallet's only coin was the change from the rate post, not yet in a block.
 check("change waiting for a block isn't counted as in one", () =>
-  assert.deepEqual(m.plainSplit([{ amount: 0.97, confirmations: 0 }, { amount: 0.5, confirmations: 3 }]), { inBlock: 50_000_000, waiting: 97_000_000 }));
+  assert.deepEqual(m.plainSplit([{ amount: 0.97, confirmations: 0 }, { amount: 0.5, confirmations: 3 }]), { inBlock: 50_000_000, waiting: 97_000_000, other: 0 }));
 check("odd rows are left out", () =>
-  assert.deepEqual(m.plainSplit([null, {}, { amount: "1" }, { amount: -1, confirmations: 2 }]), { inBlock: 0, waiting: 0 }));
-check("not a list: nothing", () => assert.deepEqual(m.plainSplit({ error: "x" }), { inBlock: 0, waiting: 0 }));
+  assert.deepEqual(m.plainSplit([null, {}, { amount: "1" }, { amount: -1, confirmations: 2 }]), { inBlock: 0, waiting: 0, other: 0 }));
+check("not a list: nothing", () => assert.deepEqual(m.plainSplit({ error: "x" }), { inBlock: 0, waiting: 0, other: 0 }));
+// ux's walk, 12-10: a wrapped-segwit coin from the CLI counted as in a block, but a mint can't prove it.
+const p2pkh = "76a914" + "ab".repeat(20) + "88ac";
+const p2wpkh = "0014" + "cd".repeat(20);
+const p2sh = "a914" + "ef".repeat(20) + "87";
+check("only single-key coins count as provable", () =>
+  assert.deepEqual(
+    m.plainSplit([
+      { amount: 0.1, confirmations: 2, scriptPubKey: p2pkh },
+      { amount: 0.2, confirmations: 0, scriptPubKey: p2wpkh },
+      { amount: 0.97077640, confirmations: 5, scriptPubKey: p2sh },
+    ]),
+    { inBlock: 10_000_000, waiting: 20_000_000, other: 97_077_640 },
+  ));
 
 const waiting = m.tillCapWhy(0, 97_000_000, "10 to 40 minutes");
-check("waiting: says so, and to try again once it's in a block", () => {
-  assert.match(waiting, /0\.00000000 sECX in a block and 0\.97000000 sECX waiting for one/);
-  assert.match(waiting, /Try again once that's in a block \(10 to 40 minutes\)/);
-  assert.match(waiting, /Nothing was sent\.$/);
+check("only waiting: says none is in a block yet, and to try again once it is", () => {
+  assert.match(waiting, /It has none in a block yet: 0\.97000000 sECX is waiting for one/);
+  assert.match(waiting, /Try again once that's in a block \(10 to 40 minutes\)\. Nothing was sent\.$/);
+  assert.doesNotMatch(waiting, /0\.00000000|mint fewer/);
+});
+const both = m.tillCapWhy(20_000_000, 97_000_000, "10 to 40 minutes");
+check("some in a block, some waiting: both amounts, wait or mint fewer", () => {
+  assert.match(both, /0\.20000000 sECX in a block and 0\.97000000 sECX waiting for one/);
+  assert.match(both, /Try again once that's in a block \(10 to 40 minutes\), or mint fewer\. Nothing was sent\.$/);
 });
 const short = m.tillCapWhy(50_000_000, 0, "10 to 40 minutes");
 check("nothing waiting: add sECX or mint fewer", () => {
@@ -56,8 +74,19 @@ check("nothing waiting: add sECX or mint fewer", () => {
   assert.match(short, /Add sECX to this wallet, or mint fewer/);
   assert.doesNotMatch(short, /waiting/);
 });
+const none = m.tillCapWhy(0, 0, "10 to 40 minutes");
+check("nothing at all: add sECX, and no mint fewer", () => {
+  assert.match(none, /It has none in a block\. Add sECX to this wallet first\. Nothing was sent\.$/);
+  assert.doesNotMatch(none, /0\.00000000|mint fewer/);
+});
+const wrapped = m.tillCapWhy(0, 0, "10 to 40 minutes", 97_077_640);
+check("a coin the mint can't prove: says so, and to send it to yourself", () => {
+  assert.match(wrapped, /It has none in a block\. Another 0\.97077640 sECX is in a kind of coin a mint can't prove\./);
+  assert.match(wrapped, /Send it to yourself \(Home › Receive gives an address\) to use it, and try again once that's in a block \(10 to 40 minutes\)\. Nothing was sent\.$/);
+  assert.doesNotMatch(wrapped, /Add sECX|mint fewer/);
+});
 check("no backing words (legal)", () => {
-  for (const t of [waiting, short]) assert.doesNotMatch(t, /\bback(ed|ing|s)?\b/i);
+  for (const t of [waiting, both, short, none, wrapped]) assert.doesNotMatch(t, /\bback(ed|ing|s)?\b/i);
 });
 
 // One coin only: the mint proves it, and nothing is left for the fee (ux, after 107; read in code).

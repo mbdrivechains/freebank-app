@@ -46,8 +46,11 @@
   $: amountProblem = !max && amountText.trim() !== "" && amountSats === null ? ECX_PROBLEM : "";
   // Nothing to review with nothing to send (v0.2.6, the walk-through: Review was on with 0 available).
   $: ready = address.trim() !== "" && (max || amountSats !== null) && balance > 0;
-  // All three speeds cost the same: one line, no choice.
-  $: one = fees?.same ? fees.choices[0] : null;
+  // All three speeds cost the same: one line, no choice. It sends as Cheapest, and Review and the receipt say "Lowest
+  // fee" as the form did (ux's v0.7.17 walk: the form said "Lowest fee", Review "Fastest", for the same send).
+  const LOWEST = "Lowest fee";
+  $: one = fees?.same ? (fees.choices.find((c) => c.speed === "cheap") ?? fees.choices[0]) : null;
+  let lowest = false;
 
   async function loadFees(refresh = false) {
     if (!sends.canChooseFee) return;
@@ -80,7 +83,9 @@
     try {
       // Funding can need a fresh change address, and a locked wallet whose key pool has run dry
       // refills it on unlock: then this asks for the passphrase.
-      review = await withUnlock(() => sends.prepare(r), { what: "prepare this send" });
+      const p = await withUnlock(() => sends.prepare(r), { what: "prepare this send" });
+      lowest = !!one;
+      review = lowest ? { ...p, label: LOWEST } : p;
     } catch (e) {
       error = nice(e);
     }
@@ -94,7 +99,7 @@
     error = "";
     try {
       const sent = await withUnlock(() => sends.confirm(r.id), { what: `send ${ecxText(r.amount)}` });
-      const rows = sendRows(sent);
+      const rows = sendRows(lowest ? { ...sent, label: LOWEST } : sent);
       if (sent.log_error) rows.push({ label: "Not in the send log", value: sent.log_error });
       await loadSendLog();
       showReceipt({
