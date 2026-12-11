@@ -987,6 +987,29 @@ Description: FreeBank: set up, run and use a FreeBank node (BIP 300/301 drivecha
 
 Package: freebank
 Architecture: amd64
+Version: 0.7.18
+Priority: optional
+Maintainer: The FreeBank developers
+Installed-Size: 15139
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Conflicts: free-bank
+Replaces: free-bank
+Filename: pool/main/f/freebank/freebank_0.7.18_amd64.deb
+Size: 5389468
+MD5sum: a69e9ee5080b949dc0b0819510e62a34
+SHA1: ca93ac9ae2deaed030d51ce005c7ee556d346f1a
+SHA256: ba87ca0f036905a16b2459c90b65e2462bf23a6e3470b38108e182668038cde3
+SHA512: ec1a4b96b792fed35ebe254006e309816f337ec32755c67fba5cdbc04872456e0d183da50dfeb4ee1de30bf5ade19caa5b0041607d84efbecb26157daa2e9698
+Homepage: https://github.com/mbdrivechains/freebank-app
+Description: FreeBank: set up, run and use a FreeBank node (BIP 300/301 drivechain, slot 130)
+ Sets up and runs a FreeBank node beside an eCash node, and is its wallet.
+ .
+ FreeBank is experimental software: you can lose what you put in. It is not a bank;
+ houses are run by independent operators and can fail. Not advice. Full notice:
+ https://github.com/mbdrivechains/freebank-app/blob/main/NOTICE.md
+
+Package: freebank
+Architecture: amd64
 Version: 0.7.1
 Priority: optional
 Maintainer: The FreeBank developers
