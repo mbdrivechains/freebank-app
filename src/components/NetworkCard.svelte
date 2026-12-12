@@ -3,12 +3,14 @@
   // it; each network keeps its own wallet, settings and node), and the eCash node and enforcer the app runs itself for
   // this network, with Start and Stop. v0.5.1: how it started (a snapshot or a full sync), the older blocks it is
   // still checking, what it takes on disk and what is free, and Stop and delete.
-  import { createEventDispatcher, onDestroy, onMount } from "svelte";
+  import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
   import { checkNodeAlerts } from "../lib/alerts";
+  import { megabytes } from "../lib/node";
   import { gigabytes, network, stack, stackStages, startWords, stoppedOwnWords, switchNetwork, type Removed, type StackProgress, type StackStatus } from "../lib/network";
 
   let asking: string | null = null;
   let busy = false;
+  let ownCard: HTMLElement | undefined;
   let error = "";
   let own: StackStatus | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -30,7 +32,12 @@
         installing = false;
         if (prog.error) error = prog.error;
         // The red box's "Your eCash node has an update" (v0.7.19) goes at once, not at its next minute's check.
-        else checkNodeAlerts();
+        // Awaited: the box sits above this card, and going while the scroll runs would leave the page a box's
+        // height too far down.
+        else await checkNodeAlerts();
+        // The Update row goes, and the page would land further down (ux, v0.7.19 walk): back to this node's card.
+        await tick();
+        ownCard?.scrollIntoView({ block: "start", behavior: "smooth" });
       }
     }
   }
@@ -126,7 +133,7 @@
   {/if}
 
   {#if own?.installed}
-    <h4 class="nc-own">Your eCash node</h4>
+    <h4 class="nc-own" bind:this={ownCard}>Your eCash node</h4>
     <dl class="facts">
       <div><dt>eCash node</dt><dd>{own.node_up ? `block ${own.blocks?.toLocaleString() ?? "?"}${own.headers && own.blocks !== null && own.headers > own.blocks ? ` of ${own.headers.toLocaleString()}` : ""}, ${own.peers ?? 0} peer${own.peers === 1 ? "" : "s"}` : "stopped"}</dd></div>
       <div><dt>Enforcer</dt><dd>{own.enforcer_up ? `running${own.enforcer_tip != null ? `, block ${own.enforcer_tip.toLocaleString()}` : ""}` : "stopped"}</dd></div>
@@ -170,7 +177,9 @@
         <button on:click={() => run(install)} disabled={busy || installing} data-testid="stack-update-go">Update to {own.update}</button>
       </div>
     {/if}
-    {#if installing && progWords}<p class="small">{progWords}…</p>{/if}
+    {#if installing && progWords}<p class="small">{progWords}{#if prog?.stage.startsWith("download")}: {megabytes(prog.bytes, prog.total)}{:else}…{/if}</p>{/if}
+    <!-- Not while it updates: they couldn't be pressed, and looked as if they could (ux, v0.7.19 walk). -->
+    {#if !installing}
     <div class="row-actions">
       {#if !(own.node_up && own.enforcer_up) && !own.snapshot_pending}
         <button class="secondary" on:click={() => run(stack.start)} disabled={busy}>Start them</button>
@@ -180,6 +189,7 @@
       {/if}
       <button class="secondary danger-text" on:click={() => (deleting = true)} disabled={busy || deleting} data-testid="stack-remove">Stop and delete…</button>
     </div>
+    {/if}
     {#if deleting}
       <div class="confirm-box">
         <p>
@@ -194,7 +204,7 @@
         </div>
       </div>
     {/if}
-    <p class="hint">The FreeBank node needs both: stop it first (Node tab), or it stops when they do.</p>
+    {#if !installing}<p class="hint">The FreeBank node needs both: stop it first (Node tab), or it stops when they do.</p>{/if}
   {/if}
   {#if removed}
     <p class="small" data-testid="stack-removed">

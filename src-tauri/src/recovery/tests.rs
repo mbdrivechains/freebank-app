@@ -84,11 +84,22 @@ fn protection_reads_the_wallet_and_the_seed_file() {
         backup_at: Some(30),
         backup_seed_id: Some(hd.clone()),
         backup_path: Some("/b".into()),
+        wallet_key_at: Some(25),
+        key_seed_id: None,
+        same_pass: vec![],
     }
     .save(&d)
     .unwrap();
     let p = protection_from(&enc, &d, true);
-    assert!(p.words_confirmed && !p.backup_due);
+    assert!(p.words_confirmed && !p.backup_due && !p.backup_old_lock, "backed up after the wallet moved to the words' key");
+    let mut r = Record::load(&d);
+    r.wallet_key_at = Some(40);
+    r.save(&d).unwrap();
+    let p = protection_from(&enc, &d, true);
+    assert!(p.backup_due && p.backup_old_lock, "the last backup is from before the move");
+    r.wallet_key_at = Some(25);
+    r.save(&d).unwrap();
+    let p = protection_from(&enc, &d, true);
     assert_eq!((p.seed_set_at, p.backup_at), (Some(10), Some(30)));
     let p = protection_from(&other, &d, true);
     assert!(!p.words_confirmed && p.backup_due && p.seed_set_at.is_none());
@@ -288,23 +299,25 @@ async fn unlocks_go_through_the_guard_and_say_a_wrong_passphrase_plainly() {
         _ => Err((-32601, "Method not found".into())),
     });
     let guard = RelockGuard::default();
-    assert_eq!(unlock(&mut c, &guard, "wrong", UNLOCK_SECS).await.unwrap_err(), WRONG_PASSPHRASE);
-    unlock(&mut c, &guard, "right", UNLOCK_SECS).await.unwrap();
+    assert_eq!(unlock(&mut c, &guard, None, "wrong", UNLOCK_SECS).await.unwrap_err(), WRONG_PASSPHRASE);
+    unlock(&mut c, &guard, None, "right", UNLOCK_SECS).await.unwrap();
     // A second unlock well before the first one's relock isn't held back.
     let t = std::time::Instant::now();
-    unlock(&mut c, &guard, "right", UNLOCK_SECS).await.unwrap();
+    unlock(&mut c, &guard, None, "right", UNLOCK_SECS).await.unwrap();
     assert!(t.elapsed() < Duration::from_secs(1));
-    assert!(unlock(&mut c, &guard, "", UNLOCK_SECS).await.is_err());
+    assert!(unlock(&mut c, &guard, None, "", UNLOCK_SECS).await.is_err());
     let asked: Vec<Value> = calls.lock().unwrap().iter().filter(|(m, _)| m == "walletpassphrase").map(|(_, p)| p[1].clone()).collect();
     assert_eq!(asked, vec![json!(300), json!(300), json!(300)], "the empty one never reached the FreeBank node");
 }
 
 /// An encrypted wallet whose passphrase walletpassphrasechange moves from the first to the second.
-fn passphrase_node(pass: &str) -> (FreeBankClient, Arc<Mutex<String>>) {
+/// A wallet with passphrase `pass` and HD seed `hd` (getwalletinfo's hdmasterkeyid).
+fn passphrase_node(pass: &str, hd: &str) -> (FreeBankClient, Arc<Mutex<String>>) {
     let current = Arc::new(Mutex::new(pass.to_string()));
     let cur = current.clone();
+    let hd = hd.to_string();
     let (c, _) = stub::serve(move |m, p| match m {
-        "getwalletinfo" => Ok(json!({"unlocked_until": 0, "hdmasterkeyid": "aa"})),
+        "getwalletinfo" => Ok(json!({"unlocked_until": 0, "hdmasterkeyid": hd})),
         "walletpassphrasechange" | "walletpassphrase" if p[0] != json!(*cur.lock().unwrap()) => {
             Err((-14, "Error: The wallet passphrase entered was incorrect.".into()))
         }
@@ -344,7 +357,7 @@ fn z(s: &str) -> Zeroizing<String> {
 async fn changing_the_passphrase_reseals_the_words() {
     let d = temp("change");
     let (e, id) = saved_words(&d, "old horse", seed::KDF);
-    let (mut c, node_pass) = passphrase_node("old horse");
+    let (mut c, node_pass) = passphrase_node("old horse", &seed::key_id_hex(&id));
 
     // Wrong current passphrase: nothing changes, nothing is left behind.
     let err = change_passphrase(&d, &mut c, z("old hors"), z("new horse")).await.unwrap_err();
@@ -362,6 +375,39 @@ async fn changing_the_passphrase_reseals_the_words() {
     assert!(open_saved(&d, "old horse").unwrap_err().contains("doesn't open"));
     let names: Vec<String> = std::fs::read_dir(d.join("wallet")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["seed.enc".to_string()]);
+    // The words not confirmed: the wallet took the new passphrase, not the words' key (crate::wallet_pass).
+    assert!(Record::load(&d).wallet_key_at.is_none());
+
+    // Confirmed, the next change moves it to the words' key, which a later change keeps.
+    let mut r = Record::load(&d);
+    r.seed_id = Some(seed::key_id_hex(&id));
+    r.words_confirmed_at = Some(1);
+    r.save(&d).unwrap();
+    let key = crate::wallet_pass::key(&e, 0);
+    assert_eq!(change_passphrase(&d, &mut c, z("new horse"), z("third horse")).await.unwrap().seed_file, "updated");
+    assert_eq!(*node_pass.lock().unwrap(), *key);
+    let rec = Record::load(&d);
+    assert!(rec.wallet_key_at.is_some() && rec.key_seed_id == Some(seed::key_id_hex(&id)));
+    assert_eq!(change_passphrase(&d, &mut c, z("third horse"), z("fourth horse")).await.unwrap().seed_file, "updated");
+    assert_eq!(*node_pass.lock().unwrap(), *key, "it keeps the key");
+    assert!(open_saved(&d, "fourth horse").is_ok());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_wallet_of_another_seed_under_the_words_passphrase() {
+    // The words open with the passphrase typed, but the wallet isn't theirs: only the wallet changes, and it stops
+    // being listed as sharing the words' passphrase.
+    let d = temp("otherseed");
+    saved_words(&d, "old horse", QUICK);
+    let (mut c, node_pass) = passphrase_node("old horse", &"22".repeat(20));
+    super::note_same_pass(&d, "wallet.dat", true);
+    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap();
+    assert_eq!(r.seed_file, "kept");
+    assert!(r.note.unwrap().starts_with("This wallet now has a passphrase of its own."));
+    assert_eq!(*node_pass.lock().unwrap(), "new horse");
+    assert!(open_saved(&d, "old horse").is_ok(), "the words keep theirs");
+    assert!(Record::load(&d).same_pass.is_empty());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -384,7 +430,7 @@ async fn a_node_that_refuses_the_change_leaves_the_words_alone() {
 #[tokio::test]
 async fn changing_without_saved_words_or_with_words_under_another_passphrase() {
     let d = temp("nowords");
-    let (mut c, _) = passphrase_node("old horse");
+    let (mut c, _) = passphrase_node("old horse", "aa");
     let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap();
     assert_eq!(r.seed_file, "none");
     // The words were saved under another passphrase: the wallet's still changes, the copy stays.

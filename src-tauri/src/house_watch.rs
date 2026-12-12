@@ -178,6 +178,7 @@ pub async fn auto_attest_on(
     client: State<'_, Arc<Mutex<FreeBankClient>>>,
     guard: State<'_, RelockState>,
     state: State<'_, AutoAttestState>,
+    mgr: State<'_, Arc<crate::node::NodeManager>>,
     passphrase: String,
 ) -> Result<bool, String> {
     let pass = Zeroizing::new(passphrase);
@@ -205,7 +206,8 @@ pub async fn auto_attest_on(
         }
         break (left.max(1) as i64, false);
     };
-    wallet::unlock(&mut c, &guard, pass.to_string(), secs).await?;
+    // What opened it is kept: the words' key for a wallet the saved words made (wallet_pass), else the passphrase.
+    let pass = wallet::opened_with(&mut c, &guard, Some(&mgr.app_dir), pass.to_string(), secs).await?;
     if relock {
         let _ = wallet::lock(&mut c).await;
     }

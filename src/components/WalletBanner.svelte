@@ -11,7 +11,7 @@
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
   import { nice } from "../lib/errors";
-  import { bannerAsksPassphrase, loadProtection, openWalletFlow, protection, walletSeed, type MovePlan } from "../lib/walletSeed";
+  import { bannerAsksPassphrase, loadProtection, loadProtectionAfterBackup, openWalletFlow, protection, walletSeed, type MovePlan } from "../lib/walletSeed";
 
   const desktop = !api.isPWA();
   let plan: MovePlan | null = null;
@@ -35,7 +35,7 @@
     backupError = "";
     try {
       saved = await walletSeed.backupNow();
-      await loadProtection();
+      await loadProtectionAfterBackup();
     } catch (e) {
       backupError = nice(e);
     }
@@ -76,7 +76,11 @@
   {:else if p.backup_due && !later}
     <div class="wb wb-quiet">
       <strong>Keep a backup file too</strong>
-      <span>Your recovery words bring back your coins. A backup file also keeps your notes, labels and history, and there's none since your wallet got its words.</span>
+      {#if p.backup_old_lock}
+        <span>Your last backup is from before FreeBank locked your wallet with your recovery words, so it still opens with your passphrase alone. Back up again: new backups use the new lock.</span>
+      {:else}
+        <span>Your recovery words bring back your coins. A backup file also keeps your notes, labels and history, and there's none since your wallet got its words.</span>
+      {/if}
       {#each saved as s}<span class="mono small">Saved to <PathText path={s} /></span>{/each}
       {#if backupError}<span class="soft-error">{backupError}</span>{/if}
       <div class="wb-actions">

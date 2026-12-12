@@ -127,6 +127,16 @@ pub struct Record {
     pub backup_at: Option<u64>,
     pub backup_seed_id: Option<String>,
     pub backup_path: Option<String>,
+    /// When the main wallet first moved to the words' key (crate::wallet_pass, v0.7.20). Backups made before it still
+    /// open with the passphrase alone, so one is due again.
+    pub wallet_key_at: Option<u64>,
+    /// The HD seed (key id) of the main wallet that last moved to its key.
+    #[serde(default)]
+    pub key_seed_id: Option<String>,
+    /// Wallets of another seed that open with the saved words' passphrase, by their name in the node (v0.7.20): a copy
+    /// of one tests guesses at that passphrase the cheap way. Settings › Security lists them.
+    #[serde(default)]
+    pub same_pass: Vec<String>,
 }
 
 impl Record {
@@ -176,8 +186,13 @@ pub struct Protection {
     pub words_confirmed: bool,
     pub seed_set_at: Option<u64>,
     pub backup_at: Option<u64>,
-    /// No backup since the wallet got its current HD seed.
+    /// No backup since the wallet got its current HD seed, or since it moved to its words' key.
     pub backup_due: bool,
+    /// The last backup is from before the wallet moved to its words' key, so it opens with the passphrase alone.
+    pub backup_old_lock: bool,
+    /// The wallet opens with its words' key (crate::wallet_pass): a backup opens through FreeBank with the passphrase,
+    /// or with the words.
+    pub key_locked: bool,
     pub txcount: u64,
     /// No transactions yet: the first-run flow opens by itself, and address screens wait.
     pub new_wallet: bool,
@@ -185,6 +200,34 @@ pub struct Protection {
     pub node_is_ours: bool,
     /// The seed file is there but can't be read.
     pub seed_file_problem: Option<String>,
+}
+
+/// Record that the main wallet, of HD seed `hd`, moved to its words' key now (`Record::wallet_key_at`, `key_seed_id`).
+pub(crate) fn note_wallet_key(app_dir: &Path, hd: Option<&str>) {
+    let mut r = Record::load(app_dir);
+    r.wallet_key_at = r.wallet_key_at.or(Some(now()));
+    r.key_seed_id = hd.map(String::from);
+    if let Err(e) = r.save(app_dir) {
+        eprintln!("wallet: couldn't record the move to the words' key: {}", e);
+    }
+}
+
+/// Record whether the wallet `name` opened with the saved words' passphrase while having another seed
+/// (`Record::same_pass`). Written only when that changes.
+pub(crate) fn note_same_pass(app_dir: &Path, name: &str, shares: bool) {
+    let mut r = Record::load(app_dir);
+    let listed = r.same_pass.iter().any(|n| n == name);
+    if listed == shares {
+        return;
+    }
+    if shares {
+        r.same_pass.push(name.to_string());
+    } else {
+        r.same_pass.retain(|n| n != name);
+    }
+    if let Err(e) = r.save(app_dir) {
+        eprintln!("wallet: couldn't record which wallets share the words' passphrase: {}", e);
+    }
 }
 
 pub(crate) fn protection_from(info: &Value, app_dir: &Path, node_is_ours: bool) -> Protection {
@@ -209,7 +252,9 @@ pub(crate) fn protection_from(info: &Value, app_dir: &Path, node_is_ours: bool) 
         words_confirmed: current && r.words_confirmed_at.is_some(),
         seed_set_at: if current { r.seed_set_at } else { None },
         backup_at: r.backup_at,
-        backup_due: r.backup_at.is_none() || r.backup_seed_id != hd,
+        backup_due: r.backup_at.is_none() || r.backup_seed_id != hd || r.wallet_key_at.is_some_and(|k| r.backup_at < Some(k)),
+        backup_old_lock: r.backup_at.is_some() && r.wallet_key_at.is_some_and(|k| r.backup_at < Some(k)),
+        key_locked: hd.is_some() && r.key_seed_id == hd,
         hd_seed_id: hd,
         app_seed,
         txcount,

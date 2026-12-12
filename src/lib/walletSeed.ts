@@ -35,6 +35,10 @@ export interface Protection {
   backup_at: number | null;
   /** No backup since the wallet got its current HD seed. */
   backup_due: boolean;
+  /** The last backup is from before the wallet moved to its words' key. */
+  backup_old_lock: boolean;
+  /** v0.7.20: the wallet opens with its words' key; a backup opens through FreeBank with the passphrase, or with the words. */
+  key_locked: boolean;
   txcount: number;
   /** No transactions yet. */
   new_wallet: boolean;
@@ -252,6 +256,18 @@ export async function loadProtection(): Promise<Protection | null> {
   } catch {
     return null;
   }
+}
+
+/** After Back up, which with several wallets stops the app's own node for a moment and returns before it answers
+ *  again: asks until it does, for up to 30 seconds. The last answer stays in place if it never does. */
+export async function loadProtectionAfterBackup(): Promise<Protection | null> {
+  if (!desktop) return null;
+  for (let i = 0; i < 15; i++) {
+    const p = await loadProtection();
+    if (p) return p;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return null;
 }
 
 /** Which flow WalletGate shows over the screens. */

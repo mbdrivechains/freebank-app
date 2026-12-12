@@ -17,6 +17,9 @@ use std::time::Instant;
 use zeroize::Zeroizing;
 
 pub(crate) const WRONG_PASSPHRASE: &str = "That isn't the wallet's passphrase.";
+/// Restoring words into a wallet that has their seed, when neither the passphrase typed nor the words open it.
+pub(crate) const NEITHER_OPENS: &str =
+    "Neither that passphrase nor these recovery words open this wallet. Type the passphrase it was protected with.";
 const ALREADY_HAD_THESE_WORDS: &str = "This wallet had these recovery words' seed once before, and a wallet can't go back to an \
      earlier seed. Restore them into a new wallet instead: Settings, Wallet, Restore from recovery words.";
 
@@ -220,7 +223,31 @@ async fn setup(
         }
     }
     report.stage("seed");
-    unlock(&mut c, guard, pass, UNLOCK_SECS).await?;
+    // Typed words whose seed the wallet has (a backup from another computer, say): their key may be what opens it.
+    let words_key = restore
+        .as_ref()
+        .filter(|e| crate::wallet_pass::words_index(e, &info) == Some(0))
+        .map(|e| crate::wallet_pass::key(e, 0));
+    let opened = match &words_key {
+        Some(k) => match unlock(&mut c, guard, None, k, UNLOCK_SECS).await {
+            Ok(k) => k,
+            Err(_) => unlock(&mut c, guard, Some(&mgr.app_dir), pass, UNLOCK_SECS).await.map_err(|e| {
+                if e == WRONG_PASSPHRASE || e == crate::wallet::MAY_OPEN_WITH_WORDS {
+                    NEITHER_OPENS.to_string()
+                } else {
+                    e
+                }
+            })?,
+        },
+        None => unlock(&mut c, guard, Some(&mgr.app_dir), pass, UNLOCK_SECS).await?,
+    };
+    drop(words_key);
+    if opened.as_str() != pass {
+        // On the saved words' key (crate::wallet_pass): back on the typed passphrase while the words change, so a stop
+        // half way leaves a wallet the passphrase opens. The new words' key comes once they are saved.
+        c.call_fresh_typed("walletpassphrasechange", vec![json!(opened.as_str()), json!(pass)]).await.map_err(|e| e.for_ui())?;
+    }
+    drop(opened);
     let result = seed_and_scan(mgr, guard, &mut c, pass, restore, chain, report).await;
     // Locked again whatever happened (a wallet without a passphrase answers -15, which is fine).
     let _ = crate::wallet::lock(&mut c).await;
@@ -242,9 +269,27 @@ async fn seed_and_scan(
     report.stage("save");
     mgr.still_here()?;
     save_words(&mgr.app_dir, &entropy, &id, pass, restoring).await?;
+    // The words are saved and the wallet has their seed. Typed in, they count as confirmed, so it moves to their key
+    // now; new words wait until three are given back, and the next unlock after that moves it (crate::wallet_pass). If
+    // the node refuses, it stays on the passphrase, and a later unlock moves it.
+    let key = crate::wallet_pass::key(&entropy, 0);
+    let opens: &str = if !restoring {
+        pass
+    } else {
+        match c.call_fresh_typed("walletpassphrasechange", vec![json!(pass), json!(key.as_str())]).await {
+            Ok(_) => {
+                note_wallet_key(&mgr.app_dir, Some(&seed::key_id_hex(&id)));
+                &key
+            }
+            Err(e) => {
+                eprintln!("setup: the wallet stays on its passphrase for now: {}", e.for_ui());
+                pass
+            }
+        }
+    };
     if restoring {
         report.stage("scan");
-        rescan(c, Some((pass, guard)), report).await?;
+        rescan(c, Some((opens, guard)), report).await?;
     }
     Ok((!restoring).then(|| seed::words(&entropy)))
 }
@@ -270,9 +315,16 @@ pub(crate) const UNLOCK_SECS: u64 = crate::wallet::MAX_UNLOCK_SECONDS as u64;
 /// RelockGuard (crate::wallet::unlock, which clamps to 1..=300 s): freebankd's Core 0.16 wallet
 /// deadlocks if an unlock lands on an earlier unlock's relock. Callers ask for 5 s or more. A wrong
 /// passphrase says so in plain words.
-pub(crate) async fn unlock(c: &mut FreeBankClient, guard: &RelockGuard, pass: &str, seconds: u64) -> Result<(), String> {
-    match crate::wallet::unlock(c, guard, pass.to_string(), seconds as i64).await {
-        Ok(_) => Ok(()),
+/// With `app_dir`, a wallet the saved words made opens with their key (crate::wallet_pass). Gives back what opened it.
+pub(crate) async fn unlock(
+    c: &mut FreeBankClient,
+    guard: &RelockGuard,
+    app_dir: Option<&Path>,
+    pass: &str,
+    seconds: u64,
+) -> Result<Zeroizing<String>, String> {
+    match crate::wallet::opened_with(c, guard, app_dir, pass.to_string(), seconds as i64).await {
+        Ok(k) => Ok(k),
         Err(e) if e.starts_with(&format!("RPC error {}:", RPC_WALLET_PASSPHRASE_INCORRECT)) => Err(WRONG_PASSPHRASE.into()),
         Err(e) => Err(e),
     }
@@ -618,7 +670,7 @@ pub(crate) async fn rescan_renewing(
         let to = (from + chunk - 1).min(tip);
         if let Some((p, guard)) = unlocking {
             if unlocked_at.is_none_or(|t| t.elapsed() >= renew_after) {
-                unlock(c, guard, p, UNLOCK_SECS).await?;
+                unlock(c, guard, None, p, UNLOCK_SECS).await?;
                 unlocked_at = Some(Instant::now());
             }
         }

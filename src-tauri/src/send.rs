@@ -2358,7 +2358,7 @@ mod tests {
                     Err(e) if e.starts_with("RPC error -13:") => {
                         println!("{}: locked, as expected ({}); unlocking for 30 s", $what, e);
                         let p = passphrase.clone().expect("the wallet is locked: set FB_SEND_PASSFILE");
-                        crate::wallet::unlock(&mut c, &guard, p, 30).await.expect("unlock");
+                        crate::wallet::unlock(&mut c, &guard, None, p, 30).await.expect("unlock");
                         let r = $call.await;
                         crate::wallet::lock(&mut c).await.unwrap();
                         r

@@ -19,7 +19,7 @@
   import {
     MAX_BACKUP_BYTES,
     WORD_COUNT,
-    loadProtection,
+    loadProtectionAfterBackup,
     openWalletFlow,
     protection,
     walletFlow,
@@ -85,11 +85,23 @@
     backupError = "";
     try {
       saved = await walletSeed.backupNow();
-      await Promise.all([load(), loadProtection()]);
+      await loadOnceAnswering();
     } catch (e) {
       backupError = nice(e);
     }
     backingUp = false;
+  }
+
+  // Back up stops the app's own node for a moment when it holds several wallets, to copy each whole, and returns
+  // once it's started again, before it answers: until it does, this card would say it isn't answering (and hide what
+  // was saved) until opened again. So it asks again for up to 30 seconds.
+  async function loadOnceAnswering() {
+    for (let i = 0; i < 15; i++) {
+      await load();
+      if (!loadError) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    await loadProtectionAfterBackup();
   }
 
   // ---- Change the passphrase ----
@@ -334,7 +346,9 @@
       <div class="maint">
         <div class="maint-text">
           <strong>Back up</strong>
-          <span class="muted small">A copy of the wallet file in your Documents folder (your home folder if there isn't one){info.encrypted ? ", locked with your passphrase" : ""}.</span>
+          <span class="muted small">A copy of the wallet file in your Documents folder (your home folder if there isn't one){info.key_locked
+              ? ". It opens in FreeBank with your passphrase on this computer, or on any computer with your recovery words"
+              : info.encrypted ? ", locked with your passphrase" : ""}.</span>
         </div>
         <button class="secondary" on:click={backup} disabled={backingUp}>{backingUp ? "Backing up…" : "Back up"}</button>
       </div>

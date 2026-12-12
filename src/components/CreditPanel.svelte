@@ -439,6 +439,24 @@
   // chain sees), from gethouse and gethousecapital.
   $: A = noteAmounts($noteUnit);
   let cards: Record<number, HouseCard> = {};
+  // A rate this window posted and no block has shown yet (ux, v0.7.19 walk): its card still reads the old rate, so the
+  // words say a new one is waiting rather than "too old". It goes once the card's rate is fresh, or after two hours.
+  let ratePending: Record<number, number> = {};
+  $: for (const id of Object.keys(ratePending).map(Number)) {
+    if (cards[id]?.rateFresh || Date.now() - ratePending[id] > 2 * 3600_000) {
+      const { [id]: _, ...rest } = ratePending;
+      ratePending = rest;
+    }
+  }
+  // The mint form's house can't issue on its card: Mint waits (the node is still the judge once it's enabled).
+  $: mintStale = A.unit === "mg" && !!cards[Number(mintHouseId)] && !cards[Number(mintHouseId)].rateFresh;
+  // While a rate waits for its block, or Mint waits on a card, each new block reloads the cards: the tab otherwise
+  // reloads them only when a section opens, and Mint would stay off after the rate landed.
+  let cardsAt = 0;
+  $: if (height > cardsAt && (Object.keys(ratePending).length || mintStale)) {
+    cardsAt = height;
+    loadGold();
+  }
 
   async function loadGold() {
     const next: Record<number, HouseCard> = {};
@@ -585,6 +603,7 @@
           { what: `post ${who}'s rate` },
         ),
       );
+      if (!keyed) ratePending = { ...ratePending, [id]: Date.now() };
       showReceipt({
         txid,
         what: keyed
@@ -1347,7 +1366,12 @@
           {/if}
           <!-- Said before the passphrase, from the house's card: a house issues only with a rate under 24 hours old (ux's
                FRICTION 111). The node is still the judge: the card can be a minute old. -->
-          {#if A.unit === "mg" && cards[Number(mintHouseId)] && !cards[Number(mintHouseId)].rateFresh}
+          {#if mintStale && ratePending[Number(mintHouseId)]}
+            <p class="blocked-why" data-testid="mint-rate-stale">
+              This house's new rate is waiting for a block, so it can't issue notes yet. Mint once it's in a block
+              ({$network.block_wait}).
+            </p>
+          {:else if mintStale}
             <p class="blocked-why" data-testid="mint-rate-stale">
               {cards[Number(mintHouseId)].bid ? "This house's rate is more than 24 hours old" : "This house hasn't posted a rate yet"},
               so it can't issue notes. Post one first (Credit › Houses › House tools › Your house's rate), and mint once
@@ -1360,7 +1384,7 @@
               <input type="text" bind:value={mintTo} placeholder={typeOf(houses, mintHouseId) === "redeem" ? "X… (required)" : "X… (empty: the house's own key)"} />
             </label>
           {/if}
-          <button on:click={doMint} disabled={actionBusy || !mintHouseId || !mintUnits}>
+          <button on:click={doMint} disabled={actionBusy || !mintHouseId || !mintUnits || mintStale}>
             {actionBusy ? "…" : "Mint"}
           </button>
         </div>
@@ -1401,7 +1425,7 @@
                 <div><span class="stat-label">Notes outstanding</span> {A.fmt(h.mintedunits)}{h.mintcapunits > 0 ? ` of a ${A.fmt(h.mintcapunits)} limit` : ""}</div>
                 {#if cards[h.id]}
                   <div><span class="stat-label">Status</span> {statusWords(cards[h.id].status, cards[h.id])}</div>
-                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].bid ? (cards[h.id].rateFresh ? "" : ": older than 24 hours, so it can't issue until it posts again") : ", so it can't issue notes until it posts one (its owner posts it under House tools, at the bottom of this tab)"}</div>
+                  <div><span class="stat-label">Rate</span> {rateWords(cards[h.id])}{cards[h.id].rateFresh ? "" : ratePending[h.id] ? ": a new rate is waiting for a block" : cards[h.id].bid ? ": older than 24 hours, so it can't issue until it posts again" : ", so it can't issue notes until it posts one (its owner posts it under House tools, at the bottom of this tab)"}</div>
                   {#if cards[h.id].escrowSats > 0}<div><span class="stat-label">{BASE_TICKER} escrow</span> {fmtEcx(cards[h.id].escrowSats)} {BASE_TICKER}{cards[h.id].escrowRatio !== null ? `, ${pct1(cards[h.id].escrowRatio ?? 0)} of notes and deposits` : ""}</div>{/if}
                   {#if cards[h.id].tillSats > 0}<div><span class="stat-label">Till</span> {fmtEcx(cards[h.id].tillSats)} {BASE_TICKER}{cards[h.id].tillRatio !== null ? `, ${pct1(cards[h.id].tillRatio ?? 0)} of notes` : ""}{cards[h.id].tillAt ? `, at block ${(cards[h.id].tillAt ?? 0).toLocaleString("en-US")} (it may have spent it since)` : ""}</div>{/if}
                   {#if cards[h.id].demandInterestMg > 0}<div><span class="stat-label">Interest owed on demanded notes</span> {A.fmt(cards[h.id].demandInterestMg)}</div>{/if}
@@ -1534,7 +1558,7 @@
             <input type="number" bind:value={rateHouse} placeholder="e.g. 1" />
           </label>
           {#if cards[Number(rateHouse)]}
-            <p class="hint">Now: {rateWords(cards[Number(rateHouse)])}{cards[Number(rateHouse)].bid ? (cards[Number(rateHouse)].rateFresh ? "" : ". Older than 24 hours: it can't issue until you post again.") : ". Post one to issue notes."}</p>
+            <p class="hint">Now: {rateWords(cards[Number(rateHouse)])}{cards[Number(rateHouse)].rateFresh ? "" : ratePending[Number(rateHouse)] ? ". A new rate is waiting for a block." : cards[Number(rateHouse)].bid ? ". Older than 24 hours: it can't issue until you post again." : ". Post one to issue notes."}</p>
           {/if}
           <label>
             It pays ({BASE_TICKER} a gram)

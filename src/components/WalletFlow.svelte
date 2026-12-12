@@ -27,6 +27,7 @@
     WORD_COUNT,
     holdsWords,
     loadProtection,
+    loadProtectionAfterBackup,
     threePositions,
     walletSeed,
     wordsIn,
@@ -510,7 +511,7 @@
     backupError = "";
     try {
       backupSaved = await walletSeed.backupNow();
-      prot = await loadProtection();
+      prot = (await loadProtectionAfterBackup()) ?? prot;
     } catch (e) {
       backupError = nice(e);
     }

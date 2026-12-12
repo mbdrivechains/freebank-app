@@ -934,3 +934,95 @@ async fn real_node_checks() {
     let report = run_checks(&mgr, &s, wallet, backups).await;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }
+
+#[test]
+fn copies_from_before_the_words_key() {
+    let dir = base("older");
+    let (old, plain) = (dir.join("FreeBank-wallet-20261212-191220.dat"), dir.join("FreeBank-wallet-20261212-191221.dat"));
+    // A shop's wallet, kept by a house, never moves: its backup isn't listed (ux 113).
+    let hosted = dir.join("FreeBank-wallet-20261212-191220-hosted-3.dat");
+    let words = dir.join("FreeBank-wallet-20261212-191220-words-1.dat");
+    for f in [&old, &plain, &hosted, &words] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let list = vec![
+        (old.clone(), WalletFile::Encrypted),
+        (plain.clone(), WalletFile::Unencrypted),
+        (hosted.clone(), WalletFile::Encrypted),
+        (words.clone(), WalletFile::Encrypted),
+    ];
+    assert!(backups_before(&list, None).is_empty(), "the wallet never moved");
+    assert!(backups_before(&list, Some(now - 3600)).is_empty(), "written after the move");
+    // The unencrypted one has its own red check.
+    assert_eq!(backups_before(&list, Some(now + 60)), vec![old.clone(), words.clone()]);
+    assert!(older_copies_check(&[], &[], false).is_none());
+    let c = older_copies_check(&[old.clone()], &[], false).unwrap();
+    assert_eq!((c.id, c.level), ("copies-before-key", Level::Warn));
+    assert_eq!(c.title, "A wallet copy uses the old lock");
+    assert!(c.detail.contains("The backup listed was made before that, so it still opens with your passphrase alone."), "{}", c.detail);
+    assert!(c.fix.starts_with("Once your recovery words are written down"), "{}", c.fix);
+    assert_eq!(c.files, vec![old.to_string_lossy().into_owned()]);
+    let aside = dir.join("node.old-1").join("wallet.dat");
+    let two = older_copies_check(&[old.clone()], &[aside.clone()], false).unwrap();
+    assert_eq!(two.title, "2 wallet copies use the old lock");
+    // Backed up since the move: only the deleting is left.
+    let since = older_copies_check(&[old.clone()], &[], true).unwrap();
+    assert!(since.fix.starts_with("Your last backup uses the new lock. Delete the older copies listed"), "{}", since.fix);
+    assert!(two.detail.contains("The wallet FreeBank moved aside keeps the lock it had"), "{}", two.detail);
+    assert_eq!(two.files.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backups_of_the_words_wallets_by_name() {
+    let of = |n: &str| backup_of_words_wallet(Path::new(&format!("/home/a/{}", n)));
+    // The main wallet, a taken name's -<n>, the words' other wallets (top or wallets/), the unix-seconds stamp.
+    for yes in [
+        "FreeBank-wallet-20261212-191220.dat",
+        "FreeBank-wallet-20261212-191220-2.dat",
+        "FreeBank-wallet-20261212-191220-words-1.dat",
+        "FreeBank-wallet-20261212-191220-wallets-words-12.dat",
+        "FreeBank-wallet-20261212-191220-words-1-2.dat",
+        "FreeBank-wallet-1797107637.dat",
+        "FreeBank-wallet-1797107637-words-2.dat",
+    ] {
+        assert!(of(yes), "{yes}");
+    }
+    // Shops' wallets, a wallet from a file, older data folders' wallets (even their own words-<i>), not a backup.
+    for no in [
+        "FreeBank-wallet-20261212-191220-hosted-3.dat",
+        "FreeBank-wallet-20261212-191220-wallets-hosted-3.dat",
+        "FreeBank-wallet-20261212-191220-savings.dat",
+        "FreeBank-wallet-20261212-191220-p10186968c91dddb925165cbd.dat",
+        "FreeBank-wallet-20261212-191220-freebank-old-1727000000.dat",
+        "FreeBank-wallet-20261212-191220-p10186968c91dddb925165cbd-words-1.dat",
+        "FreeBank-wallet-20261212-191220-words-.dat",
+        "FreeBank-wallet-20261212-191220-words-x.dat",
+        "FreeBank-wallet-.dat",
+        "FreeBank-wallet-old.dat",
+        "wallet.dat",
+        "FreeBank-wallet-20261212-191220.txt",
+        "FreeBank-wallet-2026121é-191220.dat",
+    ] {
+        assert!(!of(no), "{no}");
+    }
+}
+
+#[test]
+fn wallets_sharing_the_words_passphrase() {
+    assert!(same_pass_check(&[], &[]).is_none());
+    let labels = vec![crate::wallets::ExtraWallet {
+        name: "file-old".into(),
+        label: "Old savings".into(),
+        kind: "file".into(),
+        index: None,
+    }];
+    let c = same_pass_check(&["file-old".to_string()], &labels).unwrap();
+    assert_eq!((c.id, c.level), ("same-pass", Level::Warn));
+    assert_eq!(c.title, "A wallet shares your recovery words' passphrase");
+    assert!(c.detail.starts_with("\"Old savings\" opens with the same passphrase as your recovery words"), "{}", c.detail);
+    let c = same_pass_check(&["file-old".to_string(), "wallet.dat".to_string()], &labels).unwrap();
+    assert!(c.detail.starts_with("\"Old savings\", your main wallet open with"), "{}", c.detail);
+    assert!(c.fix.starts_with("Choose each"), "{}", c.fix);
+}

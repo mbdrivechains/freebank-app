@@ -116,16 +116,30 @@ pub(crate) async fn change_passphrase(
     let pending_path = path.with_file_name("seed.enc.new");
     let mut note = None;
     let mut sealed = None;
+    // The words' key, when the wallet is the saved words' own (crate::wallet_pass): it doesn't change. Whether a wallet
+    // still on its passphrase may move to it (the words confirmed).
+    let mut key = None;
+    let mut may_move = false;
+    let mut other_seed = false;
     let had_file = seed::read_file(&path)?.is_some();
     if had_file {
         match open_saved_blocking(app_dir, &old).await {
             Ok((entropy, id)) => {
-                let n = new.clone();
-                sealed = Some(
-                    tokio::task::spawn_blocking(move || seed::seal(&entropy, &id, &n, seed::KDF))
-                        .await
-                        .map_err(|e| e.to_string())??,
-                );
+                match crate::wallet_pass::words_index(&entropy, &info) {
+                    Some(i) => {
+                        key = Some(crate::wallet_pass::key(&entropy, i));
+                        may_move = crate::wallet_pass::words_confirmed(app_dir, &entropy);
+                        let n = new.clone();
+                        sealed = Some(
+                            tokio::task::spawn_blocking(move || seed::seal(&entropy, &id, &n, seed::KDF))
+                                .await
+                                .map_err(|e| e.to_string())??,
+                        );
+                    }
+                    // A wallet of another seed under the words' passphrase: only it changes. The words keep theirs, and
+                    // it gets one of its own (Settings › Security's shared-passphrase line clears).
+                    None => other_seed = true,
+                }
             }
             Err(_) => {
                 // A typo, or a copy saved under another passphrase: walletpassphrasechange below
@@ -141,13 +155,36 @@ pub(crate) async fn change_passphrase(
     if let Some(bytes) = &sealed {
         seed::write_private(&pending_path, bytes)?;
     }
-    if let Err(e) = c.call_fresh_typed("walletpassphrasechange", vec![json!(old.as_str()), json!(new.as_str())]).await {
+    // A wallet on the words' key keeps it (changing it to itself only checks it); one still on the old passphrase
+    // moves to the key now if the words are confirmed, else takes the new passphrase. Any other wallet takes the new
+    // passphrase.
+    let to = key.as_ref().filter(|_| may_move).map_or(new.as_str(), |k| k.as_str());
+    let mut r = c.call_fresh_typed("walletpassphrasechange", vec![json!(old.as_str()), json!(to)]).await;
+    if key.is_some() && may_move && r.is_ok() && crate::wallet::is_main(c.wallet()) {
+        note_wallet_key(app_dir, info["hdmasterkeyid"].as_str());
+    }
+    if let (Some(k), Err(e)) = (&key, &r) {
+        if is_code(e, RPC_WALLET_PASSPHRASE_INCORRECT) {
+            r = c.call_fresh_typed("walletpassphrasechange", vec![json!(k.as_str()), json!(k.as_str())]).await;
+        }
+    }
+    drop(key);
+    if let Err(e) = r {
         let _ = std::fs::remove_file(&pending_path);
         return Err(if is_code(&e, RPC_WALLET_PASSPHRASE_INCORRECT) {
             "That isn't your current passphrase.".into()
         } else {
             e.for_ui()
         });
+    }
+    if other_seed {
+        let name = c.wallet().map(String::from).or_else(crate::rpc::main_wallet).unwrap_or_else(|| "wallet.dat".into());
+        super::note_same_pass(app_dir, &name, false);
+        note = Some(
+            "This wallet now has a passphrase of its own. Your recovery words aren't this wallet's, so they keep the \
+             passphrase they had."
+                .to_string(),
+        );
     }
     if sealed.is_none() {
         return Ok(Changed { seed_file: if had_file { "kept" } else { "none" }, note });
@@ -177,15 +214,17 @@ pub(crate) async fn change_passphrase(
 /// Back the wallet up into `folder` (the node writes it with backupwallet, or its file is copied when
 /// it is stopped), and record when, and for which HD seed.
 pub(crate) async fn backup(mgr: &NodeManager, c: &mut FreeBankClient, folder: &Path) -> Result<Vec<String>, String> {
+    // The seed is read before: with several wallets the backup stops the app's own node for a moment, and just after
+    // it the node doesn't answer yet, which left the backup's seed unrecorded (and Home asking for a backup again).
+    let before = hd_seed(c).await;
     let saved = crate::node::obliterate::backup_wallet(mgr, folder).await?;
     // Listed in <app data>/backups.json, as the node screens' "Back up wallet" does, so Settings >
     // Security checks it in later sessions too.
     crate::security::record_backups(mgr, &saved);
-    let seed_id = c
-        .call_ui("getwalletinfo", vec![])
-        .await
-        .ok()
-        .and_then(|i| i["hdmasterkeyid"].as_str().map(String::from));
+    let seed_id = match before {
+        Some(id) => Some(id),
+        None => hd_seed(c).await,
+    };
     if mgr.still_here().is_ok() {
         let mut r = Record::load(&mgr.app_dir);
         r.backup_at = Some(now());
@@ -194,6 +233,10 @@ pub(crate) async fn backup(mgr: &NodeManager, c: &mut FreeBankClient, folder: &P
         r.save(&mgr.app_dir)?;
     }
     Ok(saved)
+}
+
+async fn hd_seed(c: &mut FreeBankClient) -> Option<String> {
+    c.call_ui("getwalletinfo", vec![]).await.ok().and_then(|i| i["hdmasterkeyid"].as_str().map(String::from))
 }
 
 // ---- A backup file, before restoring it ----

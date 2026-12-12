@@ -256,6 +256,16 @@ pub(crate) async fn add_words(
         }
     }
     drop(wif);
+    // It has the words' seed: once the words are confirmed, it moves to its key (crate::wallet_pass). Refused as the
+    // wrong passphrase, it has the key already (an earlier try got this far); refused otherwise, or with the words not
+    // confirmed yet, a later unlock moves it.
+    if crate::wallet_pass::words_confirmed(&mgr.app_dir, &entropy) {
+        let key = crate::wallet_pass::key(&entropy, index);
+        match w.call_fresh_typed("walletpassphrasechange", vec![json!(pass.as_str()), json!(key.as_str())]).await {
+            Ok(_) | Err(RpcError::Rpc { code: -14, .. }) => {}
+            Err(e) => eprintln!("wallets: {} stays on its passphrase for now: {}", name, say(e)),
+        }
+    }
     let mut s2 = mgr.settings.lock().await.clone();
     s2.main_wallet = s.main_wallet.clone();
     s2.extra_wallets.push(ExtraWallet { name, label, kind: "words".into(), index: Some(index) });

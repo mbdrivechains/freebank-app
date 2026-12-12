@@ -25,6 +25,7 @@ mod send;
 mod stack;
 mod wallet;
 mod wallet_check;
+mod wallet_pass;
 mod wallets;
 mod withdraw;
 

@@ -1545,6 +1545,60 @@ async fn turning_phone_sends_on_checks_the_passphrase() {
     assert_eq!(h.phone.wallet_view().await, WalletView { encrypted: Some(true), locked: true, phone_send: true });
 }
 
+/// A wallet on the saved words' key (crate::wallet_pass, v0.7.20): turning phone sends on with the passphrase keeps the
+/// key, and sends open the wallet with it. One still on the passphrase that moves to the key later (the desktop's
+/// unlock moves it) keeps phone sends on.
+#[tokio::test]
+async fn phone_sends_and_the_words_key() {
+    let mut h = harness(None);
+    let mut sim = Sim::new();
+    paired(&mut h, &mut sim, 1).await;
+    let e = crate::seed::new_entropy();
+    let id = crate::seed::key_id(&crate::seed::freebank_hd_seed(&e).unwrap()).unwrap();
+    let quick = crate::seed::Kdf { m_kib: 64, t: 1, p: 1 };
+    crate::seed::write_private(&crate::seed::seed_path(&h.dir), &crate::seed::seal(&e, &id, PASS, quick).unwrap()).unwrap();
+    h.rpc.wallet.lock().unwrap().hd = Some(crate::seed::key_id_hex(&id));
+    let key = crate::wallet_pass::key(&e, 0);
+
+    // On the key already.
+    h.rpc.encrypt(&key);
+    assert_eq!(h.phone.phone_send_on(Zeroizing::new("wrong".into())).await, Err(ERR_WRONG_PASSPHRASE.to_string()));
+    h.phone.phone_send_on(Zeroizing::new(PASS.into())).await.unwrap();
+    assert_eq!(h.phone.passphrase_for_handover().as_deref().map(|p| p.as_str()), Some(key.as_str()), "the key is kept");
+    assert!(!h.rpc.unlocked());
+    h.rpc.forget_calls();
+    let r = ask(&mut h, &mut sim, 1, 1, "send", json!({"address": TO, "amount": 0.02})).await;
+    assert!(r["ok"]["txid"].is_string(), "{r}");
+    assert_eq!(h.rpc.params_of("walletpassphrase")[0], vec![json!(key.as_str()), json!(SEND_UNLOCK_SECS)]);
+    assert!(!h.rpc.unlocked());
+    // A passphrase typed for one held send reaches the key too.
+    h.phone.forget_passphrase();
+    let dev = h.phone.devices()[0].id.clone();
+    h.phone.set_limit(&dev, 0.0).await.unwrap();
+    let r = ask(&mut h, &mut sim, 1, 2, "send", json!({"address": TO, "amount": 0.01})).await;
+    let confirm = r["ok"]["pending"].as_str().unwrap().to_string();
+    h.rpc.forget_calls();
+    let txid = h.phone.confirm_send(&confirm, true, pass(PASS)).await.unwrap().txid.unwrap();
+    assert_eq!(sim.open(&h.next().await["d"]), json!({"id": 2, "pending": confirm, "ok": {"txid": txid}}));
+    assert!(h.rpc.params_of("walletpassphrase").iter().any(|p| p[0] == json!(key.as_str())));
+    assert!(!h.rpc.unlocked());
+    h.phone.set_limit(&dev, 1.0).await.unwrap();
+
+    // Still on the passphrase: kept as typed; after the wallet moves to the key, the next send finds the key.
+    h.rpc.encrypt(PASS);
+    h.phone.phone_send_on(Zeroizing::new(PASS.into())).await.unwrap();
+    assert_eq!(h.phone.passphrase_for_handover().as_deref().map(|p| p.as_str()), Some(PASS));
+    h.rpc.encrypt(&key);
+    h.rpc.forget_calls();
+    let r = ask(&mut h, &mut sim, 1, 3, "send", json!({"address": TO, "amount": 0.01})).await;
+    assert!(r["ok"]["txid"].is_string(), "{r}");
+    let tried: Vec<Value> = h.rpc.params_of("walletpassphrase").iter().map(|p| p[0].clone()).collect();
+    assert_eq!(tried, vec![json!(PASS), json!(key.as_str())], "the kept passphrase, then the key");
+    assert!(h.phone.phone_send_is_on(), "still on");
+    assert!(!h.rpc.unlocked());
+    assert_eq!(h.phone.passphrase_for_handover().as_deref().map(|p| p.as_str()), Some(key.as_str()));
+}
+
 #[tokio::test]
 async fn phone_send_unlocks_for_the_send_and_locks_after() {
     let mut h = harness(None);

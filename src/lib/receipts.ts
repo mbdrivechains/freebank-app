@@ -77,13 +77,15 @@ export function clearReceipts(): void {
 const TIP_POLL_MS = 5000;
 
 /** The node's block height, polled every 5 s while anything listens (a live receipt). null until the
- *  first answer; it changes only when a block arrives. */
+ *  first answer; it changes only when a block arrives. Forgotten when the last listener goes, so a receipt opened
+ *  after a quiet spell starts from a fresh height, not one from before blocks it never saw (ux 112). */
 export const tip = readable<number | null>(null, (set) => {
   let alive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const poll = async () => {
     try {
-      set(await api.getBlockCount());
+      const h = await api.getBlockCount();
+      if (alive) set(h);
     } catch {
       // A node that is busy or restarting: try again on the next round.
     }
@@ -93,5 +95,6 @@ export const tip = readable<number | null>(null, (set) => {
   return () => {
     alive = false;
     clearTimeout(timer);
+    set(null);
   };
 });

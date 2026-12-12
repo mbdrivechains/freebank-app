@@ -2,16 +2,20 @@
 //! locked wallet: the screen's `withUnlock` (src/lib/wallet.ts) catches the node's -13, asks for the
 //! passphrase, unlocks for a few seconds, retries once and locks again.
 //!
-//! The passphrase goes to the node and is dropped. It is never logged, stored, or put in an error.
+//! The passphrase goes to the node and is dropped; for a wallet the saved words made (v0.7.20) it opens FreeBank's copy
+//! of the words, and their key goes to the node instead (`crate::wallet_pass`). Neither is logged, stored, or put in an
+//! error.
 
 use crate::commands::ClientState;
 use crate::rpc::{FreeBankClient, RpcError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
+use zeroize::Zeroizing;
 
 /// The longest unlock the app asks for.
 pub const MAX_UNLOCK_SECONDS: i64 = 300;
@@ -67,6 +71,8 @@ pub type RelockState = Arc<RelockGuard>;
 
 /// Core's "the wallet has no passphrase" (walletpassphrase or walletlock on an unencrypted wallet).
 const RPC_WALLET_WRONG_ENC_STATE: i64 = -15;
+/// Core's "the wallet passphrase entered was incorrect".
+const RPC_WALLET_PASSPHRASE_INCORRECT: i64 = -14;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WalletStatus {
@@ -95,28 +101,110 @@ pub async fn status(c: &mut FreeBankClient) -> Result<WalletStatus, String> {
 }
 
 /// walletpassphrase for `seconds` (clamped to 1..=300). A wrong passphrase comes back as the node's
-/// "RPC error -14: …".
+/// "RPC error -14: …". With `app_dir`, a wallet the saved words made opens with their key (`crate::wallet_pass`), and
+/// one still on the typed passphrase moves to the key first.
 pub async fn unlock(
     c: &mut FreeBankClient,
     guard: &RelockGuard,
+    app_dir: Option<&Path>,
     passphrase: String,
     seconds: i64,
 ) -> Result<WalletStatus, String> {
+    opened_with(c, guard, app_dir, passphrase, seconds).await?;
+    status(c).await
+}
+
+/// `unlock`, giving back what opened the wallet: the words' key, or the typed passphrase.
+pub(crate) async fn opened_with(
+    c: &mut FreeBankClient,
+    guard: &RelockGuard,
+    app_dir: Option<&Path>,
+    passphrase: String,
+    seconds: i64,
+) -> Result<Zeroizing<String>, String> {
+    use crate::wallet_pass::Saved;
+    let passphrase = Zeroizing::new(passphrase);
     if passphrase.is_empty() {
         // Core answers an empty one with its help text, not an error code.
         return Err("Please enter your wallet passphrase.".into());
     }
     let secs = clamp_seconds(seconds);
+    let info = match app_dir {
+        Some(_) => c.call_ui("getwalletinfo", vec![]).await.ok(),
+        None => None,
+    };
+    let saved = match (app_dir, &info) {
+        (Some(dir), Some(i)) => crate::wallet_pass::for_wallet(dir, &passphrase, i).await,
+        _ => Saved::No,
+    };
+    if let Saved::Key { key, may_move } = &saved {
+        match pass_once(c, guard, key, secs).await {
+            Ok(()) => return Ok(key.clone()),
+            Err(RpcError::Rpc { code: RPC_WALLET_PASSPHRASE_INCORRECT, .. }) if *may_move => {
+                // Still on the typed passphrase, and the words are confirmed: it moves to the key (which checks the
+                // passphrase too), then opens.
+                c.call_fresh_typed("walletpassphrasechange", vec![json!(passphrase.as_str()), json!(key.as_str())])
+                    .await
+                    .map_err(|e| e.for_ui())?;
+                crate::activity::note("wallet now opens with the words' key");
+                if let Some(dir) = app_dir.filter(|_| is_main(c.wallet())) {
+                    crate::recovery::note_wallet_key(dir, info.as_ref().and_then(|i| i["hdmasterkeyid"].as_str()));
+                }
+                pass_once(c, guard, key, secs).await.map_err(|e| e.for_ui())?;
+                return Ok(key.clone());
+            }
+            // Not moved yet (the words aren't confirmed): the passphrase opens it.
+            Err(RpcError::Rpc { code: RPC_WALLET_PASSPHRASE_INCORRECT, .. }) => {}
+            Err(e) => return Err(e.for_ui()),
+        }
+    }
+    match pass_once(c, guard, &passphrase, secs).await {
+        Ok(()) => {
+            // A wallet of another seed under the words' passphrase: a copy of it tests guesses at that passphrase the
+            // cheap way. Settings › Security says so until it has a passphrase of its own.
+            if let (Some(dir), Some(_)) = (app_dir, &info) {
+                let name = c.wallet().map(String::from).or_else(crate::rpc::main_wallet).unwrap_or_else(|| "wallet.dat".into());
+                crate::recovery::note_same_pass(dir, &name, matches!(saved, Saved::OtherSeed));
+            }
+            Ok(passphrase)
+        }
+        Err(RpcError::Rpc { code: RPC_WALLET_PASSPHRASE_INCORRECT, .. })
+            if app_dir.is_some_and(|d| maybe_the_words(d, info.as_ref(), c.wallet())) =>
+        {
+            Err(MAY_OPEN_WITH_WORDS.into())
+        }
+        Err(e) => Err(e.for_ui()),
+    }
+}
+
+/// A wrong passphrase on a main wallet that no saved words match: a backup from another computer, which may be locked
+/// with its words' key.
+pub const MAY_OPEN_WITH_WORDS: &str = "That passphrase doesn't open this wallet. If it came from a backup, it may open \
+     only with its recovery words: Settings › Wallet › Set up recovery words, then Restore from recovery words.";
+
+fn maybe_the_words(app_dir: &Path, info: Option<&Value>, wallet: Option<&str>) -> bool {
+    let Some(hd) = info.and_then(|i| i["hdmasterkeyid"].as_str()) else {
+        return false;
+    };
+    is_main(wallet) && crate::seed::sealed_key_id_hex(app_dir).as_deref() != Some(hd)
+}
+
+/// The app's main wallet: the client names none, or names the main one. Back up saves it, and its record is the app's.
+pub(crate) fn is_main(wallet: Option<&str>) -> bool {
+    wallet.is_none() || wallet == crate::rpc::main_wallet().as_deref()
+}
+
+/// One walletpassphrase, through the guard.
+async fn pass_once(c: &mut FreeBankClient, guard: &RelockGuard, pass: &str, secs: i64) -> Result<(), RpcError> {
     guard
         .run(
             secs as u64,
-            || c.call_fresh_typed("walletpassphrase", vec![json!(passphrase), json!(secs)]),
+            || c.call_fresh_typed("walletpassphrase", vec![json!(pass), json!(secs)]),
             // The node's own refusal (a wrong passphrase) sets no timer; anything else may have.
             |e: &RpcError| !matches!(e, RpcError::Rpc { .. }),
         )
         .await
-        .map_err(|e| e.for_ui())?;
-    status(c).await
+        .map(|_| ())
 }
 
 /// walletlock. A wallet without a passphrase has nothing to lock, and that isn't an error.
@@ -141,11 +229,12 @@ pub async fn wallet_status(client: State<'_, ClientState>) -> Result<WalletStatu
 pub async fn wallet_unlock(
     client: State<'_, ClientState>,
     guard: State<'_, RelockState>,
+    mgr: State<'_, Arc<crate::node::NodeManager>>,
     passphrase: String,
     seconds: i64,
 ) -> Result<WalletStatus, String> {
     let mut c = client.lock().await;
-    unlock(&mut c, &guard, passphrase, seconds).await
+    unlock(&mut c, &guard, Some(&mgr.app_dir), passphrase, seconds).await
 }
 
 /// Lock the wallet now; returns the new status.
@@ -202,7 +291,7 @@ mod tests {
         let (mut c, calls) = encrypted_node();
         assert_eq!(status(&mut c).await.unwrap(), WalletStatus { encrypted: true, unlocked_until: 0 });
 
-        let st = unlock(&mut c, &RelockGuard::default(), PASS.into(), 3600).await.unwrap();
+        let st = unlock(&mut c, &RelockGuard::default(), None, PASS.into(), 3600).await.unwrap();
         assert_eq!(st, WalletStatus { encrypted: true, unlocked_until: 1_900_000_300 });
         assert!(calls.lock().unwrap().iter().any(|(m, p)| m == "walletpassphrase" && p[1] == 300), "clamped to 300 s");
 
@@ -212,7 +301,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_passphrase_keeps_its_code_and_never_echoes() {
         let (mut c, _) = encrypted_node();
-        let e = unlock(&mut c, &RelockGuard::default(), "hunter2".into(), 30).await.unwrap_err();
+        let e = unlock(&mut c, &RelockGuard::default(), None, "hunter2".into(), 30).await.unwrap_err();
         assert!(e.starts_with("RPC error -14: "), "{}", e);
         assert!(!e.contains("hunter2"));
         assert_eq!(status(&mut c).await.unwrap().unlocked_until, 0);
@@ -221,7 +310,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_passphrase_never_reaches_the_node() {
         let (mut c, calls) = encrypted_node();
-        assert!(unlock(&mut c, &RelockGuard::default(), String::new(), 30).await.is_err());
+        assert!(unlock(&mut c, &RelockGuard::default(), None, String::new(), 30).await.is_err());
         assert!(calls.lock().unwrap().is_empty());
     }
 
@@ -237,6 +326,6 @@ mod tests {
         let none = WalletStatus { encrypted: false, unlocked_until: 0 };
         assert_eq!(status(&mut c).await.unwrap(), none);
         assert_eq!(lock(&mut c).await.unwrap(), none, "nothing to lock is not an error");
-        assert!(unlock(&mut c, &RelockGuard::default(), PASS.into(), 30).await.unwrap_err().starts_with("RPC error -15: "));
+        assert!(unlock(&mut c, &RelockGuard::default(), None, PASS.into(), 30).await.unwrap_err().starts_with("RPC error -15: "));
     }
 }

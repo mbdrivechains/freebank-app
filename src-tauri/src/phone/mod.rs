@@ -550,8 +550,9 @@ pub struct Phone {
     starting: std::sync::atomic::AtomicBool,
     /// Daemon mode: the last start failed; what the phone hears until it is tried again.
     wake_failure: Mutex<Option<String>>,
-    /// The wallet passphrase while "Let my phone send while FreeBank is open" is on. Memory only:
-    /// never written, logged or handed to the screen, and wiped when it is let go.
+    /// What opens the wallet while "Let my phone send while FreeBank is open" is on: the saved words' key for a
+    /// wallet they made (`crate::wallet_pass`), else the passphrase. Memory only: never written, logged or handed to
+    /// the screen, and wiped when it is let go.
     pass: Mutex<Option<Zeroizing<String>>>,
     /// One unlock, send and lock at a time, so one send's lock never cuts into another's unlock.
     wallet_gate: tokio::sync::Mutex<()>,
@@ -2751,9 +2752,32 @@ impl Phone {
         *self.relock.lock().unwrap() = g;
     }
 
-    /// `walletpassphrase`, through the relock guard (`crate::wallet::RelockGuard` explains the
+    /// Unlock with the typed `pass`: a wallet the saved words made opens with their key (`crate::wallet_pass`), and
+    /// one not moved to it yet (the desktop's next unlock moves it) with `pass` itself. Gives back what opened it.
+    async fn unlock_wallet(&self, pass: &str, secs: u64) -> Result<Zeroizing<String>, RpcFail> {
+        if let Some(key) = self.words_key(pass).await {
+            match self.unlock_once(&key, secs).await {
+                Ok(()) => return Ok(key),
+                Err(e) if e.code == Some(RPC_WALLET_PASSPHRASE_INCORRECT) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.unlock_once(pass, secs).await.map(|()| Zeroizing::new(pass.to_string()))
+    }
+
+    /// The words' key for the main wallet, when FreeBank's copy of the words opens with `pass` and the wallet is theirs.
+    async fn words_key(&self, pass: &str) -> Option<Zeroizing<String>> {
+        let dir = self.store.dir.parent().filter(|d| crate::wallet_pass::words_saved(d))?;
+        let info = self.rpc.call("getwalletinfo", vec![]).await.ok()?;
+        match crate::wallet_pass::for_wallet(dir, pass, &info).await {
+            crate::wallet_pass::Saved::Key { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
+    /// One `walletpassphrase`, through the relock guard (`crate::wallet::RelockGuard` explains the
     /// freebankd deadlock it avoids).
-    async fn unlock_wallet(&self, pass: &str, secs: u64) -> Result<(), RpcFail> {
+    async fn unlock_once(&self, pass: &str, secs: u64) -> Result<(), RpcFail> {
         let guard = self.relock.lock().unwrap().clone();
         guard
             .run(
@@ -2800,13 +2824,28 @@ impl Phone {
         match self.wallet_state().await.map_err(|e| Pay::NotTried(e.plain()))? {
             Wallet::Plain | Wallet::Unlocked(_) => Ok(false),
             Wallet::Locked => {
+                // A one-off passphrase is typed for this send; the stored one is what opened the wallet when phone
+                // sends were turned on (the words' key, or the passphrase itself).
                 let stored = self.pass.lock().unwrap().clone();
-                let pass = match (one_off, stored.as_ref()) {
-                    (Some(p), _) => p,
-                    (None, Some(p)) => p.as_str(),
+                let r = match (one_off, stored) {
+                    (Some(p), _) => self.unlock_wallet(p, SEND_UNLOCK_SECS).await.map(|_| ()),
+                    (None, Some(p)) => match self.unlock_once(&p, SEND_UNLOCK_SECS).await {
+                        // The wallet moved to the words' key since (the desktop's unlock moves it): keep the key.
+                        Err(e) if e.code == Some(RPC_WALLET_PASSPHRASE_INCORRECT) => match self.words_key(&p).await {
+                            Some(key) => {
+                                let r = self.unlock_once(&key, SEND_UNLOCK_SECS).await;
+                                if r.is_ok() {
+                                    *self.pass.lock().unwrap() = Some(key);
+                                }
+                                r
+                            }
+                            None => Err(e),
+                        },
+                        r => r,
+                    },
                     (None, None) => return Err(Pay::Locked),
                 };
-                match self.unlock_wallet(pass, SEND_UNLOCK_SECS).await {
+                match r {
                     Ok(()) => Ok(true),
                     Err(e) if e.code == Some(RPC_WALLET_PASSPHRASE_INCORRECT) && one_off.is_some() => {
                         Err(Pay::WrongPassphrase)
@@ -2848,15 +2887,15 @@ impl Phone {
                 }
             }
         };
-        match self.unlock_wallet(pass.as_str(), secs).await {
-            Ok(()) => {}
+        let opened = match self.unlock_wallet(pass.as_str(), secs).await {
+            Ok(k) => k,
             Err(e) if e.code == Some(RPC_WALLET_PASSPHRASE_INCORRECT) => return Err(ERR_WRONG_PASSPHRASE.into()),
             Err(e) => return Err(e.plain()),
-        }
+        };
         if relock {
             self.lock_wallet().await;
         }
-        *self.pass.lock().unwrap() = Some(pass);
+        *self.pass.lock().unwrap() = Some(opened);
         self.events.emit(EV_CHANGED, json!({}));
         Ok(())
     }
