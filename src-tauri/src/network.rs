@@ -311,14 +311,16 @@ static BETA_STACK: Stack = Stack {
 /// which the app leaves off. Flags are the easynet installer's (contrib/easynet/easynet.sh on the `easynet-4` branch). Until v0.6.8 it was reset 3
 /// (easynet-3.2's node, 3.1's enforcer, chain easynet-3), whose data the app leaves where it is. Since v0.6.13 the
 /// programs are easynet-4.1's (eCash v1.2.0's node, on Core 32.1, and the ecash-mainnet-3 enforcer) on the same chain,
-/// so `chain` stays `easynet-4` and Settings' Update keeps the data.
+/// so `chain` stays `easynet-4` and Settings' Update keeps the data. Since v0.7.19 the node is easynet-4.2's (tag
+/// 0404337281): the same chain, with eCash's difficulty rule (ASERT) from block 6,624, which an easynet-4.1 node
+/// doesn't follow. Its enforcer stays easynet-4.1's (4.2's is the same binary).
 static EASYNET_STACK: Stack = Stack {
-    tag: "easynet-4.1",
+    tag: "easynet-4.2",
     chain: "easynet-4",
     node: Download {
-        url: "https://github.com/mbdrivechains/bitcoin/releases/download/easynet-4.1/bitcoin-easynet-4.1-{platform}.tar.gz",
-        linux: "a005f5a2a95c06d8f9dec7fea27deaf12273f5a4de9fc97150d299982ac84623",
-        mac: "26082c3e8d4fb3def4b45e2edb054b4c54bec437ac9fc6a7549cae650d971cc4",
+        url: "https://github.com/mbdrivechains/bitcoin/releases/download/easynet-4.2/bitcoin-easynet-4.2-{platform}.tar.gz",
+        linux: "14be569d6159ec3ffae7e7189045f37c05bb7322561ab6f9b9c660ab37b788df",
+        mac: "016b470e650b7a57149b0ae73b9affce38c3201ddbf1590aca95beb0e59709a0",
     },
     enforcer: ENFORCER_EASYNET_4_1,
     section: "easynet",

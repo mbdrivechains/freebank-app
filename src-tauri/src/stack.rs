@@ -143,6 +143,15 @@ fn installed(mgr: &NodeManager, tag: &str) -> bool {
     p.join(install::VERIFIED).is_file() && p.join("bitcoind").is_file() && p.join("bip300301_enforcer").is_file()
 }
 
+/// The eCash node this app comes with, when the one it installed here is another (v0.7.19): an app update leaves the
+/// old node running until Settings › Network updates it, and a node rule change (easynet-4.2's difficulty rule, say)
+/// would leave it behind at that block. The red box says so on every screen.
+pub async fn newer_node(mgr: &NodeManager) -> Option<&'static str> {
+    let s = network::current().stack?;
+    let st = mgr.settings.lock().await.stack.clone()?;
+    (st.tag != s.tag).then_some(s.tag)
+}
+
 /// The node's config, written by the app: this network's section only, RPC and ZMQ on this computer only, REST on (the
 /// FreeBank node reads deposits from blocks over it), the transaction index where the network has it, no Tor listener,
 /// and the blocks' own folder when one was chosen.

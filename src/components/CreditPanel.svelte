@@ -66,6 +66,12 @@
     const n = d < 10 ? d.toFixed(1).replace(/\.0$/, "") : String(Math.round(d));
     return `${n} day${n === "1" ? "" : "s"}`;
   }
+  /** A house by its name in receipts, prompts and buttons, as the rate's receipt has it (ux, v0.7.18: the mint's said
+   *  "House #1" where the rate's said "uxpaid"); its number when the list hasn't loaded. */
+  function houseWord(id: number | string): string {
+    const n = Number(id);
+    return houses.find((h) => h.id === n)?.classid ?? `House #${n}`;
+  }
   // A house by name, as the Houses segment lists it.
   function nameOf(list: House[], id: number): string {
     const h = list.find((x) => x.id === id);
@@ -302,10 +308,10 @@
     actionBusy = true;
     error = "";
     try {
-      const txid = await withUnlock(() => api.mintNote(houseId, units, to), { what: `mint ${amount} of notes` });
+      const txid = await withUnlock(() => api.mintNote(houseId, units, to), { what: `mint ${amount} of ${houseWord(houseId)}'s notes` });
       showReceipt({
         txid,
-        what: to ? `Minted ${amount} of House #${houseId} notes to ${short(to)}` : `Minted ${amount} of notes from House #${houseId}`,
+        what: to ? `Minted ${amount} of ${houseWord(houseId)}'s notes to ${short(to)}` : `Minted ${amount} of notes from ${houseWord(houseId)}`,
         rows: to ? [{ label: "To", value: to, mono: true }] : undefined,
       });
       mintUnits = "";
@@ -497,7 +503,7 @@
       });
       showReceipt({
         txid,
-        what: add ? `Added ${n} to House #${houseId}` : `Removed ${n} from House #${houseId} (in effect 3 blocks after it confirms)`,
+        what: add ? `Added ${n} to ${houseWord(houseId)}` : `Removed ${n} from ${houseWord(houseId)} (in effect 3 blocks after it confirms)`,
       });
       memberAdd = "";
       members = await api.listHouseMembers(houseId);
@@ -523,8 +529,8 @@
         regBusy = false;
         return;
       }
-      const txid = await withUnlock(() => api.attestHouse(houseId), { what: `attest House #${houseId}'s ${what}` });
-      showReceipt({ txid, what: `Attested House #${houseId}'s ${what}` });
+      const txid = await withUnlock(() => api.attestHouse(houseId), { what: `attest ${houseWord(houseId)}'s ${what}` });
+      showReceipt({ txid, what: `Attested ${houseWord(houseId)}'s ${what}` });
       await loadHouses();
     } catch (e) {
       error = nice(e);
@@ -626,13 +632,13 @@
     error = "";
     try {
       const r = await withUnlock(() => api.registerTokenKeyset(k.house, k.keys, k.postingpubkey), {
-        what: `record House #${k.house}'s token keyset`,
+        what: `record ${houseWord(k.house)}'s token keyset`,
       });
       if (r.keysetid !== k.keysetid) {
         error = `The chain names this keyset ${r.keysetid}, not ${k.keysetid}: the mint won't see it as its own.`;
       }
       ksPending = { ...ksPending, [k.keysetid]: r.txid };
-      showReceipt({ txid: r.txid, what: `Recorded House #${k.house}'s token keyset ${k.keysetid}` });
+      showReceipt({ txid: r.txid, what: `Recorded ${houseWord(k.house)}'s token keyset ${k.keysetid}` });
       ksText = "";
       ks = null;
     } catch (e) {
@@ -661,12 +667,12 @@
       const float = lockFloat.trim();
       saveFloat(l.house, float);
       const txid = await withUnlock(() => api.sendNoteLock(lockHexFrom(lockHex), l.house, l.units, float), {
-        what: `lock ${fmtEcx(l.units)} ${BASE_TICKER} of House #${l.house}'s notes`,
+        what: `lock ${fmtEcx(l.units)} ${BASE_TICKER} of ${houseWord(l.house)}'s notes`,
         upfront: true,
       });
       showReceipt({
         txid,
-        what: `Locked ${fmtEcx(l.units)} ${BASE_TICKER} of House #${l.house}'s notes as token backing`,
+        what: `Locked ${fmtEcx(l.units)} ${BASE_TICKER} of ${houseWord(l.house)}'s notes as token backing`,
         rows: [{ label: "Held at", value: l.holder, mono: true }],
       });
       lockHex = "";
@@ -726,7 +732,7 @@
     }
     if (r.txid) {
       const net = r.net ?? 0;
-      showReceipt({ txid: r.txid, what: `Netting round sent: House #${netOwn} ${net < 0 ? `pays ${fmtEcx(-net)} ${BASE_TICKER}` : net > 0 ? `receives ${fmtEcx(net)} ${BASE_TICKER}` : "settles even"}` });
+      showReceipt({ txid: r.txid, what: `Netting round sent: ${houseWord(netOwn)} ${net < 0 ? `pays ${fmtEcx(-net)} ${BASE_TICKER}` : net > 0 ? `receives ${fmtEcx(net)} ${BASE_TICKER}` : "settles even"}` });
       netOut = "";
     }
   }
@@ -741,7 +747,7 @@
     regBusy = true;
     error = "";
     try {
-      await took(await withUnlock(() => api.createNetting(own, others), { what: `start a netting round for House #${own}` }));
+      await took(await withUnlock(() => api.createNetting(own, others), { what: `start a netting round for ${houseWord(own)}` }));
     } catch (e) {
       error = nice(e);
     }
@@ -757,7 +763,7 @@
     try {
       const r = await withUnlock(
         () => (step === "join" ? api.joinNetting(own, round) : step === "fund" ? api.fundNetting(own, round) : api.signNetting(own, round)),
-        { what: `${step} the netting round for House #${own}` },
+        { what: `${step} the netting round for ${houseWord(own)}` },
       );
       await took(r);
     } catch (e) {
@@ -1339,6 +1345,15 @@
           {#if A.unit === "mg" && cards[Number(mintHouseId)]}
             <p class="hint disclosure">Whoever takes these notes should see this: {disclosure(cards[Number(mintHouseId)])}</p>
           {/if}
+          <!-- Said before the passphrase, from the house's card: a house issues only with a rate under 24 hours old (ux's
+               FRICTION 111). The node is still the judge: the card can be a minute old. -->
+          {#if A.unit === "mg" && cards[Number(mintHouseId)] && !cards[Number(mintHouseId)].rateFresh}
+            <p class="blocked-why" data-testid="mint-rate-stale">
+              {cards[Number(mintHouseId)].bid ? "This house's rate is more than 24 hours old" : "This house hasn't posted a rate yet"},
+              so it can't issue notes. Post one first (Credit › Houses › House tools › Your house's rate), and mint once
+              it's in a block.
+            </p>
+          {/if}
           {#if mintHouseId && typeOf(houses, mintHouseId) !== "open"}
             <label>
               To a member (FreeBank address)
@@ -1574,7 +1589,7 @@
             {:else if ksOnChain?.some((k) => k.id === ks?.keysetid)}
               <p class="muted small">Already recorded{ksOnChain.find((k) => k.id === ks?.keysetid)?.postingpubkey === ks.postingpubkey ? "." : ", with another posting key: the mint needs a new keyset."}</p>
             {:else}
-              <button on:click={recordKeyset} disabled={regBusy}>{regBusy ? "…" : `Record it for House #${ks.house}`}</button>
+              <button on:click={recordKeyset} disabled={regBusy}>{regBusy ? "…" : `Record it for ${houseWord(ks.house)}`}</button>
               <p class="hint">Needs this house's keys on your FreeBank node, and a small fee.</p>
             {/if}
           {/if}
@@ -1657,15 +1672,15 @@
             {#if netStep}
               {#if netRound.error}<p class="blocked-why">{netRound.error}</p>{/if}
               {#if netStep.kind === "join"}
-                <button on:click={() => nettingAct("join")} disabled={regBusy || netWaiting.length > 0}>{regBusy ? "…" : `Join for House #${netOwn}`}</button>
+                <button on:click={() => nettingAct("join")} disabled={regBusy || netWaiting.length > 0}>{regBusy ? "…" : `Join for ${houseWord(netOwn)}`}</button>
                 <p class="hint">Adds every confirmed note of the other houses your house holds.</p>
               {:else if netStep.kind === "fund"}
-                <button on:click={() => nettingAct("fund")} disabled={regBusy}>{regBusy ? "…" : `Fund House #${netOwn}'s part`}</button>
+                <button on:click={() => nettingAct("fund")} disabled={regBusy}>{regBusy ? "…" : `Fund ${houseWord(netOwn)}'s part`}</button>
                 <p class="hint">Sets aside the coins paying your net at par{netRound.starter === netOwn ? `, and the round's fee (${netRound.fee} ${BASE_TICKER})` : ""};
                   a house owing nothing still marks its part funded. Your FreeBank node holds those coins for the round until it's
                   sent, or until the FreeBank node restarts.</p>
               {:else if netStep.kind === "sign"}
-                <button on:click={() => nettingAct("sign")} disabled={regBusy}>{regBusy ? "…" : `Sign for House #${netOwn}`}</button>
+                <button on:click={() => nettingAct("sign")} disabled={regBusy}>{regBusy ? "…" : `Sign for ${houseWord(netOwn)}`}</button>
                 <p class="hint">Signing agrees to every bundle, net and payment above{netRound.starter === netOwn ? `, and to paying the round's fee` : ""}. The last signature sends the round.</p>
               {:else if netStep.kind === "done"}
                 <p class="muted small">Every house has signed: the last signature sent the round.</p>

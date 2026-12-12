@@ -47,10 +47,10 @@ const WAIT: Duration = Duration::from_secs(10);
 pub struct Alert {
     /// "freebank" or "ecash": whose node.
     pub node: &'static str,
-    /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled", "quiet" or "lonely"
-    /// (no peers).
+    /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled", "quiet", "lonely"
+    /// (no peers) or "node-update" (the app comes with a newer eCash node than the one it installed here).
     pub kind: &'static str,
-    /// The node's warning; otherwise empty.
+    /// The node's warning; for "node-update", the newer node's tag; otherwise empty.
     pub text: String,
     /// For "stalled": the node's blocks and headers. For "quiet": its blocks.
     pub blocks: Option<u64>,
@@ -300,6 +300,7 @@ pub async fn node_alerts(
         }
         _ => None,
     };
+    let newer = crate::stack::newer_node(&mgr).await;
     let (now, unix) = (Instant::now(), unix_now());
     let mut seen = watch.0.lock().unwrap();
     let mut out = Vec::new();
@@ -311,6 +312,9 @@ pub async fn node_alerts(
     match ec {
         Some(r) => out.extend(of("ecash", &r, &mut seen[1], now, unix)),
         None => seen[1] = Seen::default(),
+    }
+    if let Some(tag) = newer {
+        out.push(Alert { text: tag.into(), ..Alert::new("ecash", "node-update") });
     }
     Ok(out)
 }

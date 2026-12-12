@@ -4,6 +4,7 @@
   // this network, with Start and Stop. v0.5.1: how it started (a snapshot or a full sync), the older blocks it is
   // still checking, what it takes on disk and what is free, and Stop and delete.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
+  import { checkNodeAlerts } from "../lib/alerts";
   import { gigabytes, network, stack, stackStages, startWords, stoppedOwnWords, switchNetwork, type Removed, type StackProgress, type StackStatus } from "../lib/network";
 
   let asking: string | null = null;
@@ -28,6 +29,8 @@
       if (prog && !prog.running) {
         installing = false;
         if (prog.error) error = prog.error;
+        // The red box's "Your eCash node has an update" (v0.7.19) goes at once, not at its next minute's check.
+        else checkNodeAlerts();
       }
     }
   }
@@ -164,7 +167,7 @@
         <p class="small">FreeBank has a newer eCash node, {own.update}. Updating stops these, puts it in place and starts it.</p>
       {/if}
       <div class="row-actions">
-        <button on:click={() => run(install)} disabled={busy || installing}>Update to {own.update}</button>
+        <button on:click={() => run(install)} disabled={busy || installing} data-testid="stack-update-go">Update to {own.update}</button>
       </div>
     {/if}
     {#if installing && progWords}<p class="small">{progWords}…</p>{/if}

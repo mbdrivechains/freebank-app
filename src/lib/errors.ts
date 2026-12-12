@@ -51,6 +51,18 @@ export function nice(e: unknown): string {
   if (/Pledge below the consensus minimum/i.test(m)) {
     return "A house's sECX escrow must be at least 0.1 sECX for each owner. Nothing was sent.";
   }
+  // A house issues only with a rate posted in the last 24 hours (Gold B). The node refuses a mint, a discount or a
+  // deposit otherwise, and the app showed only the code (ux's FRICTION 111). Not "bad-house-rate-stale": that is a
+  // rate post overtaken by another.
+  {
+    const r = /bad-(note-mint|bill-discount|deposit-originate)-rate-stale/i.exec(m);
+    if (r) {
+      const what = { "note-mint": "issue notes", "bill-discount": "discount a bill", "deposit-originate": "take a deposit" }[
+        r[1].toLowerCase() as "note-mint" | "bill-discount" | "deposit-originate"
+      ];
+      return `The house's rate is more than 24 hours old, so it can't ${what}. Post a fresh rate (Credit › Houses › House tools › Your house's rate), and try again once that's in a block (${wait()}). Nothing was sent.`;
+    }
+  }
   // One change per house per block (node v1.2.1: a rate post sent while another op on the house waits is refused).
   if (/op for this house is pending/i.test(m)) {
     return `Another action on this house is waiting for a block. Try again once that's in a block (${wait()}). Nothing was sent.`;

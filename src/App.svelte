@@ -146,16 +146,25 @@
     currentView = "settings";
     settingsPart = part === "wallet" ? "wallet" : "node";
     if (settingsPart !== "node") return;
+    await follow('[data-testid="ecash-login"]');
+  }
+  // The red box's "Update it in Settings › Network" (v0.7.19) lands on the eCash node's Update button.
+  async function openStackUpdate() {
+    currentView = "settings";
+    settingsPart = "node";
+    await follow('[data-testid="stack-update-go"]', "center");
+  }
+  async function follow(selector: string, block: ScrollLogicalPosition = "start") {
     // The node's card above it loads after it appears and pushes it down: follow it until the page settles.
     let last = NaN;
     for (let i = 0; i < 30; i++) {
       await tick();
-      const el = document.querySelector('[data-testid="ecash-login"]');
+      const el = document.querySelector(selector);
       if (el) {
         const top = el.getBoundingClientRect().top + window.scrollY;
         if (top === last && i > 5) return;
         last = top;
-        el.scrollIntoView({ block: "start" });
+        el.scrollIntoView({ block });
       }
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -468,7 +477,7 @@
 
   {#if !isPWA && !gone}<AppUpdate notice />{#if connected}<AptOffer ask />{/if}{/if}
   <!-- On the start screen there is no Node tab: the box's Update runs the start screen's own (ux's candidate walk, A). -->
-  {#if !isPWA && !gone}<NodeAlerts on:open={(e) => { if (e.detail === "node-update" && onSetup && setupRef) { setupRef.updateForNewChain(); } else if (e.detail === "node" || e.detail === "node-update") { currentView = "node"; nodeFocus = e.detail === "node" ? "update" : "update-now"; } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
+  {#if !isPWA && !gone}<NodeAlerts {onSetup} on:open={(e) => { if (e.detail === "node-update" && onSetup && setupRef) { setupRef.updateForNewChain(); } else if (e.detail === "node" || e.detail === "node-update") { currentView = "node"; nodeFocus = e.detail === "node" ? "update" : "update-now"; } else if (e.detail === "network") { openStackUpdate(); } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
 
   {#if gone}
     <div class="card removed">

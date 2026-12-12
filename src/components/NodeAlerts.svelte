@@ -9,7 +9,10 @@
   import { network } from "../lib/network";
   import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
 
-  const dispatch = createEventDispatcher<{ open: "node" | "node-update" | "about" }>();
+  /** On the setup screen, whose own card offers the eCash node's update with its button (v0.7.19). */
+  export let onSetup = false;
+
+  const dispatch = createEventDispatcher<{ open: "node" | "node-update" | "about" | "network" }>();
   const RELEASES = "https://github.com/mbdrivechains/freebank-app/releases";
 
   function whose(a: NodeAlert): string {
@@ -18,6 +21,7 @@
   function title(a: NodeAlert): string {
     if (a.kind === "l1-wait") return "Your FreeBank node is waiting for your eCash node";
     if (a.kind === "lonely") return `${whose(a)} has no connection to the network`;
+    if (a.kind === "node-update") return "Your eCash node has an update";
     if (a.kind === "quiet") return `${whose(a)} has had no new block for ${quietFor(a.hours ?? 2)}`;
     return a.kind === "stalled" ? `${whose(a)} has stopped adding blocks` : `${whose(a)} has a warning`;
   }
@@ -42,16 +46,20 @@
   /** The FreeBank node is on a release the network's chain no longer runs on (easynet's new chains). */
   $: behind = !!$update?.needs;
   // Its own quiet or stalled alert would only repeat the left-behind words (and "no peers to hear of newer ones").
-  $: shownAlerts = behind
+  // On the setup screen its card offers the eCash node's update itself.
+  $: shownAlerts = (behind
     ? $nodeAlerts.filter((a) => !(a.node === "freebank" && (a.kind === "quiet" || a.kind === "stalled")))
-    : $nodeAlerts;
+    : $nodeAlerts
+  ).filter((a) => !(onSetup && a.kind === "node-update"));
   /** FreeBank waits for the eCash node, and nothing else is wrong: no update to point at. */
   $: waitingOnly = !behind && shownAlerts.some((a) => a.kind === "l1-wait") && shownAlerts.every((a) => a.kind === "l1-wait" || (a.node === "ecash" && a.kind !== "warning"));
   /** Only nodes with no peers (ux's FRICTION 106): the way on is this computer's connection, not an update. */
-  $: lonelyOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "lonely");
+  $: lonelyOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "lonely" || a.kind === "node-update");
+  /** Only the eCash node's update (v0.7.19): its own button is the way on. */
+  $: nodeUpdateOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "node-update");
 </script>
 
-{#if behind || $nodeAlerts.length}
+{#if behind || shownAlerts.length}
   <div class="card node-alerts" role="alert" data-testid="node-alerts">
     {#if behind}
       <p class="alert-title"><strong>FreeBank on {$network.name} moved to a new chain</strong></p>
@@ -99,6 +107,12 @@
             catches up.
           {/if}
         </p>
+      {:else if a.kind === "node-update"}
+        <p data-testid="node-ecash-update">
+          FreeBank comes with a newer eCash node, {a.text}, than the one this computer runs. Until it's in place, your
+          eCash node can stop following {$network.l1} when the network's rules change, and your FreeBank node with it.
+        </p>
+        <p><button on:click={() => dispatch("open", "network")} data-testid="node-ecash-update-open">Update it in Settings › Network</button></p>
       {:else if a.kind === "stalled"}
         <p>
           It has block {(a.blocks ?? 0).toLocaleString()} and knows of blocks up to {(a.headers ?? 0).toLocaleString()},
@@ -113,8 +127,10 @@
       <!-- The button above is the way on. -->
     {:else if waitingOnly}
       <!-- Nothing to update: the eCash node catching up is the way on (its own alert, if any, says how it's doing). -->
+    {:else if nodeUpdateOnly}
+      <!-- The eCash node's own button is the way on. -->
     {:else if lonelyOnly}
-      <!-- Nothing to update: a connection is the way on. -->
+      <!-- Nothing to update: a connection is the way on (and the eCash node's update has its own button). -->
     {:else if $update?.available}
       <p>
         A newer FreeBank node is ready ({$update.latest}).
