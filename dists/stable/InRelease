@@ -5,27 +5,27 @@ Acquire-By-Hash: yes
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Sat, 12 Dec 2026 18:54:53 +0000
+Date: Sun, 13 Dec 2026 05:08:04 +0000
 Description: FreeBank desktop app
 Label: FreeBank
 Origin: FreeBank
 Suite: stable
 MD5Sum:
- 597840724bd45655e3cb002a364f2099            55343 main/binary-amd64/Packages
- 748da18f4c062cf9989e71a7611fba07            11685 main/binary-amd64/Packages.gz
+ 5f9751eb62fa7f313f6c3aee53dd1088            56385 main/binary-amd64/Packages
+ b1c1359e978463353ffabbef1b268bf1            11867 main/binary-amd64/Packages.gz
 SHA1:
- a8ea2b42b842ff93b90cfdf7c34e154e21cf7d14            55343 main/binary-amd64/Packages
- 312233bd00fcb4960e513e88dab7dd50517f451e            11685 main/binary-amd64/Packages.gz
+ dc6ba33020de773a7c076288742b1c9b5143bf78            56385 main/binary-amd64/Packages
+ 76838037777999325b7d017e8833faf0793e7174            11867 main/binary-amd64/Packages.gz
 SHA256:
- c97ba3675f6ee5cf5c23cb89d5503814c66d246e84abc2aea28d99b9637c7d19            55343 main/binary-amd64/Packages
- f5ee3b21412de743163715ca056a2ec5a5196024b2e033c42a3a1ff64191f3f5            11685 main/binary-amd64/Packages.gz
+ 4875a3e843e0794187a4f0506b4806f4a15ffb9012ae2586e13f52b5110e3436            56385 main/binary-amd64/Packages
+ 6cfba7e8629f5f4022b43f68c52f9e8874e834af40e62e4f995f41dadede98e3            11867 main/binary-amd64/Packages.gz
 SHA512:
- 4fcd222951f995595ca0ac7bbe175cd9c9af84b430ddf0ebf029dc3c5572bd54797da73a54985eb3dd4f885c166110e8d2a9c3fcf1a6dbefa6a5aaf5b97489a4            55343 main/binary-amd64/Packages
- eb47a2b63cfd2da365c3998536a855ecd1b2860ffdf0cb66e18fa54a8d0ce729e72bc7857fa4f54d4535ad9d909b61ef463cb3feb7dd86f82845455bafba94f4            11685 main/binary-amd64/Packages.gz
+ 75555351839d5a9098faffb1c7ffe7fb6af6824f166149457a11e8ef0134b3b24ef73672f2dc5bdda793be5e9c0aa1f656dc0228f9ba4fc1cb1672bbe82a8722            56385 main/binary-amd64/Packages
+ 47b9fdfc68ffba0ff4c12928475d37447b96574926aaa3d9bf154bcb82b0c7c90951f2e0b5d8b9213e67a46ffd29462dc96bb72b851f0c2ef642581f52307604            11867 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQQitK9YVWUJ/FXtBtp6gMfMN8lgOwUCax2YfQAKCRB6gMfMN8lg
-OzyQAQDDMyyFOg5/vhyQipl50uLBASXsz02+Qxssf9uQjxXBFAEA65ynlSNdwLXw
-bJzVwBvm6OziwJTu0WHm4KBulaqvVQE=
-=n6G/
+iHUEARYKAB0WIQQitK9YVWUJ/FXtBtp6gMfMN8lgOwUCax4oNAAKCRB6gMfMN8lg
+O3THAQCarrjwAvT1HGhxtxxxDdlsBR9AO/LftoPQsv86f+MOdAEApPfT2N+KDwIQ
+rQ3WAUsTfxWvDlCf1fksihSxLp5PEQg=
+=6Jvt
 -----END PGP SIGNATURE-----
