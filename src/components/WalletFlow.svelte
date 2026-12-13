@@ -16,6 +16,7 @@
   import Notice from "./Notice.svelte";
   import PassphraseFields from "./PassphraseFields.svelte";
   import PathText from "./PathText.svelte";
+  import BackupSaved from "./BackupSaved.svelte";
   import RecoveryWords from "./RecoveryWords.svelte";
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
@@ -34,6 +35,7 @@
     type Moved,
     type MovePlan,
     type Protection,
+    type SavedBackup,
     type SetupProgress,
     type SetupStage,
     type WalletFlowRequest,
@@ -100,7 +102,7 @@
   // The end: a backup, and coins still on older addresses.
   let plan: MovePlan | null = null;
   let moved: Moved | null = null;
-  let backupSaved: string[] = [];
+  let backupSaved: SavedBackup[] = [];
   let backupError = "";
   // The new words couldn't be collected to show (too long after the setup): they are saved in
   // FreeBank, and the passphrase shows them.
@@ -835,7 +837,7 @@
               wallet got a new seed just now, so backups made before today don't cover the addresses it gives from now
               on.{/if}
           </span>
-          {#each backupSaved as s}<span class="mono small">Saved to <PathText path={s} /></span>{/each}
+          <BackupSaved saved={backupSaved} />
           {#if backupError}<span class="soft-error">{backupError}</span>{/if}
           <button class="secondary" on:click={backup} disabled={busy}>{backupSaved.length ? "Back up again" : "Back up now"}</button>
         </div>

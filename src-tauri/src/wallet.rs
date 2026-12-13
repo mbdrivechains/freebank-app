@@ -139,7 +139,13 @@ pub(crate) async fn opened_with(
     };
     if let Saved::Key { key, may_move } = &saved {
         match pass_once(c, guard, key, secs).await {
-            Ok(()) => return Ok(key.clone()),
+            Ok(()) => {
+                // On its key already: a words wallet that moved under v0.7.20 gets its time recorded now.
+                if let (Some(dir), Some(n)) = (app_dir, crate::recovery::is_words_wallet(c.wallet())) {
+                    crate::recovery::note_words_key(dir, n);
+                }
+                return Ok(key.clone());
+            }
             Err(RpcError::Rpc { code: RPC_WALLET_PASSPHRASE_INCORRECT, .. }) if *may_move => {
                 // Still on the typed passphrase, and the words are confirmed: it moves to the key (which checks the
                 // passphrase too), then opens.
@@ -147,8 +153,12 @@ pub(crate) async fn opened_with(
                     .await
                     .map_err(|e| e.for_ui())?;
                 crate::activity::note("wallet now opens with the words' key");
-                if let Some(dir) = app_dir.filter(|_| is_main(c.wallet())) {
-                    crate::recovery::note_wallet_key(dir, info.as_ref().and_then(|i| i["hdmasterkeyid"].as_str()));
+                if let Some(dir) = app_dir {
+                    if is_main(c.wallet()) {
+                        crate::recovery::note_wallet_key(dir, info.as_ref().and_then(|i| i["hdmasterkeyid"].as_str()));
+                    } else if let Some(n) = crate::recovery::is_words_wallet(c.wallet()) {
+                        crate::recovery::note_words_key(dir, n);
+                    }
                 }
                 pass_once(c, guard, key, secs).await.map_err(|e| e.for_ui())?;
                 return Ok(key.clone());

@@ -6,17 +6,17 @@
   //   coins still on older addresses → Move my coins
   //   no backup since the wallet got its seed → Back up now (this one can be put off)
   import { onMount } from "svelte";
-  import PathText from "./PathText.svelte";
+  import BackupSaved from "./BackupSaved.svelte";
   import { api } from "../lib/api";
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
   import { nice } from "../lib/errors";
-  import { bannerAsksPassphrase, loadProtection, loadProtectionAfterBackup, openWalletFlow, protection, walletSeed, type MovePlan } from "../lib/walletSeed";
+  import { bannerAsksPassphrase, loadProtection, loadProtectionAfterBackup, openWalletFlow, protection, walletSeed, type MovePlan, type SavedBackup } from "../lib/walletSeed";
 
   const desktop = !api.isPWA();
   let plan: MovePlan | null = null;
   let backingUp = false;
-  let saved: string[] = [];
+  let saved: SavedBackup[] = [];
   let backupError = "";
   let later = false;
 
@@ -77,15 +77,24 @@
     <div class="wb wb-quiet">
       <strong>Keep a backup file too</strong>
       {#if p.backup_old_lock}
-        <span>Your last backup is from before FreeBank locked your wallet with your recovery words, so it still opens with your passphrase alone. Back up again: new backups use the new lock.</span>
+        <span>Your last backup is from before FreeBank locked your wallet with your recovery words: anyone who gets a copy of it can open it by guessing your passphrase. Back up again: a new backup opens only with your recovery words, anywhere but this computer.</span>
       {:else}
         <span>Your recovery words bring back your coins. A backup file also keeps your notes, labels and history, and there's none since your wallet got its words.</span>
       {/if}
-      {#each saved as s}<span class="mono small">Saved to <PathText path={s} /></span>{/each}
+      <BackupSaved {saved} />
       {#if backupError}<span class="soft-error">{backupError}</span>{/if}
       <div class="wb-actions">
         <button class="secondary" on:click={backup} disabled={backingUp}>{backingUp ? "Backing up…" : "Back up now"}</button>
         <button class="ghost" on:click={() => (later = true)} disabled={backingUp}>Later</button>
+      </div>
+    </div>
+  {:else if saved.length}
+    <!-- The box above goes once the backup counts; what it saved stays until OK (ux, v0.7.20). -->
+    <div class="wb wb-quiet">
+      <strong>Backed up</strong>
+      <BackupSaved {saved} />
+      <div class="wb-actions">
+        <button class="ghost" on:click={() => (saved = [])}>OK</button>
       </div>
     </div>
   {/if}

@@ -1282,11 +1282,22 @@ button.wide {
   margin-top: 10px;
 }
 
-/* Header: block pill and the settings gear */
+/* Header: block pill and the settings gear. The pill gives way first (it ends in "…"); the buttons never shrink, so
+   Settings can't be pushed out of the window. */
 .head-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+header .network {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+header h1,
+header button.gear {
+  flex-shrink: 0;
 }
 
 button.gear {
@@ -1690,8 +1701,10 @@ button.secondary.danger-text:not(:disabled):hover {
   color: var(--text-color);
 }
 
-/* A narrow window with the wallet switcher: the mark alone, so the switcher and the network fit on one line. */
-@media (max-width: 420px) {
+/* A narrow window with the wallet switcher: the mark alone, so the switcher and the network fit on one line. 520 px, not
+   420: since Ask FreeBank's button (v0.4.6) the line no longer fit the default 440-px window, and the gear sat half off
+   it (v0.7.21). */
+@media (max-width: 520px) {
   header:has(.wallet-pick) .app-name {
     display: none;
   }

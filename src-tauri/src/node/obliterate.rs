@@ -59,11 +59,47 @@ fn app_files(app_dir: &Path) -> Vec<PathBuf> {
 pub const SEED_FILE: &str = "wallet/seed.enc";
 
 /// A wallet backup: the wallet file it copies, and where the copy is. A backup covers only its own
-/// wallet, so one backup never silences the warning for another.
+/// wallet, so one backup never silences the warning for another. `copied`: written by this backup; false when an
+/// identical copy was already in the backup folder (an older folder's wallet that hasn't changed, v0.7.21), which then
+/// stands as its backup.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Backup {
     pub wallet: String,
     pub saved: String,
+    pub copied: bool,
+}
+
+/// One file of a backup as Back up's result shows it (v0.7.21): where it is, whether this backup wrote it (see
+/// `Backup::copied`), and whether it has no passphrase (`plain`: its keys are in the clear).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Saved {
+    pub path: String,
+    pub copied: bool,
+    pub plain: bool,
+}
+
+/// `backups` as Back up's result shows them.
+pub fn shown(backups: &[Backup]) -> Vec<Saved> {
+    backups
+        .iter()
+        .map(|b| Saved {
+            path: b.saved.clone(),
+            copied: b.copied,
+            plain: matches!(crate::security::wallet_file(Path::new(&b.saved)), Ok(crate::security::WalletFile::Unencrypted)),
+        })
+        .collect()
+}
+
+/// A file among `existing` with the very bytes of `wallet`, if any: a plain file, never a link (security BK-1a).
+fn identical_copy(existing: &[PathBuf], wallet: &Path) -> Option<PathBuf> {
+    let want = std::fs::read(wallet).ok()?;
+    existing
+        .iter()
+        .find(|p| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == want.len() as u64)
+                && std::fs::read(p).is_ok_and(|b| b == want)
+        })
+        .cloned()
 }
 
 /// What WebKitGTK keeps in the folders it names after the program ("freebank") rather than the
@@ -1125,14 +1161,25 @@ fn set_private(path: &Path) -> Result<(), String> {
 }
 
 /// Copy a stopped node's wallets into `folder`: the first as <base>.dat, any others with their place
-/// in the data folder added. Each copy is readable only by its owner. Never overwrites a file.
-fn copy_wallets(datadir: &Path, folder: &Path, base: &str) -> Result<Vec<Backup>, String> {
+/// in the data folder added. Each copy is readable only by its owner. Never overwrites a file. With `reuse`, a wallet
+/// that already has an identical copy among the app's backups in that folder isn't copied again: that copy stands as
+/// its backup (security BK-1: an older folder's wallets, copied again on every press, piled up, unencrypted ones too).
+fn copy_wallets(datadir: &Path, folder: &Path, base: &str, reuse: Option<&Path>) -> Result<Vec<Backup>, String> {
     let wallets = wallet_files(datadir);
     if wallets.is_empty() {
         return Err(format!("There's no wallet in {}.", datadir.display()));
     }
+    let existing = reuse.map(crate::security::backups_in).unwrap_or_default();
     let mut saved = Vec::new();
     for (i, w) in wallets.iter().enumerate() {
+        if let Some(same) = identical_copy(&existing, w) {
+            saved.push(Backup {
+                wallet: w.to_string_lossy().into_owned(),
+                saved: same.to_string_lossy().into_owned(),
+                copied: false,
+            });
+            continue;
+        }
         let name = if i == 0 {
             base.to_string()
         } else {
@@ -1147,31 +1194,35 @@ fn copy_wallets(datadir: &Path, folder: &Path, base: &str) -> Result<Vec<Backup>
         saved.push(Backup {
             wallet: w.to_string_lossy().into_owned(),
             saved: dest.to_string_lossy().into_owned(),
+            copied: true,
         });
     }
     Ok(saved)
 }
 
-/// Copy the wallets of a folder no node is using (no lock held on it or its wallet folders).
-async fn copy_unused(dir: &Path, folder: &Path, base: &str) -> Result<Vec<Backup>, String> {
+/// Copy the wallets of a folder no node is using (no lock held on it or its wallet folders); `reuse` as in
+/// `copy_wallets`.
+async fn copy_unused(dir: &Path, folder: &Path, base: &str, reuse: Option<&Path>) -> Result<Vec<Backup>, String> {
     if let Some(u) = lock::in_use(dir, &[]) {
         return Err(format!(
             "{} FreeBank copies a wallet only when no node has it open. Stop that node, then back up again.",
             u.say()
         ));
     }
-    let (d, f, b) = (dir.to_path_buf(), folder.to_path_buf(), base.to_string());
-    tokio::task::spawn_blocking(move || copy_wallets(&d, &f, &b))
+    let (d, f, b, r) = (dir.to_path_buf(), folder.to_path_buf(), base.to_string(), reuse.map(Path::to_path_buf));
+    tokio::task::spawn_blocking(move || copy_wallets(&d, &f, &b, r.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// The node's own wallets (see `backup_wallet`).
+/// The node's own wallets (see `backup_wallet`), into `folder`. Copied with the node stopped, one that has an identical
+/// copy among the backups in `reuse_in` isn't copied again (`copy_wallets`); one saved by the running node always is.
 async fn backup_node(
     mgr: &NodeManager,
     s: &super::Settings,
     wallets: &[PathBuf],
     folder: &Path,
+    reuse_in: &Path,
     base: &str,
     saved: &mut Vec<Backup>,
 ) -> Result<(), String> {
@@ -1184,7 +1235,7 @@ async fn backup_node(
         detect::RpcState::Up if wallets.len() > 1 && ours => {
             let _busy = mgr.busy("Backing up your wallets: the FreeBank node stops for a moment…")?;
             process::stop(mgr).await?;
-            let copied = copy_unused(&datadir, folder, base).await;
+            let copied = copy_unused(&datadir, folder, base, Some(reuse_in)).await;
             let restarted = process::start(mgr).await;
             saved.extend(copied?);
             restarted.map_err(|e| {
@@ -1211,11 +1262,12 @@ async fn backup_node(
             saved.push(Backup {
                 wallet: wallets[0].to_string_lossy().into_owned(),
                 saved: dest.to_string_lossy().into_owned(),
+                copied: true,
             });
             Ok(())
         }
         detect::RpcState::Down if !ours => {
-            saved.extend(copy_unused(&datadir, folder, base).await?);
+            saved.extend(copy_unused(&datadir, folder, base, Some(reuse_in)).await?);
             Ok(())
         }
         detect::RpcState::Locked => Err(format!("{} Stop that node, then back up again.", probe.message)),
@@ -1232,6 +1284,37 @@ async fn backup_node(
 /// and the folders FreeBank moved aside) are copied too, named after their folder. Each backup is
 /// recorded with the wallet it copies.
 pub async fn backup_wallet(mgr: &NodeManager, folder: &Path) -> Result<Vec<String>, String> {
+    backup_wallets(mgr, folder).await.map(|b| b.into_iter().map(|b| b.saved).collect())
+}
+
+/// A new folder for one backup's files, in `folder`, readable only by its owner: named `base`, or `base`-2 and so on
+/// when that's taken.
+fn backup_folder(folder: &Path, base: &str) -> Result<PathBuf, String> {
+    let mut n = 1;
+    loop {
+        let p = folder.join(if n == 1 { base.to_string() } else { format!("{}-{}", base, n) });
+        match std::fs::create_dir(&p) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("Couldn't protect {}: {}", p.display(), e))?;
+                }
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(format!("Couldn't make {}: {}", p.display(), e)),
+        }
+    }
+}
+
+/// `backup_wallet`, with what each file is (`Backup`). A wallet that has an identical copy among the app's backups in
+/// `folder` isn't copied again (security BK-1): an older folder's wallet, or one of the node's that hasn't changed
+/// (a wallet the running node saves itself is always new). A backup of more than one new file goes into a folder of
+/// its own, named like its files (ux, v0.7.20: a house's shop wallets made a dozen loose files a press); one file goes
+/// straight into `folder`, as before.
+pub async fn backup_wallets(mgr: &NodeManager, folder: &Path) -> Result<Vec<Backup>, String> {
     mgr.still_here()?;
     let s = mgr.settings.lock().await.clone();
     let datadir = PathBuf::from(&s.datadir);
@@ -1247,23 +1330,41 @@ pub async fn backup_wallet(mgr: &NodeManager, folder: &Path) -> Result<Vec<Strin
     if node_wallets.is_empty() && others.is_empty() {
         return Err(format!("There's no wallet in {}.", datadir.display()));
     }
+    // Into a folder of its own first; when the backup wrote one file or none, that file moves up beside the older ones
+    // and the folder goes. Counting first can't work: a wallet the node has open matches its earlier copy until the
+    // node stops for the copy and writes its last block into it (the walk of v0.7.21's candidate 4).
+    let top = folder.to_path_buf();
+    let own = backup_folder(folder, &base)?;
     let mut saved: Vec<Backup> = Vec::new();
     let result = async {
         if !node_wallets.is_empty() {
-            backup_node(mgr, &s, &node_wallets, folder, &base, &mut saved).await?;
+            backup_node(mgr, &s, &node_wallets, &own, &top, &base, &mut saved).await?;
         }
         for dir in &others {
             // ".freebank.old-1727000000" -> "FreeBank-wallet-<time>-freebank-old-1727000000"
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let named = format!("{}-{}", base, file_safe(name.trim_start_matches('.')));
-            saved.extend(copy_unused(dir, folder, &named).await?);
+            saved.extend(copy_unused(dir, &own, &named, Some(&top)).await?);
         }
         Ok::<(), String>(())
     }
     .await;
+    if saved.iter().filter(|b| b.copied).count() <= 1 {
+        for b in saved.iter_mut().filter(|b| b.copied) {
+            let from = PathBuf::from(&b.saved);
+            if let Some(name) = from.file_name() {
+                let to = top.join(name);
+                if !to.exists() && std::fs::rename(&from, &to).is_ok() {
+                    b.saved = to.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    // Empty now (one file or none, or the backup failed first): it goes.
+    let _ = std::fs::remove_dir(&own);
     // What was saved is recorded even when a later step failed.
     mgr.backups.lock().unwrap().extend(saved.iter().cloned());
-    result.map(|_| saved.into_iter().map(|b| b.saved).collect())
+    result.map(|_| saved)
 }
 
 #[cfg(test)]
@@ -1847,7 +1948,7 @@ mod tests {
             std::fs::set_permissions(p.datadir.join("wallet.dat"), std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         let old = unsafe { libc::umask(0o022) };
-        let saved = copy_wallets(&p.datadir, &docs, base_name);
+        let saved = copy_wallets(&p.datadir, &docs, base_name, None);
         unsafe { libc::umask(old) };
         let saved = saved.unwrap();
         assert_eq!(
@@ -1856,10 +1957,12 @@ mod tests {
                 Backup {
                     wallet: p.datadir.join("wallet.dat").to_string_lossy().into_owned(),
                     saved: docs.join(format!("{}-2.dat", base_name)).to_string_lossy().into_owned(),
+                    copied: true,
                 },
                 Backup {
                     wallet: p.datadir.join("savings").to_string_lossy().into_owned(),
                     saved: docs.join(format!("{}-savings.dat", base_name)).to_string_lossy().into_owned(),
+                    copied: true,
                 },
             ]
         );
@@ -1873,7 +1976,7 @@ mod tests {
         assert_eq!(std::fs::read(docs.join(format!("{}.dat", base_name))).unwrap(), b"an older backup");
         assert_eq!(wallet_label(&p.datadir, &p.datadir.join("wallets/house/wallet.dat")), "wallets-house-wallet");
         assert_eq!(wallet_label(&p.datadir, Path::new("/mnt/w/mywallets/savings")), "mywallets-savings");
-        assert!(copy_wallets(&p.home.join("nothing"), &docs, base_name).is_err());
+        assert!(copy_wallets(&p.home.join("nothing"), &docs, base_name, None).is_err());
 
         let s = stamp();
         assert!(s.len() == 15 && s.as_bytes()[8] == b'-', "{}", s);
@@ -1922,7 +2025,7 @@ mod tests {
         assert_eq!(std::fs::read(&saved[0]).unwrap(), vec![1u8; 300]);
         assert_eq!(
             *mgr.backups.lock().unwrap(),
-            vec![Backup { wallet: p.datadir.join("wallet.dat").to_string_lossy().into_owned(), saved: saved[0].clone() }]
+            vec![Backup { wallet: p.datadir.join("wallet.dat").to_string_lossy().into_owned(), saved: saved[0].clone(), copied: true }]
         );
         // The plan says which wallet each backup covers.
         let plan2 = super::plan(&mgr, p.clone()).await.unwrap();
@@ -2005,6 +2108,22 @@ mod tests {
         std::fs::remove_dir_all(&b).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_never_stands_as_a_copy() {
+        // security BK-1a: a link to the live wallet would "match" it byte for byte.
+        let b = base("linkcopy");
+        let w = b.join("wallet.dat");
+        write(&w, b"live");
+        let link = b.join("FreeBank-wallet-20261213-010101.dat");
+        std::os::unix::fs::symlink(&w, &link).unwrap();
+        assert_eq!(identical_copy(&[link.clone()], &w), None);
+        let copy = b.join("FreeBank-wallet-20261213-020202.dat");
+        write(&copy, b"live");
+        assert_eq!(identical_copy(&[link, copy.clone()], &w), Some(copy));
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
     #[tokio::test]
     async fn backups_take_moved_aside_wallets_too() {
         let b = base("asidebackup");
@@ -2018,9 +2137,20 @@ mod tests {
         p.moved_aside = vec![p.home.join(".freebank.old-1727000000"), p.home.join(".freebank.old-1727000001")];
         let mgr = manager(&p);
 
-        // The node is stopped: its wallet is copied, and so is the moved-aside one, named after its folder.
+        // The node is stopped: its wallet is copied, and so is the moved-aside one, named after its folder. Two files:
+        // they go into a folder of their own, named like them, which Security's scan looks in.
         let saved = backup_wallet(&mgr, &docs).await.unwrap();
         assert_eq!(saved.len(), 2, "{:?}", saved);
+        let own = Path::new(&saved[0]).parent().unwrap();
+        assert_eq!(own.parent().unwrap(), docs);
+        assert!(own.file_name().unwrap().to_string_lossy().starts_with("FreeBank-wallet-"), "{}", own.display());
+        assert_eq!(Path::new(&saved[1]).parent().unwrap(), own);
+        assert_eq!(crate::security::backups_in(&docs).len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(own).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         assert_eq!(std::fs::read(&saved[0]).unwrap(), vec![1u8; 300]);
         assert!(saved[1].ends_with("-freebank-old-1727000000.dat"), "{}", saved[1]);
         assert_eq!(std::fs::read(&saved[1]).unwrap(), b"old node's");
@@ -2029,13 +2159,47 @@ mod tests {
             p.home.join(".freebank.old-1727000000/wallets/wallet.dat").to_string_lossy()
         );
 
+        // Again, nothing changed: neither is copied again (security BK-1). Their first copies stand as their backups,
+        // so Obliterate still counts them backed up.
+        let again = backup_wallets(&mgr, &docs).await.unwrap();
+        assert_eq!(again.len(), 2, "{:?}", again);
+        assert_eq!((again[0].copied, &again[0].saved), (false, &saved[0]));
+        assert_eq!((again[1].copied, &again[1].saved), (false, &saved[1]));
+        assert!(shown(&again).iter().all(|s| !s.copied));
+        // Each backup is made in a folder of its own, which goes again when it holds one file or none.
+        let folders = || {
+            std::fs::read_dir(&docs).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count()
+        };
+        assert_eq!(folders(), 1, "only the first backup's folder");
+        // The node's wallet changed: copied again, alone, so straight into Documents.
+        write(&p.datadir.join("wallet.dat"), &[2u8; 300]);
+        let one = backup_wallets(&mgr, &docs).await.unwrap();
+        assert!(one[0].copied && Path::new(&one[0].saved).parent().unwrap() == docs, "{:?}", one);
+        assert!(Path::new(&one[0].saved).is_file(), "{:?}", one);
+        assert_eq!(mgr.backups.lock().unwrap().last().unwrap().saved, one[1].saved);
+        assert!(mgr.backups.lock().unwrap().iter().any(|b| b.saved == one[0].saved), "recorded where it ended up");
+        assert!(!one[1].copied, "{:?}", one);
+        assert_eq!(folders(), 1);
+        // Both changed: a folder again.
+        write(&p.datadir.join("wallet.dat"), &[3u8; 300]);
+        write(&p.home.join(".freebank.old-1727000000/wallets/wallet.dat"), b"old node's, again");
+        let both = backup_wallets(&mgr, &docs).await.unwrap();
+        assert!(both.iter().all(|b| b.copied), "{:?}", both);
+        assert_ne!(Path::new(&both[0].saved).parent().unwrap(), docs);
+        assert_eq!(folders(), 2);
+        write(&p.home.join(".freebank.old-1727000000/wallets/wallet.dat"), b"old node's");
+        // The moved-aside one changed: copied again.
+        write(&p.home.join(".freebank.old-1727000000/wallets/wallet.dat"), b"old node's, changed");
+        let changed = backup_wallets(&mgr, &docs).await.unwrap();
+        assert!(!changed[0].copied && changed[1].copied && changed[1].saved != saved[1], "{:?}", changed);
+        assert_eq!(std::fs::read(&changed[1].saved).unwrap(), b"old node's, changed");
+
         // Only a moved-aside wallet: that one is still backed up.
         std::fs::remove_file(p.datadir.join("wallet.dat")).unwrap();
         let saved = backup_wallet(&mgr, &docs).await.unwrap();
         assert_eq!(saved.len(), 1, "{:?}", saved);
-        // (-2 when it lands in the same second as the backup above: nothing is overwritten.)
         assert!(saved[0].contains("-freebank-old-1727000000"), "{}", saved[0]);
-        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"old node's");
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"old node's, changed");
 
         // No wallet anywhere.
         std::fs::remove_dir_all(p.home.join(".freebank.old-1727000000")).unwrap();

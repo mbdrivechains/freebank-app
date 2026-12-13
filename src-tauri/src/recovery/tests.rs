@@ -87,6 +87,7 @@ fn protection_reads_the_wallet_and_the_seed_file() {
         wallet_key_at: Some(25),
         key_seed_id: None,
         same_pass: vec![],
+        words_key_at: Default::default(),
     }
     .save(&d)
     .unwrap();

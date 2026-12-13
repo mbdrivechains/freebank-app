@@ -952,26 +952,86 @@ fn copies_from_before_the_words_key() {
         (hosted.clone(), WalletFile::Encrypted),
         (words.clone(), WalletFile::Encrypted),
     ];
-    assert!(backups_before(&list, None).is_empty(), "the wallet never moved");
-    assert!(backups_before(&list, Some(now - 3600)).is_empty(), "written after the move");
-    // The unencrypted one has its own red check.
-    assert_eq!(backups_before(&list, Some(now + 60)), vec![old.clone(), words.clone()]);
-    assert!(older_copies_check(&[], &[], false).is_none());
-    let c = older_copies_check(&[old.clone()], &[], false).unwrap();
+    let at = |main: Option<u64>| crate::recovery::Record { wallet_key_at: main, ..Default::default() };
+    assert!(backups_before(&list, &at(None)).is_empty(), "the wallet never moved");
+    assert!(backups_before(&list, &at(Some(now - 3600))).is_empty(), "written after the move");
+    // The unencrypted one has its own red check. words-1 has no time of its own: the main wallet's stands for it.
+    assert_eq!(backups_before(&list, &at(Some(now + 60))), vec![old.clone(), words.clone()]);
+    // words-1 moved before its backup was written (security QD1-n2): only the main one's backup is old.
+    let mut own = at(Some(now + 60));
+    own.words_key_at.insert("words-1".into(), now - 3600);
+    assert_eq!(backups_before(&list, &own), vec![old.clone()]);
+    assert!(older_copies_check(&[], &[], &CopiesFix::BackUpAgain).is_none());
+    let c = older_copies_check(&[old.clone()], &[], &CopiesFix::BackUpAgain).unwrap();
     assert_eq!((c.id, c.level), ("copies-before-key", Level::Warn));
-    assert_eq!(c.title, "A wallet copy uses the old lock");
-    assert!(c.detail.contains("The backup listed was made before that, so it still opens with your passphrase alone."), "{}", c.detail);
+    assert_eq!(c.title, "An older backup opens with your passphrase alone");
+    assert!(c.detail.contains("The backup listed was made before that: anyone who gets a copy of it can open it by guessing your passphrase."), "{}", c.detail);
     assert!(c.fix.starts_with("Once your recovery words are written down"), "{}", c.fix);
+    assert!(c.fix.contains("delete only the copy listed, unless it holds coins"), "{}", c.fix);
     assert_eq!(c.files, vec![old.to_string_lossy().into_owned()]);
     let aside = dir.join("node.old-1").join("wallet.dat");
-    let two = older_copies_check(&[old.clone()], &[aside.clone()], false).unwrap();
-    assert_eq!(two.title, "2 wallet copies use the old lock");
+    let two = older_copies_check(&[old.clone()], &[aside.clone()], &CopiesFix::BackUpAgain).unwrap();
+    assert_eq!(two.title, "2 older wallet copies keep the old lock");
+    assert_eq!(older_copies_check(&[old.clone(), old.clone()], &[], &CopiesFix::BackUpAgain).unwrap().title, "2 older backups open with your passphrase alone");
+    assert_eq!(older_copies_check(&[], &[aside.clone()], &CopiesFix::BackUpAgain).unwrap().title, "A wallet FreeBank moved aside keeps its old lock");
     // Backed up since the move: only the deleting is left.
-    let since = older_copies_check(&[old.clone()], &[], true).unwrap();
-    assert!(since.fix.starts_with("Your last backup uses the new lock. Delete the older copies listed"), "{}", since.fix);
+    let since = older_copies_check(&[old.clone()], &[], &CopiesFix::DeleteOnly).unwrap();
+    assert!(since.fix.starts_with("Your last backup has the stronger key. Delete only the copy listed"), "{}", since.fix);
+    assert!(since.fix.contains("from the same backup belong to other wallets and still count"), "{}", since.fix);
+    let unmoved = older_copies_check(&[old.clone()], &[], &CopiesFix::Unmoved(vec!["Savings".into()])).unwrap();
+    assert!(
+        unmoved.fix.starts_with("Your last backup still holds \u{201c}Savings\u{201d} with your passphrase alone: that wallet moves"),
+        "{}",
+        unmoved.fix
+    );
     assert!(two.detail.contains("The wallet FreeBank moved aside keeps the lock it had"), "{}", two.detail);
     assert_eq!(two.files.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_never_a_backup() {
+    // security BK-1a: a hand-made link to the live wallet must not pass as its backup.
+    let dir = base("link");
+    let real = dir.join("FreeBank-wallet-20261213-010101.dat");
+    std::fs::write(&real, b"x").unwrap();
+    let live = dir.join("live-wallet.dat");
+    std::fs::write(&live, b"y").unwrap();
+    std::os::unix::fs::symlink(&live, dir.join("FreeBank-wallet-20261213-020202.dat")).unwrap();
+    let own = dir.join("FreeBank-wallet-20261213-030303");
+    std::fs::create_dir(&own).unwrap();
+    std::os::unix::fs::symlink(&live, own.join("FreeBank-wallet-20261213-030303.dat")).unwrap();
+    let inside = own.join("FreeBank-wallet-20261213-030303-words-1.dat");
+    std::fs::write(&inside, b"z").unwrap();
+    // A linked folder isn't looked in either.
+    std::os::unix::fs::symlink(&own, dir.join("FreeBank-wallet-20261213-040404")).unwrap();
+    assert_eq!(backups_in(&dir), vec![real, inside]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_the_old_lock_item_says_to_do() {
+    use crate::recovery::Record;
+    use crate::wallets::ExtraWallet;
+    let w = |name: &str, label: &str, kind: &str| ExtraWallet { name: name.into(), label: label.into(), kind: kind.into(), index: None };
+    let words = vec![w("words-1", "Savings", "words"), w("file-a", "Old", "file")];
+    let rec = |backup: Option<u64>, main: Option<u64>, w1: Option<u64>| {
+        let mut r = Record { backup_at: backup, wallet_key_at: main, ..Default::default() };
+        if let Some(t) = w1 {
+            r.words_key_at.insert("words-1".into(), t);
+        }
+        r
+    };
+    assert_eq!(copies_fix(&rec(None, Some(100), None), &words), CopiesFix::BackUpAgain);
+    assert_eq!(copies_fix(&rec(Some(90), Some(100), None), &words), CopiesFix::BackUpAgain);
+    // After the main move, but words-1 hasn't moved: the backup holds it under the passphrase (security QD1-n2).
+    assert_eq!(copies_fix(&rec(Some(110), Some(100), None), &words), CopiesFix::Unmoved(vec!["Savings".into()]));
+    // words-1 moved after the last backup: back up again.
+    assert_eq!(copies_fix(&rec(Some(110), Some(100), Some(120)), &words), CopiesFix::BackUpAgain);
+    assert_eq!(copies_fix(&rec(Some(130), Some(100), Some(120)), &words), CopiesFix::DeleteOnly);
+    // A file wallet never moves; no words wallet at all.
+    assert_eq!(copies_fix(&rec(Some(110), Some(100), None), &words[1..]), CopiesFix::DeleteOnly);
 }
 
 #[test]
@@ -1007,6 +1067,12 @@ fn backups_of_the_words_wallets_by_name() {
     ] {
         assert!(!of(no), "{no}");
     }
+    // Which wallet: 0 the main one, i words-<i>.
+    let index = |n: &str| backup_words_index(Path::new(&format!("/home/a/{}", n)));
+    assert_eq!(index("FreeBank-wallet-20261212-191220-2.dat"), Some(0));
+    assert_eq!(index("FreeBank-wallet-20261212-191220-wallets-words-12.dat"), Some(12));
+    assert_eq!(index("FreeBank-wallet-20261212-191220-words-1-2.dat"), Some(1));
+    assert_eq!(index("FreeBank-wallet-20261212-191220-hosted-3.dat"), None);
 }
 
 #[test]

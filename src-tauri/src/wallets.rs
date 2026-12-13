@@ -262,7 +262,7 @@ pub(crate) async fn add_words(
     if crate::wallet_pass::words_confirmed(&mgr.app_dir, &entropy) {
         let key = crate::wallet_pass::key(&entropy, index);
         match w.call_fresh_typed("walletpassphrasechange", vec![json!(pass.as_str()), json!(key.as_str())]).await {
-            Ok(_) | Err(RpcError::Rpc { code: -14, .. }) => {}
+            Ok(_) | Err(RpcError::Rpc { code: -14, .. }) => crate::recovery::note_words_key(&mgr.app_dir, &name),
             Err(e) => eprintln!("wallets: {} stays on its passphrase for now: {}", name, say(e)),
         }
     }

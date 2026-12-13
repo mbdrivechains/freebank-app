@@ -11,6 +11,7 @@
   import { onDestroy, onMount } from "svelte";
   import PassphraseFields from "./PassphraseFields.svelte";
   import PathText from "./PathText.svelte";
+  import BackupSaved from "./BackupSaved.svelte";
   import RecoveryWords from "./RecoveryWords.svelte";
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
@@ -28,6 +29,7 @@
     type BackupFile,
     type Checked,
     type MovePlan,
+    type SavedBackup,
     type WalletInfo,
   } from "../lib/walletSeed";
 
@@ -78,7 +80,7 @@
 
   // ---- Back up ----
   let backingUp = false;
-  let saved: string[] = [];
+  let saved: SavedBackup[] = [];
   let backupError = "";
   async function backup() {
     backingUp = true;
@@ -352,7 +354,7 @@
         </div>
         <button class="secondary" on:click={backup} disabled={backingUp}>{backingUp ? "Backing up…" : "Back up"}</button>
       </div>
-      {#each saved as s}<p class="hint">Saved to <span class="mono"><PathText path={s} /></span></p>{/each}
+      <BackupSaved {saved} />
       {#if backupError}<p class="soft-error">{backupError}</p>{/if}
 
       {#if !info.encrypted}

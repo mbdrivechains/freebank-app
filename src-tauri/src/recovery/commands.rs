@@ -335,7 +335,11 @@ pub fn passphrase_changed(app: &AppHandle) {
 
 /// Back up now, into Documents (or the home folder), and record when.
 #[tauri::command]
-pub async fn wallet_backup_now(app: AppHandle, client: State<'_, ClientState>, mgr: State<'_, Mgr>) -> Result<Vec<String>, String> {
+pub async fn wallet_backup_now(
+    app: AppHandle,
+    client: State<'_, ClientState>,
+    mgr: State<'_, Mgr>,
+) -> Result<Vec<crate::node::obliterate::Saved>, String> {
     let path = app.path();
     let folder = path
         .document_dir()
@@ -346,7 +350,7 @@ pub async fn wallet_backup_now(app: AppHandle, client: State<'_, ClientState>, m
     // The main wallet, whichever the screens chose (v0.2.6, several wallets).
     let shared = client.lock().await;
     let mut c = shared.for_main();
-    ops::backup(&mgr, &mut c, &folder).await
+    ops::backup(&mgr, &mut c, &folder).await.map(|b| crate::node::obliterate::shown(&b))
 }
 
 /// "Restore from a backup file": the screen sends the chosen file's bytes, base64 in `data` (plain

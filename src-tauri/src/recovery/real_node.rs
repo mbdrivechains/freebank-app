@@ -384,8 +384,12 @@ async fn real_node_through_the_app() {
     // A backup, recorded.
     let docs = dir.join("Documents");
     std::fs::create_dir_all(&docs).unwrap();
-    let saved = ops::backup(&mgr, &mut c, &docs).await.unwrap();
+    let saved: Vec<String> = ops::backup(&mgr, &mut c, &docs).await.unwrap().into_iter().map(|b| b.saved).collect();
     assert_eq!(saved.len(), 1);
+    // The running node saves it into the backup's own folder; alone, it moves up into Documents and the folder goes.
+    assert_eq!(Path::new(&saved[0]).parent().unwrap(), docs, "{}", saved[0]);
+    assert!(Path::new(&saved[0]).is_file());
+    assert_eq!(std::fs::read_dir(&docs).unwrap().count(), 1, "no folder left behind");
 
     // That backup on another computer (a fresh app, no saved words): the passphrase alone doesn't open it, and says
     // the words may; the words restored into it open it, and it ends on their key under the new passphrase.

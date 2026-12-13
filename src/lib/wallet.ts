@@ -16,6 +16,7 @@
 import { get, writable } from "svelte/store";
 import { api, type WalletStatus } from "./api";
 import { Cancelled, RPC, nice, rpcCode } from "./errors";
+import { loadProtection } from "./walletSeed";
 
 export type { WalletStatus };
 
@@ -130,6 +131,9 @@ export async function withUnlock<T>(action: () => Promise<T>, opts: UnlockOption
     // Unlocked already (someone unlocked it for longer): run it, and leave the lock as it is.
     if (!st || st.unlocked_until > 0) return action();
     await askToUnlock(what);
+    // The first unlock after the words are confirmed moves the wallet to their key: Home's backup box then says a
+    // backup is due again, at once rather than on the next visit (ux, v0.7.20).
+    void loadProtection();
     try {
       return await action();
     } finally {

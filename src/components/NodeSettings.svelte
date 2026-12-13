@@ -364,7 +364,10 @@
                 <span>{walletCount > 1 ? "Every wallet stays" : "Your wallet stays"}: nothing ticked holds one.</span>
               {/if}
               {#each plan.backups as b}
-                <span>Backed up {walletName(b.wallet)} to <span class="path"><PathText path={b.saved} /></span></span>
+                <span>
+                  {b.copied ? `Backed up ${walletName(b.wallet)} to` : `${walletName(b.wallet)} is already backed up, unchanged, at`}
+                  <span class="path"><PathText path={b.saved} /></span>
+                </span>
               {/each}
               <button class="secondary" on:click={backup} disabled={backingUp || busy}>
                 {backingUp

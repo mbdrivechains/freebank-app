@@ -567,21 +567,30 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// FreeBank-wallet-*.dat files in `folder`: the backups "Back up wallet" saved there, this session or
-/// an earlier one (v0.1.1 didn't list them anywhere).
+/// FreeBank-wallet-*.dat files in `folder`, or in a FreeBank-wallet-* folder in it: the backups "Back up wallet" saved
+/// there, this session or an earlier one (v0.1.1 didn't list them anywhere).
 pub fn backups_in(folder: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            n.starts_with(BACKUP_PREFIX) && n.ends_with(".dat")
-        })
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    let named = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(BACKUP_PREFIX))
+            .collect()
+    };
+    // A plain file only: a link stands for nothing it points at (security BK-1a: a hand-made link to the live wallet
+    // would pass as its backup, and Obliterate would then remove the real one). DirEntry::file_type doesn't follow links.
+    let is_dat =
+        |e: &std::fs::DirEntry| e.file_name().to_string_lossy().ends_with(".dat") && e.file_type().is_ok_and(|t| t.is_file());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for e in named(folder) {
+        if is_dat(&e) {
+            found.push(e.path());
+        } else if e.file_type().is_ok_and(|t| t.is_dir()) {
+            // A backup of several files has a folder of its own, named like them (v0.7.21).
+            found.extend(named(&e.path()).iter().filter(|f| is_dat(f)).map(|f| f.path()));
+        }
+    }
     found.sort();
     found
 }
@@ -607,18 +616,24 @@ pub fn known_backups(recorded: &[PathBuf], folders: &[PathBuf]) -> Vec<PathBuf> 
 
 /// Wallet copies under the old lock once the main wallet has moved to the words' key (crate::wallet_pass, v0.7.20):
 /// the app's backups written before the move (`older`), which open with the passphrase alone, and the wallets it moved
-/// aside (`asides`), which keep whatever lock they had. Each is listed. `backed_up_since`: a backup from after the move
-/// exists, so the fix is only to delete the older copies (ux, v0.7.20).
-pub fn older_copies_check(older: &[PathBuf], asides: &[PathBuf], backed_up_since: bool) -> Option<Check> {
+/// aside (`asides`), which keep whatever lock they had. Each is listed. `fix`: what's left to do (`copies_fix`).
+pub fn older_copies_check(older: &[PathBuf], asides: &[PathBuf], fix: &CopiesFix) -> Option<Check> {
     let n = older.len() + asides.len();
     if n == 0 {
         return None;
     }
     let mut detail = String::from("FreeBank now locks your wallet with a stronger key, made from your recovery words.");
+    // Said as the risk, not as a convenience (ux, v0.7.20).
     match older.len() {
         0 => {}
-        1 => detail.push_str(" The backup listed was made before that, so it still opens with your passphrase alone."),
-        _ => detail.push_str(" The backups listed were made before that, so they still open with your passphrase alone."),
+        1 => detail.push_str(
+            " The backup listed was made before that: anyone who gets a copy of it can open it by guessing your \
+             passphrase. A new backup opens only with your recovery words, anywhere but this computer.",
+        ),
+        _ => detail.push_str(
+            " The backups listed were made before that: anyone who gets a copy of one can open it by guessing your \
+             passphrase. A new backup opens only with your recovery words, anywhere but this computer.",
+        ),
     }
     match asides.len() {
         0 => {}
@@ -634,14 +649,41 @@ pub fn older_copies_check(older: &[PathBuf], asides: &[PathBuf], backed_up_since
     let mut c = Check::new(
         "copies-before-key",
         Level::Warn,
-        if n == 1 { "A wallet copy uses the old lock".to_string() } else { format!("{} wallet copies use the old lock", n) },
+        match (older.len(), asides.len()) {
+            (1, 0) => "An older backup opens with your passphrase alone".to_string(),
+            (_, 0) => format!("{} older backups open with your passphrase alone", n),
+            (0, 1) => "A wallet FreeBank moved aside keeps its old lock".to_string(),
+            (0, _) => format!("{} wallets FreeBank moved aside keep their old locks", n),
+            _ => format!("{} older wallet copies keep the old lock", n),
+        },
         detail,
-        if backed_up_since {
-            "Your last backup uses the new lock. Delete the older copies listed, unless one holds coins your current \
-             wallet doesn't."
-        } else {
-            "Once your recovery words are written down, back up your wallet again (Settings › Wallet › Back up). Then \
-             delete the older copies, unless one holds coins your current wallet doesn't."
+        &match fix {
+            // Only the files listed: files beside them from the same backup can be the backups of wallets that haven't
+            // changed since, which still count (ux 114).
+            CopiesFix::DeleteOnly => format!(
+                "Your last backup has the stronger key. Delete only {} listed, unless {} coins your current wallet \
+                 doesn't. Files beside {} from the same backup belong to other wallets and still count: keep them.",
+                if n == 1 { "the copy" } else { "the copies" },
+                if n == 1 { "it holds" } else { "one holds" },
+                if n == 1 { "it" } else { "them" },
+            ),
+            CopiesFix::BackUpAgain => format!(
+                "Once your recovery words are written down, back up your wallet again (Settings › Wallet › Back up). Then \
+                 delete only {} listed, unless {} coins your current wallet doesn't.",
+                if n == 1 { "the copy" } else { "the copies" },
+                if n == 1 { "it holds" } else { "one holds" },
+            ),
+            CopiesFix::Unmoved(labels) => {
+                let named = labels.iter().map(|l| format!("\u{201c}{}\u{201d}", l)).collect::<Vec<_>>().join(", ");
+                let one = labels.len() == 1;
+                format!(
+                    "Your last backup still holds {} with your passphrase alone: {} to the stronger key the next time you \
+                     unlock it (choose it at the top of the window). Then back up again, and delete only the copies \
+                     listed, unless one holds coins your current wallet doesn't.",
+                    named,
+                    if one { "that wallet moves" } else { "each of those wallets moves" },
+                )
+            }
         },
     );
     c.files = older.iter().chain(asides).map(|p| p.to_string_lossy().into_owned()).collect();
@@ -686,16 +728,20 @@ pub fn same_pass_check(names: &[String], labels: &[crate::wallets::ExtraWallet])
 /// folder's wallet: told by its name, which node/obliterate.rs's backup_wallet makes as
 /// FreeBank-wallet-<time>[-<older folder>][-<the wallet's place in its data folder>][-<n>].dat, <time> being
 /// YYYYMMDD-HHMMSS (or unix seconds), and -<n> added when the name was taken.
+#[cfg(test)]
 pub fn backup_of_words_wallet(path: &Path) -> bool {
+    backup_words_index(path).is_some()
+}
+
+/// The words' wallet `path` (see `backup_of_words_wallet`) is a copy of, by its index (crate::wallet_pass): 0 for the
+/// main wallet, i for `words-<i>`. None for any other wallet's backup.
+pub fn backup_words_index(path: &Path) -> Option<u32> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let Some(rest) = path
+    let rest = path
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix(BACKUP_PREFIX))
-        .and_then(|n| n.strip_suffix(".dat"))
-    else {
-        return false;
-    };
+        .and_then(|n| n.strip_suffix(".dat"))?;
     let b = rest.as_bytes();
     let dated = b.len() >= 15
         && b[..8].iter().all(u8::is_ascii_digit)
@@ -703,31 +749,41 @@ pub fn backup_of_words_wallet(path: &Path) -> bool {
         && b[9..15].iter().all(u8::is_ascii_digit);
     let after = if dated { &rest[15..] } else { rest.trim_start_matches(|c: char| c.is_ascii_digit()) };
     if after.len() == rest.len() {
-        return false;
+        return None;
     }
     let place = match after.strip_prefix('-') {
         Some(p) => p,
-        None => return after.is_empty(),
+        None => return after.is_empty().then_some(0),
     };
     // The main wallet: no place, or only the -<n> of a taken name.
     if digits(place) {
-        return true;
+        return Some(0);
     }
     // words-<i>, at the top of the data folder or in its wallets/, maybe with a -<n>.
-    let Some(i) = place.strip_prefix("wallets-").unwrap_or(place).strip_prefix("words-") else { return false };
+    let i = place.strip_prefix("wallets-").unwrap_or(place).strip_prefix("words-")?;
     let mut parts = i.splitn(2, '-');
-    digits(parts.next().unwrap_or("")) && parts.next().map_or(true, digits)
+    let index = parts.next().filter(|i| digits(i))?.parse::<u32>().ok().filter(|i| *i > 0)?;
+    parts.next().map_or(true, digits).then_some(index)
 }
 
-/// The encrypted backups among `backups` of the wallets the recovery words lock (`backup_of_words_wallet`) last written
-/// before `moved` (unix seconds).
-pub fn backups_before(backups: &[(PathBuf, WalletFile)], moved: Option<u64>) -> Vec<PathBuf> {
-    let Some(moved) = moved else { return vec![] };
+/// When the words' wallet of index `i` (0 the main one, i `words-<i>`) moved to its key, as `rec` has it. A words
+/// wallet with no time of its own falls back on the main wallet's (it may have moved under v0.7.20, before each one's
+/// time was kept).
+pub fn moved_at(rec: &crate::recovery::Record, i: u32) -> Option<u64> {
+    match i {
+        0 => rec.wallet_key_at,
+        _ => rec.words_key_at.get(&format!("words-{}", i)).copied().or(rec.wallet_key_at),
+    }
+}
+
+/// The encrypted backups among `backups` of the wallets the recovery words lock (`backup_words_index`) last written
+/// before their own wallet moved to its key (`moved_at`).
+pub fn backups_before(backups: &[(PathBuf, WalletFile)], rec: &crate::recovery::Record) -> Vec<PathBuf> {
     backups
         .iter()
         .filter(|(_, w)| *w == WalletFile::Encrypted)
-        .filter(|(p, _)| backup_of_words_wallet(p))
         .filter(|(p, _)| {
+            let Some(moved) = backup_words_index(p).and_then(|i| moved_at(rec, i)) else { return false };
             std::fs::metadata(p)
                 .and_then(|m| m.modified())
                 .ok()
@@ -736,6 +792,34 @@ pub fn backups_before(backups: &[(PathBuf, WalletFile)], moved: Option<u64>) -> 
         })
         .map(|(p, _)| p.clone())
         .collect()
+}
+
+/// What the old-lock item tells someone to do (`older_copies_check`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CopiesFix {
+    /// No backup since the last move yet: back up again, then delete the copies listed.
+    BackUpAgain,
+    /// The last backup came after every move: only the deleting is left.
+    DeleteOnly,
+    /// The last backup came after every move so far, but these wallets made from the words (by label) haven't moved
+    /// yet, so it still holds them under the passphrase (security QD1-n2).
+    Unmoved(Vec<String>),
+}
+
+/// The fix the old-lock item gives, from `rec` and the wallets made from the words beside the main one (`words`, as
+/// Settings has them).
+pub fn copies_fix(rec: &crate::recovery::Record, words: &[crate::wallets::ExtraWallet]) -> CopiesFix {
+    let last = rec.backup_at;
+    let after_all = last.is_some() && last >= rec.wallet_key_at && rec.words_key_at.values().all(|t| last >= Some(*t));
+    if !after_all {
+        return CopiesFix::BackUpAgain;
+    }
+    let unmoved: Vec<String> = words
+        .iter()
+        .filter(|w| w.kind == "words" && !rec.words_key_at.contains_key(&w.name))
+        .map(|w| w.label.clone())
+        .collect();
+    if unmoved.is_empty() { CopiesFix::DeleteOnly } else { CopiesFix::Unmoved(unmoved) }
 }
 
 /// `backups`: each backup the app made and what it is, and each wallet a restore or setup moved aside
@@ -1256,8 +1340,8 @@ pub async fn run_checks(
         Some(_) => scanned_asides.iter().filter(|(_, w)| *w == WalletFile::Encrypted).map(|(p, _)| p.clone()).collect(),
         None => vec![],
     };
-    let backed_up_since = rec.backup_at.is_some() && rec.backup_at >= rec.wallet_key_at;
-    checks.extend(older_copies_check(&backups_before(&scanned, rec.wallet_key_at), &asides, backed_up_since));
+    let fix = copies_fix(&rec, &s.extra_wallets);
+    checks.extend(older_copies_check(&backups_before(&scanned, &rec), &asides, &fix));
     checks.extend(same_pass_check(&rec.same_pass, &s.extra_wallets));
     // Worst first; the order above within a level.
     checks.sort_by(|a, b| b.level.cmp(&a.level));

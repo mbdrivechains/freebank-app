@@ -201,6 +201,8 @@ export interface WipeItem {
 export interface WalletBackup {
   wallet: string;
   saved: string;
+  /** Written by this backup; false when an identical copy was already there (v0.7.21). */
+  copied: boolean;
 }
 
 export interface WipeTick {

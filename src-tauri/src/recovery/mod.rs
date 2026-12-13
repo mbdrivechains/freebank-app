@@ -137,6 +137,12 @@ pub struct Record {
     /// of one tests guesses at that passphrase the cheap way. Settings › Security lists them.
     #[serde(default)]
     pub same_pass: Vec<String>,
+    /// When each other wallet made from the words (`words-<i>`, by its name in the node) moved to its own key (v0.7.21,
+    /// security QD1-n2): each moves at its own first unlock, so its backups are tested against its own time. One found
+    /// already on its key with no time here (it moved under v0.7.20) gets the time it was found: at worst an extra "back
+    /// up again", never a backup under the old lock left off the list (security QD1-n3).
+    #[serde(default)]
+    pub words_key_at: std::collections::BTreeMap<String, u64>,
 }
 
 impl Record {
@@ -210,6 +216,25 @@ pub(crate) fn note_wallet_key(app_dir: &Path, hd: Option<&str>) {
     if let Err(e) = r.save(app_dir) {
         eprintln!("wallet: couldn't record the move to the words' key: {}", e);
     }
+}
+
+/// Record that the wallet `name` (`words-<i>`) is on its words' key now (`Record::words_key_at`): it moved just now, or
+/// was found there with no time recorded (when it moved isn't known, so now stands for it). The first time recorded
+/// stays.
+pub(crate) fn note_words_key(app_dir: &Path, name: &str) {
+    let mut r = Record::load(app_dir);
+    if r.words_key_at.contains_key(name) {
+        return;
+    }
+    r.words_key_at.insert(name.to_string(), now());
+    if let Err(e) = r.save(app_dir) {
+        eprintln!("wallet: couldn't record {}'s move to its words' key: {}", name, e);
+    }
+}
+
+/// A wallet the words made beside the main one, by its name in the node: `words-<i>`.
+pub(crate) fn is_words_wallet(name: Option<&str>) -> Option<&str> {
+    name.filter(|n| n.strip_prefix("words-").is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// Record whether the wallet `name` opened with the saved words' passphrase while having another seed

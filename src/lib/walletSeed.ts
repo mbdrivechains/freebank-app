@@ -21,6 +21,13 @@ import { api, tauriInvoke } from "./api";
 
 export type AppSeed = "none" | "matches" | "other";
 
+/** One file a Back up saved: written now (`copied`), or an identical copy already there; `plain`: no passphrase. */
+export interface SavedBackup {
+  path: string;
+  copied: boolean;
+  plain: boolean;
+}
+
 export interface Protection {
   encrypted: boolean;
   /** Unix time (node clock) the wallet locks again; 0 while locked or without a passphrase. */
@@ -223,7 +230,7 @@ export const walletSeed = {
   forgetCopiedWords: () => tauriInvoke("clipboard_forget_words") as Promise<void>,
   changePassphrase: (old: string, next: string) =>
     tauriInvoke("wallet_change_passphrase", { old, new: next }) as Promise<Changed>,
-  backupNow: () => tauriInvoke("wallet_backup_now") as Promise<string[]>,
+  backupNow: () => tauriInvoke("wallet_backup_now") as Promise<SavedBackup[]>,
   /** The chosen file's bytes, as base64 in plain JSON. */
   restoreFileCheck: (bytes: Uint8Array) => tauriInvoke("wallet_restore_file_check", { data: toBase64(bytes) }) as Promise<BackupFile>,
   restoreFileStart: (token: string) => tauriInvoke("wallet_restore_file_start", { token }) as Promise<void>,

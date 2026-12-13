@@ -160,8 +160,12 @@ pub(crate) async fn change_passphrase(
     // passphrase.
     let to = key.as_ref().filter(|_| may_move).map_or(new.as_str(), |k| k.as_str());
     let mut r = c.call_fresh_typed("walletpassphrasechange", vec![json!(old.as_str()), json!(to)]).await;
-    if key.is_some() && may_move && r.is_ok() && crate::wallet::is_main(c.wallet()) {
-        note_wallet_key(app_dir, info["hdmasterkeyid"].as_str());
+    if key.is_some() && may_move && r.is_ok() {
+        if crate::wallet::is_main(c.wallet()) {
+            note_wallet_key(app_dir, info["hdmasterkeyid"].as_str());
+        } else if let Some(n) = super::is_words_wallet(c.wallet()) {
+            super::note_words_key(app_dir, n);
+        }
     }
     if let (Some(k), Err(e)) = (&key, &r) {
         if is_code(e, RPC_WALLET_PASSPHRASE_INCORRECT) {
@@ -213,11 +217,16 @@ pub(crate) async fn change_passphrase(
 
 /// Back the wallet up into `folder` (the node writes it with backupwallet, or its file is copied when
 /// it is stopped), and record when, and for which HD seed.
-pub(crate) async fn backup(mgr: &NodeManager, c: &mut FreeBankClient, folder: &Path) -> Result<Vec<String>, String> {
+pub(crate) async fn backup(
+    mgr: &NodeManager,
+    c: &mut FreeBankClient,
+    folder: &Path,
+) -> Result<Vec<crate::node::obliterate::Backup>, String> {
     // The seed is read before: with several wallets the backup stops the app's own node for a moment, and just after
     // it the node doesn't answer yet, which left the backup's seed unrecorded (and Home asking for a backup again).
     let before = hd_seed(c).await;
-    let saved = crate::node::obliterate::backup_wallet(mgr, folder).await?;
+    let backups = crate::node::obliterate::backup_wallets(mgr, folder).await?;
+    let saved: Vec<String> = backups.iter().map(|b| b.saved.clone()).collect();
     // Listed in <app data>/backups.json, as the node screens' "Back up wallet" does, so Settings >
     // Security checks it in later sessions too.
     crate::security::record_backups(mgr, &saved);
@@ -232,7 +241,7 @@ pub(crate) async fn backup(mgr: &NodeManager, c: &mut FreeBankClient, folder: &P
         r.backup_path = saved.first().cloned();
         r.save(&mgr.app_dir)?;
     }
-    Ok(saved)
+    Ok(backups)
 }
 
 async fn hd_seed(c: &mut FreeBankClient) -> Option<String> {
