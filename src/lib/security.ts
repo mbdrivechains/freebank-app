@@ -20,6 +20,8 @@ export interface SecurityItem {
   fix: string;
   /** Files "Show in folder" can open (unencrypted backups). */
   files?: string[];
+  /** Of `files`, the newest backup of each wallet that has several: marked "newest: keep it". */
+  keep?: string[];
 }
 
 export interface SecurityReport {

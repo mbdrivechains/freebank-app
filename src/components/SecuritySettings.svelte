@@ -113,7 +113,7 @@
         {/if}
         {#each it.files ?? [] as f}
           <div class="sec-file">
-            <span class="mono sec-path"><PathText path={f} /></span>
+            <span class="sec-path"><span class="mono"><PathText path={f} /></span>{#if it.keep?.includes(f)}<span class="sec-keep">&nbsp;· newest: keep it</span>{/if}</span>
             <button class="secondary sec-btn" on:click={() => reveal(f)}>Show in folder</button>
           </div>
         {/each}
@@ -236,6 +236,10 @@
     flex: 1;
     min-width: 0;
     font-size: 12px;
+  }
+  .sec-keep {
+    color: var(--success-color, #4caf7a);
+    font-weight: 600;
   }
   .sec-btn {
     flex: none;

@@ -2,6 +2,7 @@
   import type { Transaction } from "../lib/api";
   import { BASE_TICKER } from "../lib/brand";
   import { CONFIRMED_AT } from "../lib/receipts";
+  import { afterBlocks, blocksToSpend, maturity } from "../lib/deposit";
 
   export let tx: Transaction;
   /** A faster send replaced it (Speed up). */
@@ -29,7 +30,9 @@
   </div>
   <div class="tx-details">
     <div class="tx-type">{kind}</div>
-    {#if tx.category === "immature" && tx.amount > 0}<div class="tx-date">Spendable after the next block</div>{/if}
+    {#if tx.category === "immature" && tx.amount > 0}<div class="tx-date">{$maturity
+        ? `Spendable ${afterBlocks(blocksToSpend(tx.confirmations, $maturity))}`
+        : "Not spendable yet"}</div>{/if}
     {#if feeText}<div class="tx-date">{feeText}</div>{/if}
     <div class="tx-date">{formattedDate}</div>
     {#if tx.address}

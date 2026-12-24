@@ -3,7 +3,7 @@
   import { BASE_TICKER } from "../lib/brand";
   import { network } from "../lib/network";
   import { fmtEcx } from "../lib/amount";
-  import { getPending, type Pending } from "../lib/deposit";
+  import { getPending, maturity, type Pending } from "../lib/deposit";
 
   export let balance: number;
   export let onRefresh: () => Promise<void>;
@@ -51,7 +51,11 @@
         <div><span class="mono">+{fmtEcx(pending.unconfirmed)} {BASE_TICKER}</span> on its way: waiting for a FreeBank block ({$network.block_wait})</div>
       {/if}
       {#if pending.immature > 0}
-        <div><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> arriving: a deposit or new coins, spendable after the next block</div>
+        <div><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> arriving: a deposit or new coins, {$maturity === 1
+          ? "spendable after the next block"
+          : $maturity
+            ? `spendable within ${$maturity} FreeBank blocks${$maturity === 6 ? ` (${$network.six_blocks_wait})` : ""}`
+            : "not spendable yet"}</div>
       {/if}
     </div>
   {/if}

@@ -49,7 +49,7 @@ export const depositAddress = writable<DepositAddress | null>(null);
 export const depositOpen = writable(false);
 
 /** The wallet's coins on their way, in sats: unconfirmed (incoming, not in a block yet) and
- *  immature (a deposit or newly mined coins, in a block but spendable only after the next one). */
+ *  immature (a deposit, a refund or a won block's coins, in a block but not spendable yet: see coinbaseMaturity). */
 export interface Pending {
   unconfirmed: number;
   immature: number;
@@ -58,6 +58,47 @@ export interface Pending {
 const toSats = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v * 1e8) : 0);
 
 export async function getPending(): Promise<Pending> {
-  const w = (await fbCall("getwalletinfo")) as { unconfirmed_balance?: number; immature_balance?: number };
+  const [w] = await Promise.all([
+    fbCall("getwalletinfo") as Promise<{ unconfirmed_balance?: number; immature_balance?: number }>,
+    loadMaturity(),
+  ]);
   return { unconfirmed: toSats(w?.unconfirmed_balance), immature: toSats(w?.immature_balance) };
+}
+
+/** How many FreeBank blocks a coinbase output (a deposit from eCash, a cancelled withdrawal's refund, a won block's
+ *  coins) waits after the block that pays it before it can be spent: the node's coinbase maturity. 1 up to node
+ *  v1.2.10; 6 from v1.2.11 on, on every network, so that when an eCash reorg pays a deposit again under a new txid,
+ *  nothing has yet spent the old one. The node doesn't report it, so it comes from the node's version
+ *  (getnetworkinfo's subversion, "/FreeBank:1.2.11/"). Null: not a FreeBank version string. */
+export function coinbaseMaturity(subversion: string): number | null {
+  const m = /FreeBank:(\d+)\.(\d+)\.(\d+)/.exec(subversion ?? "");
+  if (!m) return null;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const from = [1, 2, 11];
+  for (let i = 0; i < 3; i++) if (v[i] !== from[i]) return v[i] > from[i] ? 6 : 1;
+  return 6;
+}
+
+/** The running node's coinbase maturity (null until read, or if it can't be). */
+export const maturity = writable<number | null>(null);
+
+/** Read the node's version and set `maturity`; a node that doesn't answer leaves it as it was. */
+export async function loadMaturity(): Promise<void> {
+  try {
+    const n = (await fbCall("getnetworkinfo")) as { subversion?: string };
+    maturity.set(coinbaseMaturity(n?.subversion ?? ""));
+  } catch {
+    /* the next read tries again */
+  }
+}
+
+/** Blocks left before a coinbase output with `confirmations` can be spent, at least 1 while it's immature (the
+ *  wallet's (maturity + 1) - depth). */
+export function blocksToSpend(confirmations: number, m: number): number {
+  return Math.max(1, m + 1 - (confirmations > 0 ? confirmations : 0));
+}
+
+/** "after the next block", "after 6 more blocks". */
+export function afterBlocks(n: number): string {
+  return n <= 1 ? "after the next block" : `after ${n} more blocks`;
 }

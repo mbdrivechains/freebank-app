@@ -1,7 +1,7 @@
 {
   "name": "freebank",
   "private": true,
-  "version": "0.7.21",
+  "version": "0.7.22",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,8 @@
     "check:grams": "node scripts/grams-check.mjs",
     "check:moved": "node scripts/moved-check.mjs",
     "check:tillcap": "node scripts/tillcap-check.mjs",
-    "check:errors": "node scripts/errors-check.mjs"
+    "check:errors": "node scripts/errors-check.mjs",
+    "check:maturity": "node scripts/maturity-check.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^3.1.0",

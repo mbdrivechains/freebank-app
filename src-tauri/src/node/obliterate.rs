@@ -1122,7 +1122,7 @@ fn free_name(folder: &Path, base: &str) -> PathBuf {
 }
 
 /// Fit for a file name: letters, digits, - and _ stay, anything else becomes -.
-fn file_safe(s: &str) -> String {
+pub(crate) fn file_safe(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect()
@@ -1130,7 +1130,7 @@ fn file_safe(s: &str) -> String {
 
 /// "wallets/savings" -> "wallets-savings": a wallet's place in the data folder, fit for a file name.
 /// A wallet in a walletdir elsewhere is named after its folder and file ("mywallets-savings").
-fn wallet_label(datadir: &Path, wallet: &Path) -> String {
+pub(crate) fn wallet_label(datadir: &Path, wallet: &Path) -> String {
     let rel = match wallet.strip_prefix(datadir) {
         Ok(r) => r.to_string_lossy().into_owned(),
         Err(_) => wallet

@@ -15,7 +15,8 @@
   import { L1_TICKER } from "../lib/brand";
   import QrCode from "./QrCode.svelte";
   import { fmtEcx, parseEcx } from "../lib/amount";
-  import { depositAddress, depositOpen, getDepositAddress } from "../lib/deposit";
+  import { depositAddress, depositOpen, getDepositAddress, loadMaturity, maturity } from "../lib/deposit";
+  import { network } from "../lib/network";
   import { ecashStatus, type EcashStatus } from "../lib/ecash";
   import { nice } from "../lib/errors";
   import {
@@ -87,7 +88,17 @@
     }
   }
 
+  // A deposit is paid in a FreeBank block's coinbase, spendable only `maturity` blocks later (6 from node v1.2.11), with
+  // the wait in words where the newcomer first meets it (ux's note on candidate 6), and why, so a credited deposit that
+  // can't be spent yet doesn't read as a fault.
+  $: spendLater =
+    $maturity && $maturity > 1
+      ? `, and spendable ${$maturity} FreeBank blocks after that${$maturity === 6 ? ` (${$network.six_blocks_wait})` : ""}`
+      : "";
+  $: spendWhy = $maturity && $maturity > 1 ? ", so that an eCash reorganisation can't undo a payment made with it" : "";
+
   onMount(async () => {
+    loadMaturity();
     try {
       changer = await changerInfo();
     } catch {
@@ -151,7 +162,7 @@
     parError = "";
     try {
       await depositConfirm(quote.id, pass);
-      sentNote = `${coins(quote.sats)} sent. FreeBank credits it after the next eCash block and a FreeBank block.`;
+      sentNote = `${coins(quote.sats)} sent. It's credited after the next eCash block and a FreeBank block${spendLater}.`;
       quote = null;
       pass = "";
       amount = "";
@@ -218,7 +229,7 @@
       From your eCash wallet into FreeBank, at par: {coins(ec.main.trusted)} you can use now{ec.main.pending
         ? `, and ${coins(ec.main.pending)} on its way (change from a deposit counts here until it confirms)`
         : ""}. FreeBank builds and signs the deposit on this computer; it's credited after the next eCash block and a
-      FreeBank block.
+      FreeBank block{spendLater}{spendWhy}.
     </p>
     {#if sentNote}<p class="hint ok-note">{sentNote}</p>{/if}
     {#if !quote}

@@ -112,6 +112,9 @@ pub struct Network {
     /// How long a payment waits for its FreeBank block, in words (v0.7.11, ux's FRICTION 9: easynet's came 13 to 44
     /// minutes apart, not ten).
     pub block_wait: &'static str,
+    /// How long 6 FreeBank blocks take, in words: a deposit's wait before it can be spent, from node v1.2.11 (ux's note
+    /// on v0.7.22 candidate 6: a newcomer can't turn 6 blocks into a wait).
+    pub six_blocks_wait: &'static str,
     /// Offered by the network switch (mainnet: from fork day).
     pub ready: bool,
     /// FreeBank's own chain runs on this network. False: only the eCash wallet works (v0.7.5, eCash's mainnet while FreeBank
@@ -202,6 +205,7 @@ pub static BETA: Network = Network {
     name: "Beta",
     l1: "eCash beta",
     block_wait: "about ten minutes",
+    six_blocks_wait: "about an hour",
     ready: true,
     freebank_on: true,
     closed: Some("26 October 2026"),
@@ -313,14 +317,16 @@ static BETA_STACK: Stack = Stack {
 /// programs are easynet-4.1's (eCash v1.2.0's node, on Core 32.1, and the ecash-mainnet-3 enforcer) on the same chain,
 /// so `chain` stays `easynet-4` and Settings' Update keeps the data. Since v0.7.19 the node is easynet-4.2's (tag
 /// 0404337281): the same chain, with eCash's difficulty rule (ASERT) from block 6,624, which an easynet-4.1 node
-/// doesn't follow. Its enforcer stays easynet-4.1's (4.2's is the same binary).
+/// doesn't follow. Since v0.7.22 it's easynet-4.3's: the same chain, with eCash v1.4.0's 4,032-block coinbase maturity
+/// from block 6,912, a soft fork (a 4.2 node still follows; spending a block reward needs 4.3). Its enforcer stays
+/// easynet-4.1's (4.2's and 4.3's are the same binary).
 static EASYNET_STACK: Stack = Stack {
-    tag: "easynet-4.2",
+    tag: "easynet-4.3",
     chain: "easynet-4",
     node: Download {
-        url: "https://github.com/mbdrivechains/bitcoin/releases/download/easynet-4.2/bitcoin-easynet-4.2-{platform}.tar.gz",
-        linux: "14be569d6159ec3ffae7e7189045f37c05bb7322561ab6f9b9c660ab37b788df",
-        mac: "016b470e650b7a57149b0ae73b9affce38c3201ddbf1590aca95beb0e59709a0",
+        url: "https://github.com/mbdrivechains/bitcoin/releases/download/easynet-4.3/bitcoin-easynet-4.3-{platform}.tar.gz",
+        linux: "0f1143230ae032ec28b1719d2c2694a6ff74b52ac85057dc04ef96f4a64eae5b",
+        mac: "0680d7fd9827df0312a2fb81661f937ac4af912ced546a027cd1cfa31dbe5a4b",
     },
     enforcer: ENFORCER_EASYNET_4_1,
     section: "easynet",
@@ -343,6 +349,7 @@ pub static EASYNET: Network = Network {
     name: "easynet",
     l1: "easynet",
     block_wait: "usually 10 to 40 minutes",
+    six_blocks_wait: "usually 1 to 4 hours",
     ready: true,
     freebank_on: true,
     closed: None,
@@ -386,6 +393,7 @@ pub static MAINNET: Network = Network {
     name: "Mainnet",
     l1: "eCash",
     block_wait: "about ten minutes",
+    six_blocks_wait: "about an hour",
     // v0.7.5: offered, with only the eCash wallet working while FreeBank isn't open on eCash's mainnet.
     ready: true,
     freebank_on: false,
@@ -768,6 +776,8 @@ pub struct Info {
     pub l1: &'static str,
     /// How long a payment waits for its FreeBank block, in words.
     pub block_wait: &'static str,
+    /// How long 6 FreeBank blocks take, in words (a deposit's wait from node v1.2.11).
+    pub six_blocks_wait: &'static str,
     pub explorer: Option<&'static str>,
     /// The network has a faucet (`faucet_ask`).
     pub faucet: bool,
@@ -793,6 +803,7 @@ fn info_for(n: &'static Network) -> Info {
         name: n.name,
         l1: n.l1,
         block_wait: n.block_wait,
+        six_blocks_wait: n.six_blocks_wait,
         explorer: n.explorer,
         faucet: n.faucet.is_some(),
         stack: n.stack.is_some(),

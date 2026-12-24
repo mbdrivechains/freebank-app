@@ -1011,6 +1011,97 @@ fn a_link_is_never_a_backup() {
 }
 
 #[test]
+fn backups_of_wallets_with_no_passphrase_are_kept() {
+    // Told apart by name: "<time>-<the wallet's place>", maybe with a "-<n>" (ux 115).
+    let p = |n: &str| PathBuf::from(format!("/h/{}", n));
+    assert!(backup_is_of(&p("FreeBank-wallet-20261212-191220-p1018.dat"), "p1018"));
+    assert!(backup_is_of(&p("FreeBank-wallet-20261212-191220-p1018-2.dat"), "p1018"));
+    assert!(backup_is_of(&p("FreeBank-wallet-1734000000-p1018.dat"), "p1018"));
+    assert!(!backup_is_of(&p("FreeBank-wallet-20261212-191220.dat"), "p1018"));
+    assert!(!backup_is_of(&p("FreeBank-wallet-20261212-191220-p1018x.dat"), "p1018"));
+    assert!(!backup_is_of(&p("FreeBank-wallet-20261212-191220-p1018-x.dat"), "p1018"));
+    assert!(!backup_is_of(&p("FreeBank-wallet-20261212-191220-words-1.dat"), "p1018"));
+    assert!(!backup_is_of(&p("something-20261212-191220-p1018.dat"), "p1018"));
+
+    // security BK-2: "shop-2" is a wallet of its own beside "shop", and an older folder can be named like a wallet.
+    let labels: Vec<String> = ["shop", "shop-2", "freebank-old-1727000000"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(backup_owner(&p("FreeBank-wallet-20261212-191220-shop-2.dat"), &labels), Some("shop-2"));
+    assert_eq!(backup_owner(&p("FreeBank-wallet-20261212-191220-shop.dat"), &labels), Some("shop"));
+    assert_eq!(backup_owner(&p("FreeBank-wallet-20261212-191220-shop-3.dat"), &labels), Some("shop"));
+    assert_eq!(backup_owner(&p("FreeBank-wallet-20261212-191220-shop-2-2.dat"), &labels), Some("shop-2"));
+    let with_old: Vec<String> = ["freebank-old", "freebank-old-1727000000"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        backup_owner(&p("FreeBank-wallet-20261212-191220-freebank-old-1727000000.dat"), &with_old),
+        Some("freebank-old-1727000000")
+    );
+    assert_eq!(backup_owner(&p("FreeBank-wallet-20261212-191220.dat"), &labels), None);
+
+    assert_eq!(plain_wallet_backups_check(&[]), None);
+    let b = |path: &str, wallet: &str, listed: bool, at: u64| PlainBackup {
+        path: p(path),
+        place: format!("place-{}", wallet),
+        wallet: wallet.into(),
+        listed,
+        at,
+    };
+    let one = plain_wallet_backups_check(&[b("a-p1.dat", "Shop", true, 5)]).unwrap();
+    assert_eq!((one.id, one.level), ("plain-wallets", Level::Warn));
+    assert_eq!(one.title, "The backup of \u{201c}Shop\u{201d} has no passphrase");
+    assert!(one.detail.starts_with("\u{201c}Shop\u{201d} has no passphrase, so its backup has none either"), "{}", one.detail);
+    assert!(!one.detail.contains("Your wallets"), "{}", one.detail);
+    assert!(one.fix.contains("Don't delete it: it's the backup of a wallet you still have."), "{}", one.fix);
+    assert_eq!(one.files, vec!["/h/a-p1.dat".to_string()]);
+    assert!(one.keep.is_empty());
+
+    // One wallet, two copies: newest first and marked to keep; the older can go.
+    let same = plain_wallet_backups_check(&[b("old.dat", "Shop", true, 1), b("new.dat", "Shop", true, 9)]).unwrap();
+    assert_eq!(same.title, "2 backups of \u{201c}Shop\u{201d} have no passphrase");
+    assert_eq!(same.files, vec!["/h/new.dat".to_string(), "/h/old.dat".to_string()]);
+    assert_eq!(same.keep, vec!["/h/new.dat".to_string()]);
+    assert!(same.fix.contains("Don't delete the newest of each (marked below)"), "{}", same.fix);
+    assert!(
+        same.fix.ends_with("Older copies of the same wallet can go, unless one holds coins this wallet doesn't."),
+        "{}",
+        same.fix
+    );
+
+    // security BK-3: two wallets both called "Shop" are two wallets. Each has one file: neither is an older copy.
+    let twins = plain_wallet_backups_check(&[
+        PlainBackup { path: p("a.dat"), place: "file-shop".into(), wallet: "Shop".into(), listed: true, at: 1 },
+        PlainBackup { path: p("b.dat"), place: "file-shop-2".into(), wallet: "Shop".into(), listed: true, at: 9 },
+    ])
+    .unwrap();
+    assert!(twins.keep.is_empty(), "{:?}", twins.keep);
+    assert_eq!(twins.title, "2 backups of wallets with no passphrase");
+    assert!(
+        twins.detail.starts_with("\u{201c}Shop (file-shop)\u{201d} and \u{201c}Shop (file-shop-2)\u{201d} have no passphrase"),
+        "{}",
+        twins.detail
+    );
+    assert!(!twins.fix.contains("Older copies"), "{}", twins.fix);
+    assert_eq!(twins.files.len(), 2);
+
+    // Three wallets made in the node by hand, one copy each: none marked, and where they are is said.
+    let three = plain_wallet_backups_check(&[
+        b("a.dat", "p1", false, 1),
+        b("b.dat", "p2", false, 1),
+        b("c.dat", "p3", false, 1),
+    ])
+    .unwrap();
+    assert_eq!(three.title, "3 backups of wallets with no passphrase");
+    assert!(
+        three.detail.starts_with("\u{201c}p1\u{201d}, \u{201c}p2\u{201d} and \u{201c}p3\u{201d} have no passphrase, so their backups have none"),
+        "{}",
+        three.detail
+    );
+    assert!(three.detail.ends_with("Those are wallets in your FreeBank node's folder, not among Your wallets."), "{}", three.detail);
+    assert!(three.fix.contains("Don't delete them: they're the backups of wallets you still have."), "{}", three.fix);
+    assert!(three.keep.is_empty());
+    let unlisted = plain_wallet_backups_check(&[b("a.dat", "plain", false, 1)]).unwrap();
+    assert!(unlisted.detail.ends_with("\u{201c}plain\u{201d} is a wallet in your FreeBank node's folder, not one of Your wallets."), "{}", unlisted.detail);
+}
+
+#[test]
 fn what_the_old_lock_item_says_to_do() {
     use crate::recovery::Record;
     use crate::wallets::ExtraWallet;

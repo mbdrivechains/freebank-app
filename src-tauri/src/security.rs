@@ -166,6 +166,9 @@ pub struct Check {
     /// moved-aside wallets.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Of `files`, those to keep: the newest backup of each wallet that has several (plain_wallet_backups_check).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
 }
 
 impl Check {
@@ -177,6 +180,7 @@ impl Check {
             detail: detail.into(),
             fix: fix.into(),
             files: Vec::new(),
+            keep: Vec::new(),
         }
     }
 }
@@ -733,10 +737,9 @@ pub fn backup_of_words_wallet(path: &Path) -> bool {
     backup_words_index(path).is_some()
 }
 
-/// The words' wallet `path` (see `backup_of_words_wallet`) is a copy of, by its index (crate::wallet_pass): 0 for the
-/// main wallet, i for `words-<i>`. None for any other wallet's backup.
-pub fn backup_words_index(path: &Path) -> Option<u32> {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+/// What follows the time in the name of a backup the app made, without ".dat": "" for the main wallet, else
+/// "-<place>", maybe with the "-<n>" of a taken name. None for any other file.
+fn after_stamp(path: &Path) -> Option<String> {
     let rest = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -748,9 +751,33 @@ pub fn backup_words_index(path: &Path) -> Option<u32> {
         && b[8] == b'-'
         && b[9..15].iter().all(u8::is_ascii_digit);
     let after = if dated { &rest[15..] } else { rest.trim_start_matches(|c: char| c.is_ascii_digit()) };
-    if after.len() == rest.len() {
-        return None;
+    (after.len() != rest.len()).then(|| after.to_string())
+}
+
+/// Whether the backup at `path` is one of the node's wallet whose place in the data folder is `label` (as
+/// obliterate::wallet_label names it): "<time>-<label>", maybe with a "-<n>".
+pub fn backup_is_of(path: &Path, label: &str) -> bool {
+    let Some(after) = after_stamp(path) else { return false };
+    match after.strip_prefix('-').and_then(|p| p.strip_prefix(label)) {
+        Some("") => true,
+        Some(n) => n.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
     }
+}
+
+/// Which of `labels` (the node's wallets' places and the older folders' names, as backups name them) the backup at
+/// `path` is of: the longest that fits, since "<label>-<n>" may be another wallet's own name, "shop-2" beside "shop"
+/// (security BK-2).
+pub fn backup_owner<'a>(path: &Path, labels: &'a [String]) -> Option<&'a str> {
+    labels.iter().filter(|l| backup_is_of(path, l)).max_by_key(|l| l.len()).map(String::as_str)
+}
+
+/// The words' wallet `path` (see `backup_of_words_wallet`) is a copy of, by its index (crate::wallet_pass): 0 for the
+/// main wallet, i for `words-<i>`. None for any other wallet's backup.
+pub fn backup_words_index(path: &Path) -> Option<u32> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let after = after_stamp(path)?;
+    let after = after.as_str();
     let place = match after.strip_prefix('-') {
         Some(p) => p,
         None => return after.is_empty().then_some(0),
@@ -820,6 +847,113 @@ pub fn copies_fix(rec: &crate::recovery::Record, words: &[crate::wallets::ExtraW
         .map(|w| w.label.clone())
         .collect();
     if unmoved.is_empty() { CopiesFix::DeleteOnly } else { CopiesFix::Unmoved(unmoved) }
+}
+
+/// A backup of one of the node's wallets that has no passphrase itself (plain_wallet_backups_check).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlainBackup {
+    pub path: PathBuf,
+    /// The wallet's place in the node's folder (obliterate::wallet_label), unique to it: the files are grouped by this,
+    /// never by the name shown, which two wallets can share (security BK-3).
+    pub place: String,
+    /// The wallet's name: its label in Your wallets, else its place in the node's folder.
+    pub wallet: String,
+    /// Whether Your wallets lists it (a wallet made in the node by hand isn't).
+    pub listed: bool,
+    /// When the file was written (seconds), to tell the newest of a wallet's backups.
+    pub at: u64,
+}
+
+/// Backups of the node's wallets that have no passphrase themselves. They aren't leftovers from before a passphrase but
+/// those wallets' backups, so they're to be kept somewhere only the owner can reach: the backups item told them to go
+/// once a backup with a passphrase existed, which for these never comes (ux 115). Listed by wallet, newest first, and
+/// the newest of a wallet with several marked to keep (ux, v0.7.22).
+pub fn plain_wallet_backups_check(of: &[PlainBackup]) -> Option<Check> {
+    if of.is_empty() {
+        return None;
+    }
+    // One entry a wallet, told by its place (security BK-3); two wallets with the same name are named with their places.
+    let mut places: Vec<&PlainBackup> = Vec::new();
+    for b in of {
+        if !places.iter().any(|w| w.place == b.place) {
+            places.push(b);
+        }
+    }
+    let names: Vec<String> = places
+        .iter()
+        .map(|w| {
+            if places.iter().any(|o| o.place != w.place && o.wallet == w.wallet) {
+                format!("{} ({})", w.wallet, w.place)
+            } else {
+                w.wallet.clone()
+            }
+        })
+        .collect();
+    let quoted = |n: &str| format!("\u{201c}{}\u{201d}", n);
+    let listed = match names.as_slice() {
+        [one] => quoted(one),
+        [rest @ .., last] => format!(
+            "{} and {}",
+            rest.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", "),
+            quoted(last)
+        ),
+        [] => String::new(),
+    };
+    let (n, one_wallet) = (of.len(), names.len() == 1);
+    let title = match (n, one_wallet) {
+        (1, _) => format!("The backup of {} has no passphrase", listed),
+        (_, true) => format!("{} backups of {} have no passphrase", n, listed),
+        _ => format!("{} backups of wallets with no passphrase", n),
+    };
+    let detail = format!(
+        "{} {} no passphrase, so {} backup{} {} none either: anyone who can read {} can spend {} coins.",
+        listed,
+        if one_wallet { "has" } else { "have" },
+        if one_wallet { "its" } else { "their" },
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "has" } else { "have" },
+        if n == 1 { "it" } else { "them" },
+        if one_wallet { "that wallet's" } else { "those wallets'" },
+    );
+    let mut detail = detail;
+    let unlisted: Vec<&str> =
+        names.iter().zip(&places).filter(|(_, w)| !w.listed).map(|(n, _)| n.as_str()).collect();
+    match unlisted.as_slice() {
+        [] => {}
+        [one] => detail.push_str(&format!(
+            " {} is a wallet in your FreeBank node's folder, not one of Your wallets.",
+            quoted(one)
+        )),
+        _ => detail.push_str(" Those are wallets in your FreeBank node's folder, not among Your wallets."),
+    }
+    // By wallet (its place), newest first; the newest of a wallet with several is the one to keep.
+    let mut files: Vec<String> = Vec::new();
+    let mut keep: Vec<String> = Vec::new();
+    for w in &places {
+        let mut mine: Vec<&PlainBackup> = of.iter().filter(|b| b.place == w.place).collect();
+        mine.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.path.cmp(&a.path)));
+        if mine.len() > 1 {
+            keep.push(mine[0].path.to_string_lossy().into_owned());
+        }
+        files.extend(mine.iter().map(|b| b.path.to_string_lossy().into_owned()));
+    }
+    let several = !keep.is_empty();
+    let fix = format!(
+        "Keep {} where only you can reach {}, such as an encrypted USB drive. Don't delete {}: {} the backup{} of {} \
+         you still have.{}",
+        if n == 1 { "it" } else { "them" },
+        if n == 1 { "it" } else { "them" },
+        if n == 1 { "it" } else if several { "the newest of each (marked below)" } else { "them" },
+        if n == 1 { "it's" } else { "they're" },
+        if n == 1 { "" } else { "s" },
+        if one_wallet { "a wallet" } else { "wallets" },
+        // A place can have held another wallet before (a Start over, a wallet removed): an older copy may be of that one.
+        if several { " Older copies of the same wallet can go, unless one holds coins this wallet doesn't." } else { "" },
+    );
+    let mut c = Check::new("plain-wallets", Level::Warn, title, detail, fix);
+    c.files = files;
+    c.keep = keep;
+    Some(c)
 }
 
 /// `backups`: each backup the app made and what it is, and each wallet a restore or setup moved aside
@@ -1307,20 +1441,67 @@ pub async fn run_checks(
     let app_dir = mgr.app_dir.clone();
     let conf2 = conf.clone();
     let s2 = s.clone();
-    let (scanned, scanned_asides, exposed) = tokio::task::spawn_blocking(move || {
+    let extra = s.extra_wallets.clone();
+    let (scanned, scanned_asides, exposed, of_plain) = tokio::task::spawn_blocking(move || {
         let scan = |list: Vec<PathBuf>| -> Vec<(PathBuf, WalletFile)> {
             list.into_iter()
                 .filter_map(|p| wallet_file_cached(&p).ok().map(|w| (p, w)))
                 .filter(|(_, w)| *w != WalletFile::NotAWallet)
                 .collect()
         };
-        let scanned = scan(backups);
+        let mut scanned = scan(backups);
         let scanned_asides = scan(aside_wallets(&s2));
+        // The node's own wallets beside the main one that have no passphrase: their backups are kept, not told to go
+        // (plain_wallet_backups_check). A backup is matched against every name a backup can carry, the longest
+        // winning (backup_owner), so another wallet's or an older folder's backup is never taken for one of these.
+        let mut labels: Vec<String> = Vec::new();
+        let mut plain_wallets: Vec<(String, String, bool)> = Vec::new();
+        for w in crate::node::wallet_files(&datadir).into_iter().skip(1) {
+            let label = crate::node::obliterate::wallet_label(&datadir, &w);
+            if matches!(wallet_file_cached(&w), Ok(WalletFile::Unencrypted)) {
+                let listed = extra.iter().find(|e| e.name == label);
+                let shown = listed.map_or_else(|| label.clone(), |e| e.label.clone());
+                plain_wallets.push((label.clone(), shown, listed.is_some()));
+            }
+            labels.push(label);
+        }
+        for d in s2.created().iter().chain(s2.moved_aside.iter()).map(PathBuf::from) {
+            if d != datadir {
+                if let Some(n) = d.file_name() {
+                    labels.push(crate::node::obliterate::file_safe(n.to_string_lossy().trim_start_matches('.')));
+                }
+            }
+        }
+        let mut of_plain = Vec::new();
+        scanned.retain(|(p, w)| {
+            let of = (*w == WalletFile::Unencrypted)
+                .then(|| backup_owner(p, &labels))
+                .flatten()
+                .and_then(|owner| plain_wallets.iter().find(|(label, _, _)| label == owner));
+            match of {
+                Some((place, shown, listed)) => {
+                    let at = std::fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    of_plain.push(PlainBackup {
+                        path: p.clone(),
+                        place: place.clone(),
+                        wallet: shown.clone(),
+                        listed: *listed,
+                        at,
+                    });
+                    false
+                }
+                None => true,
+            }
+        });
         let exposed: Vec<(Secret, &'static str)> = secrets(&app_dir, &datadir, &conf2)
             .into_iter()
             .filter_map(|s| readable_by_others(&s.path).map(|who| (s, who)))
             .collect();
-        (scanned, scanned_asides, exposed)
+        (scanned, scanned_asides, exposed, of_plain)
     })
     .await
     .unwrap_or_default();
@@ -1343,6 +1524,11 @@ pub async fn run_checks(
     let fix = copies_fix(&rec, &s.extra_wallets);
     checks.extend(older_copies_check(&backups_before(&scanned, &rec), &asides, &fix));
     checks.extend(same_pass_check(&rec.same_pass, &s.extra_wallets));
+    if let Some(c) = plain_wallet_backups_check(&of_plain) {
+        // "No unencrypted wallet backups" wouldn't be true beside it.
+        checks.retain(|k| !(k.id == "backups" && k.level == Level::Ok));
+        checks.push(c);
+    }
     // Worst first; the order above within a level.
     checks.sort_by(|a, b| b.level.cmp(&a.level));
     checks

@@ -236,7 +236,17 @@ pub(crate) async fn backup(
     };
     if mgr.still_here().is_ok() {
         let mut r = Record::load(&mgr.app_dir);
-        r.backup_at = Some(now());
+        // A press that wrote nothing (every wallet unchanged, its earlier copy standing) dates the backup by the newest
+        // of those copies, so Settings' "Last backup" is a file's time, not the press's (ux, v0.7.21).
+        let newest = || {
+            saved
+                .iter()
+                .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .max()
+        };
+        r.backup_at = Some(if backups.iter().any(|b| b.copied) { now() } else { newest().unwrap_or_else(now) });
         r.backup_seed_id = seed_id;
         r.backup_path = saved.first().cloned();
         r.save(&mgr.app_dir)?;
