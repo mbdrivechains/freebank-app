@@ -235,4 +235,36 @@ check("a failed house's collection: the card and Claim's answers in plain words"
   for (const t of [ready, cleared, waiting, collecting]) assert.ok(!/insolvent|clearbills|claimbillescrow/i.test(t), t);
 });
 
+// noteUnitKnown: whether a node has told this session which unit its notes count. Ways draws its goal menu only once it
+// is known (or a short wait is over), so the list doesn't change under the pointer. Outside Tauri, fbCall posts to the
+// saved RPC settings with fetch; both are stubbed here.
+{
+  const val = (s) => {
+    let v;
+    s.subscribe((x) => (v = x))();
+    return v;
+  };
+  globalThis.localStorage = { getItem: () => JSON.stringify({ host: "127.0.0.1", port: 1, user: "u", password: "p" }) };
+  let answer = null;
+  globalThis.fetch = async () => {
+    if (!answer) throw new Error("no node");
+    return { ok: true, status: 200, statusText: "OK", json: async () => ({ result: answer }) };
+  };
+  assert.equal(val(g.noteUnitKnown), false, "unknown before any answer");
+  assert.equal(await g.detectNoteUnit(), null);
+  assert.equal(val(g.noteUnitKnown), false, "no answer: still unknown");
+  assert.equal(val(g.noteUnit), "sat");
+  answer = { note_unit: "mg", note_pools_open: false };
+  assert.equal(await g.detectNoteUnit(), "mg");
+  assert.equal(val(g.noteUnitKnown), true, "known once a gram node answers");
+  assert.equal(val(g.noteUnit), "mg");
+  assert.equal(val(g.notePoolsOpen), false);
+  answer = null;
+  assert.equal(await g.detectNoteUnit(), null);
+  assert.equal(val(g.noteUnitKnown), true, "a later call with no answer keeps the earlier one");
+  assert.equal(val(g.noteUnit), "mg");
+  n++;
+  if (process.env.VERBOSE) console.log("ok", "noteUnitKnown");
+}
+
 console.log(`grams: ${n} checks passed`);

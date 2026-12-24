@@ -1,7 +1,7 @@
 // The notice and its short forms, in legal's words (November 2026; Gold B's texts from USER_WARNINGS_2026-11 §2.6 and
 // §2.8, node v1.2.0). The same texts open the release page, the README
 // and NOTICE.md, and the ? helper answers from them. Where each shows: the first-run notice (NoticeGate, once, with
-// "I understand", kept on this device only), Settings › Help › About and legal (the full notice), and one line where
+// "I understand", kept on this device only), Settings › About › About and legal (the full notice), and one line where
 // a step needs it: L1 wallet creation, L2 a deposit, L4 the changer, R1 house tools, R4 pools, R5 bills.
 
 /** Bumped when the first-run notice changes, so it is shown, and agreed to, again. */
@@ -56,7 +56,7 @@ export const R5_BILL =
   "Bills are for trade between businesses. Credit to consumers, buy-now-pay-later-style credit included, needs a " +
   "licence in many countries.";
 
-/** The full notice (F): Settings › Help › About and legal, and NOTICE.md. */
+/** The full notice (F): Settings › About › About and legal, and NOTICE.md. */
 export const NOTICE_F: { title: string; text: string[]; list?: string[]; after?: string }[] = [
   {
     title: "What FreeBank is",
@@ -129,7 +129,7 @@ export const NOTICE_F: { title: string; text: string[]; list?: string[]; after?:
     text: [
       "FreeBank doesn't hold, count or check gold tokens. Each house names in its charter the gold tokens it pays in " +
         "kind; FreeBank keeps no list of them and doesn't check the entries. A house may hold fewer gold tokens than " +
-        "its notes, or none. A gold token is only as good as its issuer, who holds the gold and can freeze the tokens. " +
+        "its notes, or none. A gold token is only as good as its issuer, who is meant to hold the gold and can freeze the tokens. " +
         "Pool shares can lose value against what you put in.",
     ],
   },

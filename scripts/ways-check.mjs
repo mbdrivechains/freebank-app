@@ -9,6 +9,7 @@
 // a calculator or the claim rule gives a wrong answer.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +25,7 @@ async function load(file) {
   });
   return import("data:text/javascript," + encodeURIComponent(out.outputFiles[0].text));
 }
-const { WAYS, COMMON, blocksFor, inBase, bondFor, suggestion, wayById } = await load("src/lib/ways.ts");
+const { WAYS, COMMON, WAYS_UNIT_WAIT_MS, blocksFor, inBase, bondFor, suggestion, wayById } = await load("src/lib/ways.ts");
 const { canClaimBond, claimableFrom } = await load("src/lib/bills.ts");
 
 let n = 0;
@@ -138,6 +139,18 @@ check("the bond can be claimed by the holder only once the next block is past ma
   assert.equal(canClaimBond({ ...b, roles: undefined }, 3000), false);
   assert.equal(canClaimBond({ ...b, owner_house_id: 2 }, 3000), false); // the house's to claim
   assert.equal(canClaimBond({ ...b, owner_house_id: 0, roles: ["drawer", "holder"] }, 3000), true);
+});
+
+check("the goal menu draws once the node's unit is known or a short wait is over, so it doesn't change under the pointer", () => {
+  assert.ok(WAYS_UNIT_WAIT_MS >= 1000 && WAYS_UNIT_WAIT_MS <= 5000, `wait ${WAYS_UNIT_WAIT_MS} ms`);
+  const s = readFileSync(path.resolve(here, "..", "src/components/WaysGuide.svelte"), "utf8");
+  assert.ok(/\$:\s*if\s*\(\$waysOpen !== null\)\s*askUnit\(\)/.test(s), 'asks on every opening, the menu\'s "" included');
+  assert.ok(/\$:\s*menuReady\s*=\s*\$noteUnitKnown\s*\|\|\s*waited/.test(s), "ready on a known unit or the wait");
+  assert.ok(/setTimeout\(\(\)\s*=>\s*\(waited = true\),\s*WAYS_UNIT_WAIT_MS\)/.test(s), "the wait falls back to the list");
+  const gate = s.indexOf("{#if menuReady}");
+  const list = s.indexOf("{#each ways as w}");
+  const other = s.indexOf('data-testid="ways-other"');
+  assert.ok(gate > 0 && gate < list && list < other, "the goals and the link under them are drawn only when ready");
 });
 
 console.log(`all ${n} checks passed`);

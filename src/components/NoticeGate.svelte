@@ -1,7 +1,7 @@
 <script lang="ts">
   // The first-run notice (v0.7.0, legal's November 2026 texts): the standard notice, and on a test network that its
   // coins have no value. Shown over everything until "I understand", once per device and notice version; the answer
-  // stays on this device (lib/notice.ts) and nothing is sent. The full notice stays in Settings › Help › About and legal.
+  // stays on this device (lib/notice.ts) and nothing is sent. The full notice stays in Settings › About › About and legal.
   import { network } from "../lib/network";
   import { L3_TESTNET, agreeNotice, noticeAgreed, noticeEcashOnly, noticeN, type NoticeKind } from "../lib/notice";
 
@@ -26,7 +26,7 @@
       <h3 id="notice-title">{title}</h3>
       {#each paras as p}<p>{p}</p>{/each}
       {#if test}<p class="test-net"><strong>{L3_TESTNET($network.name)}</strong></p>{/if}
-      <p class="muted small">{kind === "ecash" ? "" : "The full notice is in Settings › Help › About and legal. "}Your answer stays on this computer.</p>
+      <p class="muted small">{kind === "ecash" ? "" : "The full notice is in Settings › About › About and legal. "}Your answer stays on this computer.</p>
       <div class="row-actions">
         <button on:click={agree} data-testid="notice-agree">I understand</button>
       </div>

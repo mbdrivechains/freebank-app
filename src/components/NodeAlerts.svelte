@@ -6,8 +6,9 @@
   import { createEventDispatcher } from "svelte";
   import { networkPaused, networkTip, nodeAlerts, type NodeAlert } from "../lib/alerts";
   import { appUpdate } from "../lib/appUpdate";
-  import { network } from "../lib/network";
+  import { network, stack } from "../lib/network";
   import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
+  import { ecashDue, ecashUpdating } from "../lib/ecashFirst";
 
   /** On the setup screen, whose own card offers the eCash node's update with its button (v0.7.19). */
   export let onSetup = false;
@@ -45,12 +46,25 @@
 
   /** The FreeBank node is on a release the network's chain no longer runs on (easynet's new chains). */
   $: behind = !!$update?.needs;
+  /** v0.7.23 (ux's walk of v0.7.22): the eCash node the app uses has a newer release waiting too, so the Update does
+   *  both, the eCash node first (lib/ecashFirst.ts). Read when the box first shows and with each alerts' check. */
+  let ecashTag: string | null = null;
+  $: readEcash(behind, $nodeAlerts);
+  async function readEcash(b: boolean, _alerts: NodeAlert[]) {
+    if (!b || !$network.stack) {
+      ecashTag = null;
+      return;
+    }
+    const own = await stack.status().catch(() => null);
+    ecashTag = ecashDue(own) ? own.update : null;
+  }
+  $: both = behind && !!ecashTag;
   // Its own quiet or stalled alert would only repeat the left-behind words (and "no peers to hear of newer ones").
-  // On the setup screen its card offers the eCash node's update itself.
+  // On the setup screen its card offers the eCash node's update itself, and with both due the box's Update does it.
   $: shownAlerts = (behind
     ? $nodeAlerts.filter((a) => !(a.node === "freebank" && (a.kind === "quiet" || a.kind === "stalled")))
     : $nodeAlerts
-  ).filter((a) => !(onSetup && a.kind === "node-update"));
+  ).filter((a) => !((onSetup || both) && a.kind === "node-update"));
   /** FreeBank waits for the eCash node, and nothing else is wrong: no update to point at. */
   $: waitingOnly = !behind && shownAlerts.some((a) => a.kind === "l1-wait") && shownAlerts.every((a) => a.kind === "l1-wait" || (a.node === "ecash" && a.kind !== "warning"));
   /** Only nodes with no peers (ux's FRICTION 106): the way on is this computer's connection, not an update. */
@@ -68,8 +82,14 @@
         chain, where no new blocks come. Updating moves it to the new chain. Your wallets keep their keys and
         addresses, but coins and payments on the old chain don't carry over.
       </p>
+      {#if both}
+        <p data-testid="node-left-behind-ecash">
+          Your eCash node needs an update too: FreeBank has a newer one, {ecashTag}. The button updates the eCash node
+          first, then the FreeBank node.
+        </p>
+      {/if}
       {#if $update?.available}
-        <p><button on:click={() => dispatch("open", "node-update")} disabled={$nodeUpdating} data-testid="node-left-behind-update">{$nodeUpdating ? "Updating the FreeBank node…" : `Update the FreeBank node to ${$update.latest}`}</button></p>
+        <p><button on:click={() => dispatch("open", "node-update")} disabled={$nodeUpdating || !!$ecashUpdating} data-testid="node-left-behind-update">{$ecashUpdating ? "Updating the eCash node…" : $nodeUpdating ? "Updating the FreeBank node…" : both ? "Update both nodes" : `Update the FreeBank node to ${$update.latest}`}</button></p>
       {/if}
     {/if}
     {#each shownAlerts as a}

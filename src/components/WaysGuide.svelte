@@ -2,12 +2,14 @@
   // "Ways to use FreeBank" (v0.6.12): the goal menu, then a goal's guide (src/lib/ways.ts). Opened from Home, Credit
   // and Settings > Help. "Go there" closes it on the screen a step names; "Send as a suggestion" opens the report
   // dialog over it, filled in, for the user to read before anything goes.
+  import { onDestroy } from "svelte";
   import { BASE_TICKER } from "../lib/brand";
-  import { detectNoteUnit, notePoolsOpen, noteUnit } from "../lib/grams";
+  import { detectNoteUnit, notePoolsOpen, noteUnit, noteUnitKnown } from "../lib/grams";
   import { openReport, reportDraft } from "../lib/report";
   import {
     COMMON,
     WAYS,
+    WAYS_UNIT_WAIT_MS,
     blocksFor,
     bondFor,
     goTo,
@@ -20,8 +22,26 @@
   } from "../lib/ways";
 
   $: way = $waysOpen ? wayById($waysOpen) : undefined;
-  // The node's unit, asked again on opening: only the Credit tab asks otherwise, and Ways opens from Home and Help too.
-  $: if ($waysOpen) detectNoteUnit();
+  // The node's unit, asked on every opening (the goal menu's "" included) and on each guide: only the Credit tab asks
+  // otherwise, and Ways opens from Home and Help too. The goal menu waits for the answer and draws its list once, the
+  // right one for the chain, so it doesn't change under the pointer. A unit known from an earlier answer this session
+  // draws at once. A node that can't answer gets the list as it stands, at once if the call fails, else after
+  // WAYS_UNIT_WAIT_MS, so the menu never hangs.
+  let waited = false;
+  let waitTimer: ReturnType<typeof setTimeout> | undefined;
+  let gone = false;
+  $: if ($waysOpen !== null) askUnit();
+  function askUnit() {
+    detectNoteUnit().then((u) => {
+      if (u === null && !gone) waited = true;
+    });
+    if (!waitTimer) waitTimer = setTimeout(() => (waited = true), WAYS_UNIT_WAIT_MS);
+  }
+  $: menuReady = $noteUnitKnown || waited;
+  onDestroy(() => {
+    gone = true;
+    clearTimeout(waitTimer);
+  });
   // On a gram-notes chain (v1.1.0) house note pools are closed, and the guides still speak of sECX notes (v0.7.0).
   $: ways = WAYS.filter((w) => w.id !== "pools" || $notePoolsOpen);
   const GRAMS_NOTE =
@@ -69,19 +89,23 @@
     {#if !way}
       <h3 id="ways-title">Ways to use FreeBank</h3>
       <p class="muted">What do you want to do?</p>
-      {#if $noteUnit === "mg"}<p class="hint" data-testid="ways-grams">{GRAMS_NOTE}</p>{/if}
-      <div class="ways-menu">
-        {#each ways as w}
-          <button class="secondary ways-goal" on:click={() => waysOpen.set(w.id)} data-testid="ways-goal-{w.id}">
-            <span>{w.goal}</span>
-            <span class="ways-tag tag-{w.inApp.replace(' ', '-')}">{IN_APP[w.inApp]}</span>
-          </button>
-        {/each}
-      </div>
-      <button class="link-btn" on:click={() => openReport("idea", "Ways to use FreeBank: I want to ")} data-testid="ways-other">
-        Something else? Tell us what you want to do ›
-      </button>
-      <p class="muted small">{COMMON[0]}</p>
+      {#if menuReady}
+        {#if $noteUnit === "mg"}<p class="hint" data-testid="ways-grams">{GRAMS_NOTE}</p>{/if}
+        <div class="ways-menu">
+          {#each ways as w}
+            <button class="secondary ways-goal" on:click={() => waysOpen.set(w.id)} data-testid="ways-goal-{w.id}">
+              <span>{w.goal}</span>
+              <span class="ways-tag tag-{w.inApp.replace(' ', '-')}">{IN_APP[w.inApp]}</span>
+            </button>
+          {/each}
+        </div>
+        <button class="link-btn" on:click={() => openReport("idea", "Ways to use FreeBank: I want to ")} data-testid="ways-other">
+          Something else? Tell us what you want to do ›
+        </button>
+        <p class="muted small">{COMMON[0]}</p>
+      {:else}
+        <p class="muted small" data-testid="ways-reading">Reading the network…</p>
+      {/if}
     {:else}
       <h3 id="ways-title">{way.title}</h3>
       {#if $noteUnit === "mg"}<p class="hint">{GRAMS_NOTE}</p>{/if}

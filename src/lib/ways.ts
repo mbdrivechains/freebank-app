@@ -54,7 +54,7 @@ export const COMMON: string[] = [
 
 /** What holding a house's notes risks, in the words every guide uses. */
 const HOUSE_RISK =
-  "A stressed house may suspend redemption; demanded notes then earn interest until paid. If a house fails, its note-holders rank first in what the chain can seize (partners' escrow and posted reserves), and that may not cover them in full.";
+  "A stressed house may suspend redemption; demanded notes then earn interest until paid. If a house fails, its note-holders rank first in what the chain can seize, mainly its sECX escrow, and that may not cover them in full.";
 
 export const BLOCKS_PER_DAY = 144;
 
@@ -103,7 +103,7 @@ export const WAYS: Way[] = [
     inAppNote:
       "Selling a bill to a house is three messages between you and the house, from the command line today (FreeBank guide, section 4.3: proposediscount, signdiscount, completediscount). The house needs room under its cap and a recent attestation.",
     steps: [
-      { who: "You", text: "Look at the houses: their status and attested reserves. Agree a price with a house's operator.", go: { view: "credit", seg: "houses", label: "Credit › Houses" } },
+      { who: "You", text: "Look at the houses: their status and attested till. Agree a price with a house's operator.", go: { view: "credit", seg: "houses", label: "Credit › Houses" } },
       { who: "You", text: "From the command line, propose the sale: proposediscount with the bill, the house and the price. Send the proposal to the house." },
       { who: "The house", text: "Signs it (signdiscount) and sends it back." },
       { who: "You", text: "Complete it (completediscount). The notes arrive and show under Notes.", go: { view: "credit", seg: "notes", label: "Credit › Notes" } },
@@ -138,16 +138,16 @@ export const WAYS: Way[] = [
     goal: "Hold or pass on a house's notes",
     title: "Hold or pass on a house's notes",
     summary:
-      "A house's notes are its promise to pay sECX at par on demand while it is open. You can hold them, send them to another FreeBank address (one starting with X), or redeem them at the house.",
+      "A house's notes are its promise to pay sECX on demand, at the rate it sets, while it is open. You can hold them, send them to another FreeBank address (one starting with X), or demand payment.",
     lends: "You lend to the house for as long as you hold its notes.",
-    risk: `You carry the house's risk. ${HOUSE_RISK} Look at a house's status and attested reserves before taking its notes.`,
-    cost: "Network fees. A redemption may carry the house's spread.",
+    risk: `You carry the house's risk. ${HOUSE_RISK} Look at a house's status and attested till before taking its notes.`,
+    cost: "Network fees. A house pays a demand at its bid, which can be below its ask.",
     inApp: "yes",
-    inAppNote: "Holding, sending, redeeming and demanding notes are all in the app.",
+    inAppNote: "Holding, sending and demanding notes are all in the app.",
     steps: [
-      { text: "Look at a house's status (open, stressed, suspended) and its attested reserves.", go: { view: "credit", seg: "houses", label: "Credit › Houses" } },
+      { text: "Look at a house's status (open, stressed, suspended) and its attested till.", go: { view: "credit", seg: "houses", label: "Credit › Houses" } },
       { text: "Notes reach you when someone sends them to your address (Receive gives one starting with X), or when you buy them in a pool.", go: { view: "credit", seg: "pools", label: "Credit › Pools" } },
-      { text: "Under Notes: Send, Redeem for sECX, or Demand when a house has suspended.", go: { view: "credit", seg: "notes", label: "Credit › Notes" } },
+      { text: "Under Notes: Send, or Demand to be paid in sECX. Redeem works only on a node that holds the house's keys.", go: { view: "credit", seg: "notes", label: "Credit › Notes" } },
     ],
     gaps: [],
   },
@@ -193,18 +193,23 @@ export const WAYS: Way[] = [
     goal: "Run a house",
     title: "Run a house",
     summary:
-      "Charter a house: pledge escrow, attest your reserves on schedule, mint notes against them, run a pool, take bills and deposits, and settle with other houses at par.",
+      "Charter a house: pledge escrow, attest your till on schedule, mint notes, run a pool, take bills and deposits, and settle with other houses at par.",
     lends: "Your house does, to the holders of the bills it buys, with the notes it issues.",
-    risk: "You carry the risk of what you lend. Your escrow and posted reserves stand behind your notes: miss an attestation and your house turns stressed, and if it fails, note-holders rank first in what the chain can seize. Issuing wrapped tokens needs custody and issuer licences where you serve people. A house that redeems its notes for sECX may need to register or be licensed where it operates, as a crypto-asset service.",
+    risk: "You carry the risk of what you lend. If your house fails, note-holders rank first in what the chain can seize, mainly your sECX escrow; your till isn't seized. If your last attestation is more than about 12 hours old, your house can't settle or exchange notes with other houses at par until it attests again. A demand left unpaid and protested makes it stressed. Issuing wrapped tokens needs custody and issuer licences where you serve people. A house that redeems its notes for sECX may need to register or be licensed where it operates, as a crypto-asset service.",
     cost: "Network fees, your escrow locked while the house runs, and what you lose on bills that aren't paid.",
     inApp: "partly",
     inAppNote:
       "Chartering, attesting, minting notes, a pool, your mint's tokens and settling with other houses are in the app. Buying bills and term deposits are from the command line today.",
     steps: [
-      { text: "Charter a house and attest its reserves.", go: { view: "credit", seg: "houses", label: "Houses › House tools" } },
-      { text: "Mint notes against your reserves.", go: { view: "credit", seg: "notes", label: "Notes › House tools" } },
+      { text: "Charter a house and attest its till.", go: { view: "credit", seg: "houses", label: "Houses › House tools" } },
+      { text: "Mint notes.", go: { view: "credit", seg: "notes", label: "Notes › House tools" } },
       { text: "Create your house's pool, so holders can swap your notes.", go: { view: "credit", seg: "pools", label: "Pools › House tools" } },
-      { text: "Attest again within every 144 blocks (about a day) to stay open. The app reminds you when one is due." },
+      {
+        text:
+          "Attest again within about 12 hours of the last attestation, so your house can settle and exchange notes with " +
+          "other houses at par. If your house is suspended, keep attesting: a suspended house that hasn't attested for " +
+          "about a month fails. The app reminds a suspended house when one is due.",
+      },
     ],
     gaps: ["Buy bills (discounting) from the app.", "Term deposits from the app."],
   },
@@ -255,6 +260,10 @@ export function suggestion(way: Way, gap: string): string {
 
 /** The guide: null when closed, "" for the goal menu, a way's id for its guide. */
 export const waysOpen = writable<string | null>(null);
+
+/** How long the goal menu waits on opening for the node to say which unit its notes count (ms) before it draws the
+ *  goals as they stand: ample for a local node, short enough that the menu never hangs on one that doesn't answer. */
+export const WAYS_UNIT_WAIT_MS = 3000;
 
 /** A screen the guide asked for; App takes the view, CreditPanel the segment, and either clears it. */
 export const goTo = writable<Target | null>(null);

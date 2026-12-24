@@ -7,9 +7,12 @@
   // setup can still delete chain data, remove FreeBank or obliterate.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import AdvancedSettings from "./AdvancedSettings.svelte";
+  import EcashUpdateText from "./EcashUpdateText.svelte";
   import NodeSettings from "./NodeSettings.svelte";
   import PathText from "./PathText.svelte";
   import { addSample, sayLeft, secondsLeft, type SyncSample } from "../lib/syncEta";
+  import { ecashDue, ecashInPlace, ecashRefused, ecashUpdating, shownError, stackStepWords, startView, updateEcash } from "../lib/ecashFirst";
+  import { checkNodeAlerts } from "../lib/alerts";
   import {
     friendlyLog,
     megabytes,
@@ -288,8 +291,12 @@
       ownProg = await ownStack.progress().catch(() => ownProg);
       if (ownProg && !ownProg.running) {
         stopPolling();
-        if (ownProg.done) check();
-        else own = await ownStack.status(true).catch(() => own);
+        if (ownProg.done) {
+          // The alerts read before the install still hold "Your eCash node has an update": read them again now, or the
+          // box shows it once setup is past, until the next minute's check.
+          checkNodeAlerts();
+          check();
+        } else own = await ownStack.status(true).catch(() => own);
       }
     }, 700);
   }
@@ -400,7 +407,11 @@
   // and drops its own copy of the notice and button, so the way on shows once. Also before the node refuses: on the
   // first open it still catches up the old chain ("Catching up 59 / 428, 0 peers"), which only stalls (ux's walk of
   // v0.7.12). Another start error stays in sight.
-  $: boxed = !!$update?.needs && (newChain || !startError);
+  // v0.7.23 (ux's walk of v0.7.22): a start refused because a newer eCash node waits says "Update needed" too, with that
+  // node's Update (or, when the red box shows, its Update does both), and never the waiting words (lib/ecashFirst.ts).
+  $: startShows = startView({ needs: !!$update?.needs, newChain, startError, updateError: chainUpdError });
+  $: boxed = startShows === "boxed";
+  $: ecashWaits = startShows === "ecash";
   $: if (newChain && !$update?.latest) checkForUpdate(true);
   let chainUpd: InstallProgress | null = null;
   let chainUpdError = "";
@@ -415,6 +426,30 @@
     chainUpdError = "";
     // The sync screen's own polling stops meanwhile: the update stops the node, which it would report as an exit.
     stopPolling();
+    // v0.7.23 (ux's walk of v0.7.22): when the eCash node's update waits too, it goes first, since FreeBank's node can't
+    // start on the old one. Its stages show in the set-up card, or on the start screen.
+    own = await ownStack.status().catch(() => own);
+    if (ecashDue(own)) {
+      ecashUpdating.set(own.update);
+      try {
+        await updateEcash((p) => {
+          if (p.running) ownProg = p;
+        });
+      } catch (e) {
+        chainUpdError = String(e);
+        chainBusy = false;
+        ownProg = null;
+        watchNode();
+        return;
+      } finally {
+        ecashUpdating.set(null);
+      }
+      own = await ownStack.status().catch(() => own);
+      ownProg = null;
+      // The alerts still hold "Your eCash node has an update" from before: read them again, or the box shows it on
+      // Home once setup is past, until the next minute's check.
+      checkNodeAlerts();
+    }
     try {
       await node.updateStart();
     } catch (e) {
@@ -441,7 +476,9 @@
         startError = "";
         // The footer's "… available" goes once the new node runs (v0.7.11, ux's FRICTION 44).
         checkForUpdate(true);
-        watchNode();
+        // The update starts the new node itself when the old one ran or its chain refused it. Otherwise this screen
+        // does: it's here to start it (v0.7.23; it only watched, ux's walk of v0.7.22). A running node is left as it is.
+        startNode();
       }
     };
     setTimeout(tick, 700);
@@ -449,6 +486,8 @@
 
   async function startNode() {
     startError = "";
+    // The eCash node's refusal, from the red box's update, no longer stands once a start is tried again.
+    if (ecashRefused(chainUpdError)) chainUpdError = "";
     startedHere = true;
     const said = setInterval(async () => {
       startWords = (await node.status().catch(() => null))?.activity ?? "";
@@ -479,6 +518,13 @@
       } else if (prog.rpc.state === "up" && synced(prog) && !settingsOpen) {
         // Not while Settings is open: someone there may be about to obliterate.
         await finish();
+      } else if (prog.rpc.state === "down" && !chainBusy && ecashRefused(startError, chainUpdError)) {
+        // v0.7.23 (ux's walk of v0.7.22): the start waits for the eCash node's update, pressed here or in Settings ›
+        // Network. Once that node is in place, FreeBank's starts.
+        const p = await ownStack.progress().catch(() => null);
+        ownProg = p?.running ? p : null;
+        own = await ownStack.status().catch(() => own);
+        if (ecashInPlace(own, p)) startNode();
       }
     }, 2000);
   }
@@ -573,7 +619,9 @@
   let wasOpen = false;
   $: settingsToggled(settingsOpen);
   function settingsToggled(open: boolean) {
-    if (wasOpen && !open && !["installing", "syncing", "checking"].includes(screen)) check(false);
+    // When the eCash node's update was due (v0.7.23, ux's walk of v0.7.22), Settings › Network may have put it in place:
+    // then setup carries on and starts FreeBank's node, as after the card's own Update. Still due, it stays here anyway.
+    if (wasOpen && !open && !["installing", "syncing", "checking"].includes(screen)) check(ecashDue(own));
     wasOpen = open;
   }
 
@@ -702,16 +750,7 @@
             </div>
           {:else if own?.installed && own.update && !own.node_up}
             <!-- A newer release pinned (v0.6.7): this one doesn't start, so Update is the way on. -->
-            <p data-testid="own-stack-update">
-              {#if own.update_new_chain}
-                {$network.l1} has started again from its first block, and FreeBank has its new node, {own.update}.
-                Updating puts it in place of the stopped one and starts it on the new chain. Your wallets stay; their
-                payments on the old chain are gone. The old chain's blocks stay where they are{#if own.used != null}{" "}({gigabytes(own.used)}){/if}.
-              {:else}
-                FreeBank has a newer eCash node, {own.update}. Updating puts it in place of the stopped one and starts
-                it. The blocks it has stay{#if own.used != null}{" "}({gigabytes(own.used)}){/if}.
-              {/if}
-            </p>
+            <p data-testid="own-stack-update"><EcashUpdateText {own} /></p>
             <div class="row-actions">
               <button on:click={() => installOwn(true)} disabled={checking} data-testid="own-stack-update-go">Update to {own.update}</button>
               <button class="secondary danger-text" on:click={removeOwn} disabled={removing || checking}>{removing ? "Stopping…" : "Stop and delete"}</button>
@@ -1078,10 +1117,12 @@
     {/if}
     {#if backError}<p class="soft-error">{backError}</p>{/if}
     <div class="hero left">
-      <h2>{boxed ? "Update needed" : view?.rpc.state === "up" ? "Catching up" : "Starting FreeBank"}</h2>
-      <p class="lede">
+      <h2>{boxed || ecashWaits ? "Update needed" : view?.rpc.state === "up" ? "Catching up" : "Starting FreeBank"}</h2>
+      <p class="lede" data-testid={ecashWaits ? "start-ecash-update" : undefined}>
         {#if boxed}
           Your FreeBank node can't follow {$network.name}'s new chain. Update it with the button in the red box above.
+        {:else if ecashWaits}
+          {#if own?.update}<EcashUpdateText {own} />{/if}
         {:else if view?.rpc.state === "up"}
           Your FreeBank node is fetching FreeBank blocks from its peers.
         {:else}
@@ -1090,7 +1131,16 @@
       </p>
     </div>
 
-    {#if !boxed}
+    {#if ecashWaits}
+      {#if ownProg?.running}
+        <p class="hint" data-testid="start-ecash-progress">{stackStepWords(ownProg)}</p>
+      {:else if own?.update}
+        <div class="row-actions">
+          <button on:click={() => installOwn(true)} disabled={checking} data-testid="own-stack-update-go">Update to {own.update}</button>
+        </div>
+      {/if}
+      {#if ownError}<p class="soft-error">{ownError}</p>{/if}
+    {:else if !boxed}
     <div class="card">
       <div class="big-stat">
         <div>
@@ -1121,25 +1171,26 @@
     </div>
     {/if}
     <!-- The red box's Update, pressed while the node was still running on the old chain: its progress shows here. -->
-    {#if (!newChain || boxed) && (chainBusy || chainUpdError)}
-      <p class={chainUpdError ? "soft-error" : "hint"} data-testid="box-update-progress">
-        {chainUpdError || `Updating the FreeBank node${$update?.latest ? ` to ${$update.latest}` : ""}…`}
+    {#if (!newChain || boxed) && (chainBusy || shownError(chainUpdError))}
+      <p class={shownError(chainUpdError) ? "soft-error" : "hint"} data-testid="box-update-progress">
+        {shownError(chainUpdError) || ($ecashUpdating ? `Updating the eCash node to ${$ecashUpdating}…` : `Updating the FreeBank node${$update?.latest ? ` to ${$update.latest}` : ""}…`)}
       </p>
+      {#if $ecashUpdating && ownProg?.running}<p class="hint">{stackStepWords(ownProg)}</p>{/if}
     {/if}
 
-    {#if startError && !boxed}
+    {#if startError && startShows === "starting"}
       <p class="soft-error">{startError}</p>
       {#if newChain}
         <div class="row-actions">
           <button on:click={updateForNewChain} disabled={chainBusy} data-testid="new-chain-update">
-            {chainBusy ? "Updating the FreeBank node…" : `Update the FreeBank node to ${$update?.latest ?? "the new release"}`}
+            {chainBusy ? ($ecashUpdating ? "Updating the eCash node…" : "Updating the FreeBank node…") : `Update the FreeBank node to ${$update?.latest ?? "the new release"}`}
           </button>
         </div>
         <p class="fine">
           Downloads it from GitHub, checks it was signed with the FreeBank release key and matches its checksums, then
           starts it.
         </p>
-        {#if chainUpdError}<p class="soft-error">{chainUpdError}</p>{/if}
+        {#if shownError(chainUpdError)}<p class="soft-error">{shownError(chainUpdError)}</p>{/if}
       {:else}
         <div class="row-actions">
           <button on:click={startNode}>Start again</button>

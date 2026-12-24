@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { network } from "../lib/network";
+  import { network, stack, type StackProgress } from "../lib/network";
+  import { ecashDue, ecashUpdating, stackStepWords, updateEcash } from "../lib/ecashFirst";
   // The node was started once with -reindex (a new release's data format, or an unclean stop, asked for it).
   const REBUILDING =
     "Your FreeBank node is rebuilding its data from the blocks it already has. That takes a few minutes. Your wallet stays as it is, but its balance may read low until the rebuild is done.";
@@ -9,7 +10,7 @@
   // signatures isn't started, and is downloaded and checked again from here.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import PathText from "./PathText.svelte";
-  import { nodeAlerts } from "../lib/alerts";
+  import { checkNodeAlerts, nodeAlerts } from "../lib/alerts";
   import WhatsRunning from "./WhatsRunning.svelte";
   import {
     friendlyLog,
@@ -226,8 +227,28 @@
       load();
     }
   }
+  // v0.7.23 (ux's walk of v0.7.22): the eCash node the app uses, when a newer one waits, is updated first: the FreeBank
+  // node's start at the update's end is refused while the old one is in place (lib/ecashFirst.ts).
+  let ecashProg: StackProgress | null = null;
   async function startUpdate() {
     actError = "";
+    if ($ecashUpdating) return;
+    const own = await stack.status().catch(() => null);
+    if (ecashDue(own)) {
+      ecashUpdating.set(own.update);
+      try {
+        await updateEcash((p) => (ecashProg = p));
+        // The alerts still hold "Your eCash node has an update" from before: read them again, or the box shows it
+        // once the FreeBank node's update ends, until the next minute's check.
+        checkNodeAlerts();
+      } catch (e) {
+        actError = String(e);
+        return;
+      } finally {
+        ecashUpdating.set(null);
+        ecashProg = null;
+      }
+    }
     try {
       await node.updateStart();
     } catch (e) {
@@ -435,11 +456,15 @@
       {/if}
     {/if}
 
+    {#if $ecashUpdating}
+      <p class="hint" data-testid="node-ecash-first">Updating the eCash node to {$ecashUpdating}…</p>
+      {#if ecashProg?.running}<p class="hint">{stackStepWords(ecashProg)}</p>{/if}
+    {/if}
     {#if $update?.available && !upd?.running}
       {#if external}
         <p class="hint">Your FreeBank node was started by another program. Stop it there to update from here.</p>
       {/if}
-      <button class="wide" bind:this={updateButton} on:click={startUpdate} disabled={external || st.state === "busy"}>
+      <button class="wide" bind:this={updateButton} on:click={startUpdate} disabled={external || st.state === "busy" || !!$ecashUpdating}>
         Update the FreeBank node to {$update.latest}
       </button>
       <p class="fine">

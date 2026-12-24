@@ -23,6 +23,10 @@ const notePools = writable(true);
  *  unconnected producer bids); absent on older nodes, whose note pools are open (and on early gram builds, which
  *  count as closed). */
 export const notePoolsOpen: Readable<boolean> = { subscribe: notePools.subscribe };
+const known = writable(false);
+/** Whether a node has answered detectNoteUnit this session, so noteUnit and notePoolsOpen are its answer, not the
+ *  defaults. A later call that gets no answer leaves it, and them, as they were. */
+export const noteUnitKnown: Readable<boolean> = { subscribe: known.subscribe };
 
 /** Which unit the node's notes count: `getblockchaininfo`'s `note_unit`, "mg" on a gram node (from genesis on every
  *  network it runs) and absent on older nodes, whose notes count sats. No answer (no node yet) leaves the unit as it
@@ -50,6 +54,7 @@ export async function detectNoteUnit(): Promise<NoteUnit | null> {
     unit.set(u);
     // An older node's note pools are open; a gram node's only when it says so.
     notePools.set(u === "sat" ? info?.note_pools_open !== false : info?.note_pools_open === true);
+    known.set(true);
   }
   return u;
 }
@@ -262,6 +267,25 @@ export function disclosure(c: HouseCard): string {
     `is slow and needs eCash miners' approval, and ${BASE_TICKER} can trade below ECX.`
   );
 }
+
+/** The redeem form's line on where a redeem pays from (legal's wording, December 2026). `refuses`: the node refuses a
+ *  redeem from a wallet without the house's keys (node v0.2.26 or later, and every gram node): a redeem pays sECX out of
+ *  the coins of the wallet that holds them. An older node whose notes count sECX keeps the line it had. */
+export function redeemFromWords(refuses: boolean): string {
+  return refuses
+    ? "A redeem pays you sECX from the house's own wallet, so it needs the house's keys on your FreeBank node. Without " +
+        "them your node refuses it: use Demand instead."
+    : "Redemption is paid from the house's own wallet, so it needs the house's keys on your FreeBank node. Without them " +
+        "the notes are burned and nothing is paid: use Demand instead.";
+}
+
+/** The attest card's line where notes count sECX (legal's wording, December 2026): what an attestation shows, and that
+ *  the chain seizes only the escrow. */
+export const ATTEST_SECX_LINE =
+  `A house your FreeBank node holds the keys of shows on chain the ${BASE_TICKER} it controls, checked at that block. ` +
+  "It can spend it afterwards, and it isn't seized if the house fails; only the escrow is.";
+/** What an attestation is of, in a heading, a button or a receipt: the till on a gram chain, else its sECX. */
+export const attestWhat = (unit: NoteUnit) => (unit === "mg" ? "till" : BASE_TICKER);
 
 // --- Prices ---
 

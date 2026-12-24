@@ -1994,6 +1994,9 @@ pub struct Status {
     pub enforcer_tip: Option<u64>,
     /// A newer release this app has for the network (installing it updates the stack).
     pub update: Option<String>,
+    /// The app uses this node and enforcer, so the FreeBank node's start starts them (and is refused while `update`
+    /// waits).
+    pub in_use: bool,
     /// That release is a new chain (a reset): it starts from block 0 in a folder of its own (v0.6.9).
     pub update_new_chain: bool,
     pub ports: Option<Ports>,
@@ -2028,7 +2031,8 @@ pub struct Status {
 /// them).
 pub async fn status(mgr: &NodeManager, with_offers: bool) -> Status {
     let Some(s) = network::current().stack else { return Status::default() };
-    let st = mgr.settings.lock().await.stack.clone();
+    let settings = mgr.settings.lock().await.clone();
+    let st = settings.stack.clone();
     let mut out = Status { offered: true, full_gb: s.full_gb, ..Default::default() };
     out.stopped_low = stopped_low().lock().unwrap().clone();
     out.stopped_own = kept().lock().unwrap().stopped.clone();
@@ -2058,6 +2062,7 @@ pub async fn status(mgr: &NodeManager, with_offers: bool) -> Status {
             out.used = tokio::task::spawn_blocking(move || used_bytes(&st2)).await.ok();
             out.installed = installed(mgr, &st.tag).then(|| st.tag.clone());
             out.update = (st.tag != s.tag).then(|| s.tag.to_string());
+            out.in_use = st.in_use(&settings);
             out.update_new_chain =
                 out.update.is_some() && st.dir != mgr.app_dir.join("stack-data").join(s.chain).to_string_lossy();
             if let Ok(i) = node_call(&st, s, "getblockchaininfo").await {

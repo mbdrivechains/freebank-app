@@ -88,6 +88,8 @@ export interface StackStatus {
   enforcer_tip: number | null;
   /** A newer release FreeBank has for this network's eCash node: Update installs it. */
   update: string | null;
+  /** The app uses this node and enforcer: the FreeBank node's start starts them, and is refused while `update` waits. */
+  in_use: boolean;
   /** That release is a new chain (a reset): it starts from block 0 (v0.6.9). */
   update_new_chain?: boolean;
   ports: Ports | null;

@@ -1,0 +1,85 @@
+// The eCash node FreeBank runs for itself, when a newer release of it waits (ux's walk of v0.7.22, with FreeBank's
+// node due an update too): the app doesn't start the old one (stack.rs start_inner), and FreeBank's node, which needs
+// it, can't start either. So its update comes first, and FreeBank's node starts once it's in place.
+//
+// The decisions are here, apart from the screens, so `npm run check:ecash` can pin them.
+import { writable } from "svelte/store";
+import { megabytes } from "./node";
+import { NEWER_NODE_START, stack, stackStages, type StackProgress, type StackStatus } from "./network";
+
+/** While the eCash node's update runs as the first of both (the red box's or the Node tab's Update): its new tag. */
+export const ecashUpdating = writable<string | null>(null);
+
+/** A newer eCash node waits in place of the installed one the app uses: until it's updated, nothing starts. */
+export function ecashDue(own: StackStatus | null | undefined): own is StackStatus & { update: string } {
+  return !!own?.installed && !!own.update && !!own.in_use;
+}
+
+/** A start, or the start that ends the FreeBank node's update, refused because that newer eCash node waits. */
+export function ecashRefused(...errors: (string | null | undefined)[]): boolean {
+  return errors.some((e) => !!e && e.startsWith(NEWER_NODE_START + "eCash node"));
+}
+
+/** What the start screen shows while FreeBank's node isn't running yet. "boxed": the network's chain left the FreeBank
+ *  node behind and the red box's Update is the way on (it updates the eCash node first when that waits too). "ecash":
+ *  only the eCash node holds the start up, and its own Update is offered there. "starting": the node is on its way, or
+ *  another error stands. Never the waiting words ("Warming up", "This can take a few minutes") while a start is
+ *  refused. */
+export type StartView = "boxed" | "ecash" | "starting";
+
+export function startView(o: {
+  /** The update check's `needs`: the red box shows. */
+  needs: boolean;
+  /** The start was refused for the new chain (network.rs too_old). */
+  newChain: boolean;
+  startError: string;
+  /** The red box's update's error. */
+  updateError: string;
+}): StartView {
+  const refused = ecashRefused(o.startError, o.updateError);
+  if (o.needs && (o.newChain || refused || !o.startError)) return "boxed";
+  return refused ? "ecash" : "starting";
+}
+
+/** An error to show as it is: not the eCash refusal, which says to go to Settings while the screen offers its Update. */
+export function shownError(e: string): string {
+  return ecashRefused(e) ? "" : e;
+}
+
+/** A refused start can go ahead: the newer eCash node is in place and its update has ended. */
+export function ecashInPlace(own: StackStatus | null | undefined, prog: StackProgress | null | undefined): boolean {
+  return !!own?.installed && !own.update && !prog?.running;
+}
+
+/** Settings' "Start them" (and Home's): not while a newer node waits, or a snapshot, since the start is refused then. */
+export function canStartThem(own: StackStatus): boolean {
+  return !(own.node_up && own.enforcer_up) && !own.snapshot_pending && !own.update;
+}
+
+/** The eCash install's stage in words, as Settings shows it: "Download the eCash node: 12 of 50 MB", "Unpack…". */
+export function stackStepWords(p: StackProgress | null | undefined): string {
+  if (!p?.running) return "";
+  const label = stackStages(p.snapshot).find(([id]) => id === p.stage)?.[1];
+  if (!label) return "";
+  return p.stage.startsWith("download") ? `${label}: ${megabytes(p.bytes, p.total)}` : `${label}…`;
+}
+
+/** The eCash node's update, to its end (an update already under way, from Settings, is followed instead). Leaves a user
+ *  on another computer's node there, as Settings' Update does. Rejects with the install's own error. */
+export async function updateEcash(
+  seen: (p: StackProgress) => void,
+  api: Pick<typeof stack, "install" | "progress"> = stack,
+  waitMs = 700,
+): Promise<void> {
+  const now = await api.progress().catch(() => null);
+  if (!now?.running) await api.install();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, waitMs));
+    const p = await api.progress().catch(() => null);
+    if (!p) continue;
+    seen(p);
+    if (p.running) continue;
+    if (p.done) return;
+    throw p.error || "The eCash node's update didn't finish.";
+  }
+}

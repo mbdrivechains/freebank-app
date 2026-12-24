@@ -6,7 +6,7 @@
   // open. A stressed house has a protested demand, which an attest won't lift.
   import { onDestroy, onMount } from "svelte";
   import { api, fbCall } from "../lib/api";
-  import { noteUnit } from "../lib/grams";
+  import { attestWhat, noteUnit } from "../lib/grams";
   import { autoAttestOff, autoAttestOn, housesDue, type HouseDue } from "../lib/houses";
   import { nice } from "../lib/errors";
   import { network } from "../lib/network";
@@ -46,7 +46,7 @@
         await listen<{ id: number; name: string; txid?: string; error?: string }>("house-attested", (e) => {
           const h = e.payload;
           if (h.txid) {
-            showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its reserves (automatically)`, quiet: true });
+            showReceipt({ txid: h.txid, what: `${h.name ?? `House #${h.id}`} attested its ${attestWhat($noteUnit)} (automatically)`, quiet: true });
             const due = houses.find((x) => x.id === h.id);
             if (due) sent = { ...sent, [h.id]: due.deadline };
           }
@@ -75,7 +75,7 @@
         error = `Your wallet has a payment still waiting for a block. Attest once that's in a block (${$network.block_wait}).`;
         return;
       }
-      const what = $noteUnit === "mg" ? "till" : "reserves";
+      const what = attestWhat($noteUnit);
       const txid = await withUnlock(() => api.attestHouse(h.id), { what: `attest ${h.name}'s ${what}` });
       showReceipt({ txid, what: `${h.name} attested its ${what}` });
       sent = { ...sent, [h.id]: h.deadline };

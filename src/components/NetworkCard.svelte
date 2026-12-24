@@ -5,6 +5,7 @@
   // still checking, what it takes on disk and what is free, and Stop and delete.
   import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
   import { checkNodeAlerts } from "../lib/alerts";
+  import { canStartThem } from "../lib/ecashFirst";
   import { megabytes } from "../lib/node";
   import { gigabytes, network, stack, stackStages, startWords, stoppedOwnWords, switchNetwork, type Removed, type StackProgress, type StackStatus } from "../lib/network";
 
@@ -181,7 +182,8 @@
     <!-- Not while it updates: they couldn't be pressed, and looked as if they could (ux, v0.7.19 walk). -->
     {#if !installing}
     <div class="row-actions">
-      {#if !(own.node_up && own.enforcer_up) && !own.snapshot_pending}
+      <!-- Not while a newer node waits (v0.7.23, ux's walk of v0.7.22): the start is refused then, and Update is the way. -->
+      {#if canStartThem(own)}
         <button class="secondary" on:click={() => run(stack.start)} disabled={busy}>Start them</button>
       {/if}
       {#if own.node_up || own.enforcer_up}

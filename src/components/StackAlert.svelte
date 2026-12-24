@@ -5,6 +5,7 @@
   import { onDestroy, onMount } from "svelte";
   import { network, stack, stoppedOwnHidden, stoppedOwnWords, type StackStatus } from "../lib/network";
   import Notice from "./Notice.svelte";
+  import { canStartThem } from "../lib/ecashFirst";
 
   let own: StackStatus | null = null;
   let busy = false;
@@ -35,13 +36,15 @@
 
   $: gone = own?.stopped_own ?? null;
   $: down = !!own && !(own.node_up && own.enforcer_up);
+  // Not while a newer node waits, or a snapshot (v0.7.23): the start is refused then; Settings › Network has the way on.
+  $: startable = !!own && canStartThem(own);
 </script>
 
 {#if gone && gone.at !== $stoppedOwnHidden}
   <div data-testid="stack-alert">
     <Notice kind={down ? "error" : "info"} message={stoppedOwnWords(gone)} on:dismiss={() => stoppedOwnHidden.set(gone?.at ?? 0)}>
       {stoppedOwnWords(gone)}
-      {#if down}
+      {#if startable}
         <span class="row-actions">
           <button class="secondary" on:click={start} disabled={busy}>{busy ? "Starting…" : "Start them"}</button>
         </span>

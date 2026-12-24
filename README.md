@@ -13,7 +13,7 @@
 > of a financial product, or financial, legal or tax advice. FreeBank is not offered where using it would be unlawful.
 > You are responsible for the laws and taxes that apply to you.
 >
-> The full notice: [NOTICE.md](NOTICE.md), and in the app under Settings › Help › About and legal.
+> The full notice: [NOTICE.md](NOTICE.md), and in the app under Settings › About › About and legal.
 
 The desktop app for the [**FreeBank**](https://github.com/mbdrivechains/freebank) credit-creation
 drivechain (BIP 300/301, slot 130): it sets up and runs a FreeBank node beside an eCash node (its own, BitWindow's, or

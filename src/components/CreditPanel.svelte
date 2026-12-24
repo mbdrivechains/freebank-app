@@ -38,6 +38,9 @@
     payoutWords,
     pct1,
     rateWords,
+    ATTEST_SECX_LINE,
+    attestWhat,
+    redeemFromWords,
     statusWords,
     type HouseCard,
   } from "../lib/grams";
@@ -535,7 +538,7 @@
     regBusy = true;
     error = "";
     try {
-      const what = $noteUnit === "mg" ? "till" : "reserves";
+      const what = attestWhat($noteUnit);
       // The walk (11-08): one op per house per block, so an attestation sent while the house's rate post was still
       // pooled was refused by the node's mempool (house-op-in-mempool), yet the wallet returned a txid and only
       // re-broadcast it half an hour later (freebankd will make attesthouse say "Refused"). Wait for the block first.
@@ -1062,6 +1065,8 @@
   // refuses aren't sent to it. Node v0.2.27 or later takes `notes` on retirebill, so the form is offered only there.
   let nodeVersion: [number, number, number] = [0, 0, 0];
   let repaysInNotes = false;
+  // Node v0.2.26 or later refuses a redeem from a wallet without the house's keys (every gram node does).
+  let redeemRefuses = false;
   function nodeAtLeast(a: number, b: number, c: number): boolean {
     const [x, y, z] = nodeVersion;
     return x !== a ? x > a : y !== b ? y > b : z >= c;
@@ -1074,6 +1079,7 @@
       nodeVersion = [0, 0, 0];
     }
     repaysInNotes = nodeAtLeast(0, 2, 27);
+    redeemRefuses = nodeAtLeast(0, 2, 26);
   }
 
   // What the node burns for "up to `target` units": whole coins, the largest that still fit (node v0.2.27,
@@ -1275,7 +1281,7 @@
                 <!-- A redeem-only house's notes pass only back to the house or to the holder's own key: Gather moves them
                      onto one of this wallet's addresses (a redeem takes coins summing exactly to the amount). -->
                 <button on:click={() => startAction("send", n.house_id)}>{typeOf(houses, n.house_id) === "redeem" ? "Gather" : "Send"}</button>
-                <!-- Redeem pays from the house's reserves, so only a node holding the house's keys can (without them the
+                <!-- Redeem pays from the house's own wallet, so only a node holding the house's keys can (without them the
                      node burns the notes and pays nothing). Demand is the holder's way. -->
                 <button on:click={() => startAction("redeem", n.house_id)} disabled={!n.redeemable}>Redeem</button>
                 <button on:click={() => startAction("demand", n.house_id)} disabled={!n.demandable}>Demand</button>
@@ -1311,7 +1317,7 @@
                     {#if n.house_status === "d"}
                       <p class="hint">The house is suspended: only notes under demand can be redeemed now, with their interest.</p>
                     {/if}
-                    <p class="hint">Redemption is paid from the house's reserves, so it needs the house's keys on your FreeBank node. Without them the notes are burned and nothing is paid: use Demand instead.</p>
+                    <p class="hint" data-testid="redeem-from">{redeemFromWords(redeemRefuses || A.unit === "mg")}</p>
                   {/if}
                   {#if action.type === "demand"}
                     {#if n.house_status === "d"}
@@ -1400,13 +1406,13 @@
             {housesLoading ? "…" : "Refresh"}
           </button>
         </div>
-        <p class="muted">Every note-issuing house on the chain. A note is only as sound as the house behind it — check its status{A.unit === "mg" ? ", its rate and whether it pays" : " and reserves"} before you trust its notes.</p>
+        <p class="muted">Every note-issuing house on the chain. A note is only as sound as the house behind it — check its status{A.unit === "mg" ? ", its rate and whether it pays" : " and its escrow"} before you trust its notes.</p>
         {#if A.unit === "mg"}<p class="muted small">FreeBank sets no gold price: each house pays its notes at a rate it sets itself.</p>{/if}
         {#if houses.length === 0}
           <div class="empty">
             <p>{syncing ? "Your FreeBank node is still catching up; houses show once it has." : "No houses on this network yet."}</p>
             <p class="muted small">
-              {balance > 0 ? "You can charter the first one below." : `Chartering one takes a reserve in sECX. ${NEED_COINS}`}
+              {balance > 0 ? "You can charter the first one below." : `Chartering one takes an sECX escrow. ${NEED_COINS}`}
             </p>
           </div>
         {:else}
@@ -1418,7 +1424,7 @@
                   <span class="badge badge-{h.effective_status.charAt(0)}">{STATUS_WORD[h.effective_status] ?? h.effective_status}</span>
                   {#if houseType(h) !== "open"}<span class="badge badge-members">{TYPE_LABEL[houseType(h)]}</span>{/if}
                 </div>
-                {#if A.unit === "sat" && typeof h.lambdax10 === "number"}<div class="note-units" title="Tier {h.tier}">notes up to {(h.lambdax10 / 10).toFixed(1).replace(/\.0$/, "")}× its reserve</div>{/if}
+                {#if A.unit === "sat" && typeof h.lambdax10 === "number"}<div class="note-units" title="Tier {h.tier}">notes up to {(h.lambdax10 / 10).toFixed(1).replace(/\.0$/, "")}× its escrow</div>{/if}
               </div>
               {#if A.unit === "mg"}
               <div class="house-stats">
@@ -1435,11 +1441,8 @@
               {#if cards[h.id]}<p class="hint disclosure">{disclosure(cards[h.id])}</p>{/if}
               {:else}
               <div class="house-stats">
-                <div><span class="stat-label">Reserve pledged</span> {h.activeescrow} {BASE_TICKER}</div>
+                <div><span class="stat-label">Escrow pledged</span> {h.activeescrow} {BASE_TICKER}</div>
                 <div><span class="stat-label">Notes outstanding</span> {fmtEcx(h.mintedunits)} of {fmtEcx(h.mintcapunits)} {BASE_TICKER} cap</div>
-                {#if h.mintedunits > 0 && typeof h.attestedratiobps === "number"}
-                  <div><span class="stat-label">Reserves against notes</span> {pct(h.attestedratiobps)}</div>
-                {/if}
                 <div><span class="stat-label">Last attested</span> {h.lastattestheight > 0 ? `block ${h.lastattestheight} · ${h.lastattestreserves} sECX` : "never"}</div>
               </div>
               {/if}
@@ -1501,7 +1504,7 @@
       </div>
 
       <details class="advanced tools">
-        <summary>House tools: charter a house{$noteUnit === "mg" ? ", your house's rate, attest its till" : ", attest reserves"}, your mint's tokens, settle with other houses</summary>
+        <summary>House tools: charter a house{$noteUnit === "mg" ? ", your house's rate, attest its till" : `, attest its ${BASE_TICKER}`}, your mint's tokens, settle with other houses</summary>
       <div class="card">
         <h3>Charter a house</h3>
         <p class="muted">Open your own note-issuing house, kept honest by convertibility: its notes are paid out on demand. Your FreeBank node holds the keys.</p>
@@ -1518,12 +1521,12 @@
               open to new ones) is chartered from the command line for now.</p>
           {:else}
           <label>
-            Tier (0–3): a higher tier may issue more notes for each sECX of reserve
+            Tier (0–3): a higher tier may issue more notes for each sECX of escrow
             <input type="number" bind:value={regTier} min="0" max="3" />
           </label>
           {/if}
           <label>
-            {$noteUnit === "mg" ? "sECX escrow" : "Pledged reserve (sECX)"}
+            sECX escrow
             <input type="number" bind:value={regEscrow} placeholder="at least {MIN_PLEDGE}, e.g. 1.0" step="0.00000001" />
           </label>
           <label>
@@ -1577,17 +1580,17 @@
       </div>
       {/if}
       <div class="card">
-        <h3>{$noteUnit === "mg" ? "Attest the till" : "Attest reserves"}</h3>
+        <h3>{$noteUnit === "mg" ? "Attest the till" : `Attest its ${BASE_TICKER}`}</h3>
         <p class="muted">{$noteUnit === "mg"
           ? `A house your FreeBank node holds the keys of shows on chain the ${BASE_TICKER} it controls (its till), checked at that block. It can spend it afterwards, and it isn't seized if the house fails; only the escrow is.`
-          : "A house your FreeBank node holds the keys of shows its reserves on chain, so holders can see what backs its notes."}</p>
+          : ATTEST_SECX_LINE}</p>
         <p class="hint role-line">{R1_HOUSE}</p>
         <div class="form">
           <label>
             House #
             <input type="number" bind:value={attestId} placeholder="e.g. 1" />
           </label>
-          <button on:click={() => doAttest(parseInt(attestId))} disabled={regBusy || !attestId}>{$noteUnit === "mg" ? "Attest the till" : "Attest reserves"}</button>
+          <button on:click={() => doAttest(parseInt(attestId))} disabled={regBusy || !attestId}>{$noteUnit === "mg" ? "Attest the till" : `Attest its ${BASE_TICKER}`}</button>
         </div>
       </div>
       <div class="card" data-testid="house-mint">
@@ -1872,7 +1875,7 @@
         <summary>House tools: create a pool</summary>
       <div class="card">
         <h3>Create a pool</h3>
-        <p class="muted">Seed a new note/{BASE_TICKER} pool. The pool id is the house id whose notes it trades. You supply both sides of the initial reserves.</p>
+        <p class="muted">Seed a new note/{BASE_TICKER} pool. The pool id is the house id whose notes it trades. You supply both sides of its starting liquidity.</p>
         <p class="hint role-line">{R4_POOL}</p>
         <div class="form">
           <label>
