@@ -116,6 +116,21 @@ pub fn next_index(extras: &[ExtraWallet]) -> u32 {
 }
 
 /// The main wallet's name as the node lists it (its first wallet), else Core's default.
+/// Makes the wallet `name`, or carries on with what an earlier try left of it: its file (opened here), or the wallet
+/// itself, still open in the running node (a try that stopped between making it and encrypting it). Either way the
+/// caller goes on to encrypt it if it isn't yet.
+async fn make_wallet(root: &FreeBankClient, name: &str) -> Result<(), String> {
+    match root.call_root("createwallet", vec![json!(name)]).await {
+        Ok(_) => Ok(()),
+        Err(RpcError::Rpc { code: -4, message }) if message.contains("already exists") => {
+            let _ = root.call_root("loadwallet", vec![json!(name)]).await;
+            Ok(())
+        }
+        Err(RpcError::Rpc { code: -35, message }) if message.contains("already loaded") => Ok(()),
+        Err(e) => Err(format!("The FreeBank node couldn't make the wallet: {}", say(e))),
+    }
+}
+
 async fn main_name(mgr: &NodeManager, s: &Settings) -> String {
     let Ok(c) = client_for(mgr, s, None, Duration::from_secs(20)) else { return MAIN.into() };
     let first = c.call_root("listwallets", vec![]).await.ok().and_then(|v| v.get(0).and_then(Value::as_str).map(String::from));
@@ -212,30 +227,26 @@ pub(crate) async fn add_words(
     if s.extra_wallets.iter().any(|w| w.name == name) {
         return Err(format!("FreeBank already lists a wallet called {}.", name));
     }
+    // The app's own node stops to finish encrypting the new wallet, and starts again. Claimed before anything is made,
+    // so a refusal (another operation holds the node) leaves no wallet half-made, and its status says so meanwhile.
+    // Let go once the node is back.
+    let ours = crate::node::process::child_alive(mgr).await;
+    let claim = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
     // Name the main wallet from now on: once this one opens, unnamed wallet calls are refused.
     if s.main_wallet.is_none() {
         s.main_wallet = Some(main_name(mgr, &s).await);
     }
     crate::rpc::set_main_wallet(s.main_wallet.clone());
     let root = client_for(mgr, &s, None, Duration::from_secs(60))?;
-    match root.call_root("createwallet", vec![json!(name)]).await {
-        Ok(_) => {}
-        // A wallet file of that name left by an earlier try: open it and carry on.
-        Err(RpcError::Rpc { code: -4, message }) if message.contains("already exists") => {
-            let _ = root.call_root("loadwallet", vec![json!(name)]).await;
-        }
-        Err(e) => return Err(format!("The FreeBank node couldn't make the wallet: {}", say(e))),
-    }
+    make_wallet(&root, &name).await?;
     let mut w = client_for(mgr, &s, Some(&name), Duration::from_secs(600))?;
     let info = w.call_fresh_typed("getwalletinfo", vec![]).await.map_err(say)?;
     if info.get("unlocked_until").is_none() {
-        let ours = crate::node::process::child_alive(mgr).await;
-        // The app's own node stops to finish encrypting, and starts again: its status says so meanwhile.
-        let _busy = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
         crate::recovery::job::encrypt(&mut w, &pass).await?;
         crate::recovery::job::restart_after_encrypt(mgr, &s, ours, &Default::default()).await?;
         w = client_for(mgr, &s, Some(&name), Duration::from_secs(600))?;
     }
+    drop(claim);
     // The words' seed for this index, unlocked for the moment it takes.
     let chain = Chain::from_name(
         w.call_fresh_typed("getblockchaininfo", vec![]).await.map_err(say)?["chain"].as_str().unwrap_or("main"),
@@ -359,6 +370,47 @@ mod tests {
         assert_eq!(c.wallet(), None);
         crate::rpc::set_main_wallet(None);
     }
+
+    /// The app's own node runs and another operation holds it: making the phone's hosted wallet is refused with that
+    /// operation's words before anything is made or saved (the main wallet isn't named), so trying again later finds
+    /// nothing half-made.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_wallet_waits_for_another_operation() {
+        let dir = crate::node::testnode::temp("wallets-claim");
+        let mgr = Arc::new(NodeManager::new(dir.join("app")));
+        *mgr.child.lock().await = Some(tokio::process::Command::new("sleep").arg("60").spawn().unwrap());
+        let other = mgr.busy("Removing everything…").unwrap();
+        let maker = HostedMaker { mgr: mgr.clone() };
+        let r = crate::phone::hosted::Maker::create_encrypted(&maker, "hosted-1", "a passphrase").await;
+        assert_eq!(r, Err("Please wait: Removing everything…".to_string()));
+        assert_eq!(mgr.settings.lock().await.main_wallet, None, "nothing saved");
+        drop(other);
+        mgr.child.lock().await.as_mut().unwrap().kill().await.unwrap();
+    }
+
+    /// The same for a wallet from the words: once the words open, the refusal comes before the main wallet is named
+    /// or anything is asked of the node (there is no node here, so a call would fail with other words).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_wallet_from_the_words_waits_for_another_operation() {
+        let dir = crate::node::testnode::temp("wallets-claim-words");
+        let mgr = NodeManager::new(dir.join("app"));
+        let e = seed::new_entropy();
+        let id = seed::key_id(&seed::freebank_hd_seed(&e).unwrap()).unwrap();
+        let sealed = seed::seal(&e, &id, "a passphrase", seed::Kdf { m_kib: 64, t: 1, p: 1 }).unwrap();
+        let path = seed::seed_path(&mgr.app_dir);
+        seed::private_dir(path.parent().unwrap()).unwrap();
+        seed::write_private(&path, &sealed).unwrap();
+        *mgr.child.lock().await = Some(tokio::process::Command::new("sleep").arg("60").spawn().unwrap());
+        let other = mgr.busy("Removing everything…").unwrap();
+        let client: ClientState = Arc::new(tokio::sync::Mutex::new(FreeBankClient::default()));
+        let r = add_words(&mgr, &client, "Savings".into(), Zeroizing::new("a passphrase".into())).await;
+        assert_eq!(r.err().as_deref(), Some("Please wait: Removing everything…"));
+        assert_eq!(mgr.settings.lock().await.main_wallet, None, "nothing named");
+        drop(other);
+        mgr.child.lock().await.as_mut().unwrap().kill().await.unwrap();
+    }
 }
 
 /// Against a real node v0.2.19 with a second wallet open (ignored; FB_WALLETS_RPC=host:port of a node with
@@ -408,6 +460,11 @@ impl crate::phone::hosted::Maker for HostedMaker {
     fn create_encrypted<'a>(&'a self, name: &'a str, pass: &'a str) -> crate::phone::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mgr = &self.mgr;
+            // The app's own node stops to finish encrypting the new wallet, and starts again. Claimed before anything is
+            // made or saved, so a refusal (another operation holds the node) leaves nothing half-made, and its status
+            // says so meanwhile. Held to the end: the restart is the last of it.
+            let ours = crate::node::process::child_alive(mgr).await;
+            let _claim = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
             let mut s = mgr.settings.lock().await.clone();
             if s.main_wallet.is_none() {
                 s.main_wallet = Some(main_name(mgr, &s).await);
@@ -415,21 +472,11 @@ impl crate::phone::hosted::Maker for HostedMaker {
             }
             crate::rpc::set_main_wallet(s.main_wallet.clone());
             let root = client_for(mgr, &s, None, Duration::from_secs(60))?;
-            match root.call_root("createwallet", vec![json!(name)]).await {
-                Ok(_) => {}
-                // Made before an interruption: open it and carry on.
-                Err(RpcError::Rpc { code: -4, message }) if message.contains("already exists") => {
-                    let _ = root.call_root("loadwallet", vec![json!(name)]).await;
-                }
-                Err(e) => return Err(format!("The FreeBank node couldn't make the wallet: {}", say(e))),
-            }
+            make_wallet(&root, name).await?;
             let mut w = client_for(mgr, &s, Some(name), Duration::from_secs(600))?;
             let info = w.call_fresh_typed("getwalletinfo", vec![]).await.map_err(say)?;
             if info.get("unlocked_until").is_none() {
-                let ours = crate::node::process::child_alive(mgr).await;
                 let pass = Zeroizing::new(pass.to_string());
-                // The app's own node stops to finish encrypting, and starts again: its status says so meanwhile.
-                let _busy = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
                 crate::recovery::job::encrypt(&mut w, &pass).await?;
                 crate::recovery::job::restart_after_encrypt(mgr, &s, ours, &Default::default()).await?;
             }

@@ -2,13 +2,13 @@
   // Home's transactions: the last ten (App.svelte's list), each opening its details (TxDetails), and
   // "All transactions": History, newest first, 25 to a page, with Export CSV (desktop only), which
   // saves into Documents and says where.
-  import { createEventDispatcher } from "svelte";
+  import { createEventDispatcher, onMount } from "svelte";
   import TransactionItem from "./TransactionItem.svelte";
   import TxDetails from "./TxDetails.svelte";
   import Notice from "./Notice.svelte";
   import PathText from "./PathText.svelte";
   import type { Transaction } from "../lib/api";
-  import { nice } from "../lib/errors";
+  import { nice, nodeAway, onNodeBack } from "../lib/errors";
   import { loadSendLog, sendLog, sends, type CsvSaved, type HistoryItem } from "../lib/send";
 
   /** The newest transactions (App.svelte's refresh). */
@@ -25,6 +25,9 @@
   let more = false;
   let loading = false;
   let error = "";
+  /** The error answers a click here (All transactions, a page, Export CSV): in the click's words (lib/errors.ts answer).
+   *  A reading of the list on its own (the node back, new transactions) steps aside while the node is away. */
+  let errorClick = false;
   let saved: CsvSaved | null = null;
   let exporting = false;
   let open: string | null = null;
@@ -40,17 +43,29 @@
   // Sends a Speed up replaced: their rows say so.
   $: replaced = new Set($sendLog.filter((e) => e.replaced_by).map((e) => e.txid));
 
-  async function show(p: number) {
+  // "No transactions yet" only from a reading that worked, and never while the node is away: a failed one leaves the
+  // list empty without anyone having asked (lib/errors.ts).
+  let listRead = false;
+  // The node answers again after it was away: the list it couldn't read is read again.
+  onMount(() =>
+    onNodeBack(() => {
+      if (full && !listRead) show(page);
+    }),
+  );
+  async function show(p: number, click = false) {
     full = true;
     loading = true;
     error = "";
     try {
       const r = await sends.history(Math.max(0, p));
+      listRead = true;
       items = r.items;
       more = r.more;
       page = r.page;
     } catch (e) {
+      listRead = false;
       error = nice(e);
+      errorClick = click;
     }
     loading = false;
   }
@@ -63,6 +78,7 @@
       saved = await sends.exportCsv();
     } catch (e) {
       error = nice(e);
+      errorClick = true;
     }
     exporting = false;
   }
@@ -92,8 +108,10 @@
   <div class="card">
     <h3>Recent payments</h3>
     {#if transactions.length === 0}
-      <p class="muted">No transactions yet.</p>
-      {#if balance === 0 && needCoins}<p class="hint">{needCoins}</p>{/if}
+      {#if !$nodeAway}
+        <p class="muted">No transactions yet.</p>
+        {#if balance === 0 && needCoins}<p class="hint">{needCoins}</p>{/if}
+      {/if}
     {:else}
       <div class="tx-list">
         {#each recent as tx}
@@ -102,7 +120,7 @@
           </div>
         {/each}
       </div>
-      <button type="button" class="link-btn ht-more" on:click={() => show(0)}>All transactions →</button>
+      <button type="button" class="link-btn ht-more" on:click={() => show(0, true)}>All transactions →</button>
     {/if}
   </div>
 {:else}
@@ -122,11 +140,11 @@
       </Notice>
     {/if}
     {#if error}
-      <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+      <Notice kind="error" click={errorClick} message={error} on:dismiss={() => (error = "")} />
     {/if}
     {#if loading && items.length === 0}
       <p class="muted">Reading your transactions…</p>
-    {:else if items.length === 0 && !error}
+    {:else if items.length === 0 && !error && listRead && !$nodeAway}
       <p class="muted">No transactions yet.</p>
     {:else if items.length}
       <div class="tx-list" aria-busy={loading}>
@@ -137,9 +155,9 @@
         {/each}
       </div>
       <div class="ht-pager">
-        <button type="button" class="secondary" on:click={() => show(page - 1)} disabled={loading || page === 0}>← Newer</button>
+        <button type="button" class="secondary" on:click={() => show(page - 1, true)} disabled={loading || page === 0}>← Newer</button>
         <span class="muted small">Page {page + 1}</span>
-        <button type="button" class="secondary" on:click={() => show(page + 1)} disabled={loading || !more}>Older →</button>
+        <button type="button" class="secondary" on:click={() => show(page + 1, true)} disabled={loading || !more}>Older →</button>
       </div>
     {/if}
     <button type="button" class="link-btn ht-more" on:click={back}>← Recent transactions</button>

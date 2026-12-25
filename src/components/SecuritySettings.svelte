@@ -6,7 +6,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import Notice from "./Notice.svelte";
   import PathText from "./PathText.svelte";
-  import { nice } from "../lib/errors";
+  import { nice, toShow } from "../lib/errors";
   import { focusSecurity, revealFile, runSecurityCheck, security, type Level } from "../lib/security";
 
   let card: HTMLElement;
@@ -89,11 +89,11 @@
   {#if summary}
     <p class="sec-summary" class:bad={reds > 0}>{summary}{#if at}<span class="muted small"> Checked at {at}.</span>{/if}</p>
   {/if}
-  {#if $security?.error}
+  {#if $security?.error && $toShow(nice($security.error))}
     <Notice kind="error" dismissible={false}>The checks couldn't run: {nice($security.error)}</Notice>
   {/if}
   {#if revealError}
-    <Notice kind="error" message={revealError} on:dismiss={() => (revealError = "")} />
+    <Notice kind="error" click message={revealError} on:dismiss={() => (revealError = "")} />
   {/if}
 
   {#if folded}

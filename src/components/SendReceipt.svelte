@@ -7,6 +7,7 @@
   // details (TxDetails) use it too.
   import { createEventDispatcher } from "svelte";
   import TxReceipt from "./TxReceipt.svelte";
+  import Answer from "./Answer.svelte";
   import { receipts, type ReceiptRow, type ReceiptWay, type TxStatus } from "../lib/receipts";
   import { withUnlock } from "../lib/wallet";
   import { nice } from "../lib/errors";
@@ -24,6 +25,8 @@
   export let note = "";
   /** Which way its coins went (TxReceipt's `way`): History's details give it; the app's own receipts are sent. */
   export let way: ReceiptWay = "sent";
+  /** In a dialog (History's details), which covers the stopped notice: Speed up's answer says "isn't answering" then. */
+  export let dialog = false;
 
   const dispatch = createEventDispatcher<{ close: void; status: TxStatus; bumped: Bumped }>();
 
@@ -120,7 +123,7 @@
       {:else if why}
         <p class="hint su-wide su-why">{why}</p>
       {/if}
-      {#if err}<p class="soft-error su-wide" role="alert">{err}</p>{/if}
+      {#if err}<div class="su-wide"><Answer bind:message={err} alert {dialog} /></div>{/if}
     {/if}
   </svelte:fragment>
 </TxReceipt>

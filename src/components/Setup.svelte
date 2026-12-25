@@ -19,6 +19,7 @@
   import { checkNodeAlerts } from "../lib/alerts";
   import {
     friendlyLog,
+    installStages,
     megabytes,
     node,
     nodeUpdating,
@@ -27,6 +28,7 @@
     tagProblem,
     versions,
     BITWINDOW_URL,
+    INSTALL_STAGES,
     checkForUpdate,
     update,
     type DatadirCheck,
@@ -78,13 +80,16 @@
   // minutes, not a full node's hours, and its faucet gives test coins.
   $: newcomer = !info?.installed;
   // Said right by the Install button whenever it is disabled.
-  $: installBlocked = problem
-    ? "Fix the name above to continue."
-    : datadir?.kind === "other" && !moveAside
-      ? "Tick the box above so the old data can be moved aside first."
-      : datadir?.kind === "earlier" && !earlier
-        ? "Choose Use it or Start fresh above."
-        : "";
+  $: installBlocked =
+    datadir?.kind === "node"
+      ? datadir.message
+      : problem
+        ? "Fix the name above to continue."
+        : datadir?.kind === "other" && !moveAside
+          ? "Tick the box above so the folder can be moved aside first."
+          : datadir?.kind === "earlier" && !earlier
+            ? "Choose Use it or Start fresh above."
+            : "";
 
   function chooseEarlier(c: "use" | "fresh") {
     earlier = c;
@@ -120,22 +125,15 @@
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pollGen = 0;
 
-  const STAGES: [string, string][] = [
-    ["release", "Find the newest release"],
-    ["signature", "Check its signature"],
-    ["download", "Download"],
-    ["verify", "Check it against the signed checksums"],
-    ["unpack", "Unpack"],
-    ["config", "Save your name"],
-    ["start", "Start FreeBank"],
-  ];
-  $: stageIndex = install ? STAGES.findIndex(([id]) => id === install!.stage) : -1;
+  // The install's steps (lib/node.ts), the folder's move among them only when this install moves it.
+  $: stages = installStages(install);
+  $: stageIndex = install ? stages.findIndex(([id]) => id === install!.stage) : -1;
   // The stages the backend lets "Cancel" stop (install::cancellable): nothing is written yet.
   const CANCELLABLE = ["release", "signature", "download", "verify"];
   $: canCancel = !install || (install.running && CANCELLABLE.includes(install.stage));
   // While Cancel shows, the download's bar keeps its place (empty before, full after), so Cancel
   // never moves under the pointer.
-  const DOWNLOAD = STAGES.findIndex(([id]) => id === "download");
+  const DOWNLOAD = INSTALL_STAGES.findIndex(([id]) => id === "download");
   $: downloadPct =
     stageIndex > DOWNLOAD ? 100 : stageIndex === DOWNLOAD && install?.total ? (install.bytes / install.total) * 100 : 0;
 
@@ -172,6 +170,10 @@
     stopPolling();
     startError = "";
     backError = "";
+    // Going on straight after the eCash node's update (its finished steps in sight, ownFinishing): what this reads is
+    // kept back until FreeBank's node has started and the screen has moved on, so the steps lead straight to "Starting
+    // FreeBank", with no moment of the found screen between.
+    let held: { stack: StackCheck; own?: StackStatus | null } | null = null;
     try {
       info = await node.setupInfo();
       versions.update((v) => v ?? { app: info!.app_version, node: null, commit: null });
@@ -191,27 +193,29 @@
         screen = "locked";
         return;
       }
-      stack = await node.stackCheck();
+      let next = await node.stackCheck();
       // The app's own eCash node and enforcer (v0.5.0), stopped: start them, then look again. Not while they are being
       // installed (this screen was left and opened again): the install starts them itself.
       const ownStack_ = info.settings.stack;
-      const ownInstalling = !stack.found && $network.stack ? await ownStack.progress().catch(() => null) : null;
+      const ownInstalling = !next.found && $network.stack ? await ownStack.progress().catch(() => null) : null;
       if (
-        !stack.found &&
+        !next.found &&
         ownStack_ &&
         !ownInstalling?.running &&
         info.settings.rest === `127.0.0.1:${ownStack_.ports.rpc}`
       ) {
         try {
           await ownStack.start();
-          stack = await node.stackCheck();
+          next = await node.stackCheck();
         } catch (e) {
           // A snapshot waiting to load: its card offers Continue (v0.5.1). A newer node pinned: its card offers Update
           // (v0.6.7; before, this said to update in Settings, at the foot of the screen).
           if (![SNAPSHOT_PENDING_START, NEWER_NODE_START].some((m) => String(e).startsWith(m))) startError = String(e);
         }
       }
-      if (!stack.found && $network.stack) {
+      if (ownFinishing && screen === "stack" && next.found && auto) held = { stack: next };
+      else stack = next;
+      if (!next.found && $network.stack) {
         own = await ownStack.status(true).catch(() => null);
         // An install under way (this screen was left and opened again): its progress again.
         const p = ownInstalling;
@@ -222,11 +226,13 @@
           // Installed and catching up (a full sync takes days): look again every few seconds, and go on once it's there.
           watchSyncingOwn();
         }
-      } else if (stack.found && $network.stack) {
+      } else if (next.found && $network.stack) {
         // Found running, it may still be the app's own older node (left running from before the app's update), whose
         // newer release waits: FreeBank's start is refused until that is in place, so this screen offers its Update in
         // place of Continue (v0.7.24, a walk of v0.7.23).
-        own = await ownStack.status().catch(() => null);
+        const o = await ownStack.status().catch(() => null);
+        if (held) held.own = o;
+        else own = o;
         // That update may be under way already (Back pressed on the start screen just after its Update, while the old
         // pair still stops): its step again, followed to its end, as when nothing is found.
         const p = await ownStack.progress().catch(() => null);
@@ -235,7 +241,7 @@
           watchOwn();
         }
       }
-      if (!stack.found || !auto) {
+      if (!next.found || !auto) {
         screen = "stack";
       } else {
         await proceed();
@@ -244,6 +250,10 @@
       startError = String(e);
       screen = "stack";
     } finally {
+      if (held) {
+        stack = held.stack;
+        if (held.own !== undefined) own = held.own;
+      }
       checking = false;
     }
   }
@@ -1142,7 +1152,8 @@
             <span class="path">Move to <PathText path={datadir.away ?? ""} /></span>
           </span>
         </label>
-      {:else if datadir && datadir.message && datadir.kind !== "earlier"}
+      {:else if datadir && datadir.message && datadir.kind !== "earlier" && datadir.kind !== "node"}
+        <!-- Another node's chain data: its words are said by the disabled button instead (installBlocked). -->
         <p class="hint">{datadir.message}</p>
       {/if}
 
@@ -1169,7 +1180,7 @@
     </div>
     <div class="card">
       <ul class="stages">
-        {#each STAGES as [id, label], i}
+        {#each stages as [id, label], i}
           {@const state = install?.error && i === stageIndex ? "failed" : i < stageIndex || install?.done ? "done" : i === stageIndex ? "active" : "todo"}
           <li class="stage {state}">
             <span class="stage-icon">

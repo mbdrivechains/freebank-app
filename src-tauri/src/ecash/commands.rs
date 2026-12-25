@@ -132,6 +132,11 @@ fn own_record(mgr: &NodeManager) -> Result<Record, String> {
     Ok(r)
 }
 
+/// An eCash wallet is set up for the words this app has (its record, no node needed): there is something to read.
+pub(crate) fn set_up(mgr: &NodeManager) -> bool {
+    own_record(mgr).is_ok()
+}
+
 /// The wallets, if set up for the words this app has and present in the node.
 pub(crate) async fn ready(mgr: &NodeManager) -> Result<(Conn, Record), String> {
     let c = connect(mgr).await?;

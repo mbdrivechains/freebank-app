@@ -9,7 +9,7 @@
   import { BASE_TICKER } from "../lib/brand";
   import { network } from "../lib/network";
   import { ECX_PROBLEM, fmtEcx, parseEcx } from "../lib/amount";
-  import { nice } from "../lib/errors";
+  import { NOT_ANSWERING, nice, onNodeBack, toShow } from "../lib/errors";
   import { withUnlock } from "../lib/wallet";
   import { showReceipt } from "../lib/receipts";
   import {
@@ -67,6 +67,12 @@
   onMount(() => {
     loadFees();
   });
+  // The node answers again after it was away: the fees it couldn't read are read again.
+  onMount(() =>
+    onNodeBack(() => {
+      if (feesError === NOT_ANSWERING) loadFees(true);
+    }),
+  );
 
   function toggleMax() {
     max = !max;
@@ -155,7 +161,7 @@
       <p class="hint">This send leaves no change (it would be too small to keep), so it can't be sped up later.</p>
     {/if}
     {#if error}
-      <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+      <Notice kind="error" click message={error} on:dismiss={() => (error = "")} />
     {/if}
     <div class="row-actions">
       {#if expired}
@@ -222,7 +228,7 @@
             {/if}
           {:else if feesLoading}
             <p class="hint">Checking the network's fees…</p>
-          {:else if feesError}
+          {:else if $toShow(feesError)}
             <p class="hint">
               {feesError}
               <button type="button" class="link-btn" on:click={() => loadFees(true)}>Try again</button>
@@ -238,7 +244,7 @@
       {/if}
 
       {#if error}
-        <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+        <Notice kind="error" click message={error} on:dismiss={() => (error = "")} />
       {/if}
       <button type="submit" disabled={!ready || preparing}>{preparing ? "Working out the fee…" : "Review"}</button>
     </form>

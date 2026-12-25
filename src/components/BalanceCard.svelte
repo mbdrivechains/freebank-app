@@ -139,8 +139,11 @@
     opacity: 0.7;
   }
 
+  /* Above the card's lines: the label's opacity paints it as a layer of its own, after the button, and its box reaches
+     over the button's lower left, centre included, so a click there missed (v0.7.26). Under every dialog (40 up). */
   .refresh-btn {
     position: absolute;
+    z-index: 1;
     top: 10px;
     right: 10px;
     background: rgba(255, 255, 255, 0.12);

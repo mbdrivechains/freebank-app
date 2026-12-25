@@ -9,13 +9,14 @@
   //   from a backup file or from recovery words (each into the wallet's place, the current wallet moved
   //   aside and kept); Move my coins, when coins sit on addresses the words don't cover.
   import { onDestroy, onMount } from "svelte";
+  import Answer from "./Answer.svelte";
   import PassphraseFields from "./PassphraseFields.svelte";
   import PathText from "./PathText.svelte";
   import BackupSaved from "./BackupSaved.svelte";
   import RecoveryWords from "./RecoveryWords.svelte";
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
-  import { nice } from "../lib/errors";
+  import { NOT_ANSWERING, nice, onNodeBack, toShow } from "../lib/errors";
   import { walletList } from "../lib/wallets";
   import {
     MAX_BACKUP_BYTES,
@@ -291,6 +292,12 @@
     load();
     document.addEventListener("visibilitychange", onVisibility);
   });
+  // The node answers again after it was away: the card reads again.
+  onMount(() =>
+    onNodeBack(() => {
+      if (loadError === NOT_ANSWERING) load();
+    }),
+  );
   onDestroy(() => {
     document.removeEventListener("visibilitychange", onVisibility);
     hideSecrets();
@@ -311,7 +318,8 @@
     <p class="muted small">This is your main wallet, whichever one the header shows.</p>
   {/if}
   {#if loadError}
-    <p class="soft-error">{loadError}</p>
+    <!-- Not "Asking…" when it steps aside for the stopped notice (lib/errors.ts toShow): only the heading. -->
+    {#if $toShow(loadError)}<p class="soft-error">{loadError}</p>{/if}
   {:else if !info}
     <p class="muted small">Asking your FreeBank node about the wallet…</p>
   {:else}
@@ -355,7 +363,7 @@
         <button class="secondary" on:click={backup} disabled={backingUp}>{backingUp ? "Backing up…" : "Back up"}</button>
       </div>
       <BackupSaved {saved} />
-      {#if backupError}<p class="soft-error">{backupError}</p>{/if}
+      <Answer bind:message={backupError} />
 
       {#if !info.encrypted}
         <div class="maint">
@@ -377,7 +385,7 @@
           <form class="confirm-box" on:submit|preventDefault={change}>
             <PassphraseFields bind:this={currentFields} bind:value={current} bind:valid={currentOk} twice={false} label="Current passphrase" />
             <PassphraseFields bind:this={newFields} bind:value={next} bind:valid={nextOk} label="New passphrase" autofocus={false} />
-            {#if changeError}<p class="soft-error" role="alert">{changeError}</p>{/if}
+            <Answer bind:message={changeError} alert />
             <div class="row-actions">
               <button type="submit" disabled={!currentOk || !nextOk || changing}>{changing ? "Changing…" : "Change passphrase"}</button>
               <button type="button" class="secondary" on:click={() => toggle(null)} disabled={changing}>Cancel</button>
@@ -402,7 +410,7 @@
               {#if open === "words" ? shownWords.length === 0 : !shownXprv}
                 <form class="reveal-form" on:submit|preventDefault={() => reveal(open === "xprv" ? "xprv" : "words")}>
                   <PassphraseFields bind:this={revealFields} bind:value={revealPass} bind:valid={revealOk} twice={false} label="Your wallet's passphrase" />
-                  {#if revealError}<p class="soft-error" role="alert">{revealError}</p>{/if}
+                  <Answer bind:message={revealError} alert />
                   <div class="row-actions">
                     <button type="submit" disabled={!revealOk || revealing}>{revealing ? "Opening…" : open === "words" ? "Show my words" : "Show the xprv"}</button>
                     <button type="button" class="secondary" on:click={() => toggle(null)} disabled={revealing}>Cancel</button>
@@ -466,7 +474,7 @@
                 </p>
               {/if}
               {#if addrResult}<p class="hint" class:ok-note={addrResult.yes} data-testid="address-mine-result">{addrResult.said}</p>{/if}
-              {#if addrError}<p class="soft-error" role="alert">{addrError}</p>{/if}
+              <Answer bind:message={addrError} alert />
               <div class="row-actions">
                 <button type="submit" disabled={!addrInput.trim() || checkingAddr || (addrIsEcash && !addrPassOk)} data-testid="address-mine-check">
                   {checkingAddr ? "Looking…" : "Check"}
@@ -503,7 +511,7 @@
               {#if wordsResult}
                 <p class={wordsResult.yes ? "hint ok-note" : "soft-error"} data-testid="check-words-result">{wordsResult.said}</p>
               {/if}
-              {#if wordsError}<p class="soft-error" role="alert">{wordsError}</p>{/if}
+              <Answer bind:message={wordsError} alert />
               <div class="row-actions">
                 <button type="submit" disabled={!wordsInput.trim() || checkingWords} data-testid="check-words-check">{checkingWords ? "Checking…" : "Check"}</button>
                 <button type="button" class="secondary" on:click={() => toggle(null)} disabled={checkingWords}>Close</button>
@@ -533,7 +541,7 @@
         </button>
       </div>
       <input bind:this={fileInput} type="file" class="file-input" on:change={onFile} tabindex="-1" aria-hidden="true" />
-      {#if fileError}<p class="soft-error" role="alert">{fileError}</p>{/if}
+      <Answer bind:message={fileError} alert />
       {#if picked && open === "file"}
         <div class="confirm-box">
           <p>

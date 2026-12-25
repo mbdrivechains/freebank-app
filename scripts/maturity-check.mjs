@@ -9,7 +9,8 @@
 // when every coin arriving is a deposit (N, block or blocks, a deposit or deposits, how long N blocks take at each
 // network's pace), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed). And that when
 // the amounts on their way move, Home's card has the list read again at once, quietly (pendingMoved), so the list
-// doesn't say "No transactions yet" under a deposit arriving; and that a new list has the card read them again.
+// doesn't say "No transactions yet" under a deposit arriving; and that a new list has the card read them again. And
+// that Home's refresh button sits above the card's lines, so a click on its centre isn't lost.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -154,6 +155,18 @@ check("the amounts on their way move: the list is read again at once, quietly", 
   const app = readFileSync(path.resolve(here, "..", "src/App.svelte"), "utf8");
   assert.match(app, /<BalanceCard [^>]*onRefresh=\{refresh\}/);
   assert.match(app, /async function refresh\(quiet = false\) \{/, "refresh(true) says nothing on a failure");
+});
+check("Home's refresh takes a click on its centre", () => {
+  // v0.7.26: the label after it has an opacity, which paints it as a layer of its own over the button's lower left,
+  // centre included, so a click there did nothing and the list waited for the 20 s read.
+  const card = readFileSync(path.resolve(here, "..", "src/components/BalanceCard.svelte"), "utf8");
+  const at = card.indexOf("  .refresh-btn {");
+  assert.ok(at > 0, "the button's rule");
+  const rule = card.slice(at, card.indexOf("}", at));
+  assert.match(rule, /position: absolute;/);
+  const z = Number(/z-index: (\d+);/.exec(rule)?.[1]);
+  assert.ok(z >= 1 && z < 40, "above the card's lines, under every dialog (40 up)");
+  assert.match(card, /<button class="refresh-btn" on:click=\{handleRefresh\}/);
 });
 
 console.log(`maturity: ${n} checks passed`);

@@ -32,7 +32,8 @@
   let problem = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
   let alive = true;
-  const dispatch = createEventDispatcher<{ height: number; focused: void }>();
+  // `changed`: Start or Stop has run and its status is read; App refreshes, so the other tabs' notice and readings follow.
+  const dispatch = createEventDispatcher<{ height: number; focused: void; changed: void }>();
 
   /** "update" (v0.7.10): opened from the red box's link, so bring the Update button into view once it shows.
    *  "update-now" (v0.7.11, ux's FRICTION 42): the box's own Update button, so start it too, as that button would. */
@@ -135,8 +136,10 @@
     } catch (e) {
       actError = String(e);
     }
+    // Held until the status after it has been read, as Start is.
+    await load();
     acting = false;
-    load();
+    dispatch("changed");
   }
   async function startNode() {
     acting = true;
@@ -147,8 +150,11 @@
     } catch (e) {
       actError = String(e);
     }
+    // Held until the status after the start has been read: a start returns at once, and the button mustn't come back
+    // enabled while what the node does is unknown (v0.7.26, as the stopped notice's Start).
+    await load();
     acting = false;
-    load();
+    dispatch("changed");
   }
 
   // Change the name on your blocks

@@ -5,6 +5,7 @@
   // then, and the deadline counts blocks, so FreeBank watches it: Attest now, or attest automatically while FreeBank is
   // open. A stressed house has a protested demand, which an attest won't lift.
   import { onDestroy, onMount } from "svelte";
+  import Answer from "./Answer.svelte";
   import { api, fbCall } from "../lib/api";
   import { attestWhat, noteUnit } from "../lib/grams";
   import { autoAttestOff, autoAttestOn, housesDue, type HouseDue } from "../lib/houses";
@@ -152,7 +153,7 @@
   </div>
 {/if}
 
-{#if error}<p class="soft-error">{error}</p>{/if}
+<Answer bind:message={error} />
 
 <style>
   .hd {

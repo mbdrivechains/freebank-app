@@ -7,10 +7,11 @@
   import QrCode from "./QrCode.svelte";
   import FaucetAsk from "./FaucetAsk.svelte";
   import AddressNote from "./AddressNote.svelte";
+  import Answer from "./Answer.svelte";
   import { network } from "../lib/network";
   import { api, tauriInvoke } from "../lib/api";
   import { BASE_TICKER } from "../lib/brand";
-  import { nice } from "../lib/errors";
+  import { NOT_ANSWERING, nice, onNodeBack, toShow } from "../lib/errors";
   import { withUnlock } from "../lib/wallet";
   import { walletList } from "../lib/wallets";
   // The PWA (a browser on the node) keeps no list of addresses given out.
@@ -25,19 +26,29 @@
   $: address = $sessionAddress[key] ?? "";
 
   let busy = false;
+  // What the address reading on opening got: aside while the node is away (lib/errors.ts toShow).
   let error = "";
+  // What a click here got (New address, a Copy): under New address, in the click's words (lib/errors.ts answer).
+  let clickError = "";
+  // The last ask for an address got no answer from the node, by a click or on opening: asked again once it is back.
+  let unanswered = false;
   let copied = false;
 
-  async function fresh() {
+  async function fresh(click = false) {
     busy = true;
     error = "";
+    clickError = "";
     try {
       // A locked wallet with an empty key pool answers -12; withUnlock asks for the passphrase then.
       const k = key;
       const a = await withUnlock(() => api.getNewAddress(), { what: "make a new address" });
       sessionAddress.update((m) => ({ ...m, [k]: a }));
+      unanswered = false;
     } catch (e) {
-      error = nice(e);
+      const said = nice(e);
+      unanswered = said === NOT_ANSWERING;
+      if (click) clickError = said;
+      else error = said;
     }
     busy = false;
   }
@@ -48,7 +59,7 @@
       copied = true;
       setTimeout(() => (copied = false), 1500);
     } catch {
-      error = "Couldn't copy it; select the address and copy it by hand.";
+      clickError = "Couldn't copy it; select the address and copy it by hand.";
     }
   }
 
@@ -67,7 +78,7 @@
     try {
       await navigator.clipboard.writeText(t);
     } catch {
-      error = "Couldn't copy it; select the address and copy it by hand.";
+      clickError = "Couldn't copy it; select the address and copy it by hand.";
     }
   }
 
@@ -75,6 +86,12 @@
     if (canShowAddresses && !address) fresh();
     if (canShowAddresses) loadMembers();
   });
+  // The node answers again after it was away: the address it couldn't make is asked for again.
+  onMount(() =>
+    onNodeBack(() => {
+      if (unanswered && canShowAddresses && !address) fresh();
+    }),
+  );
 </script>
 
 <script lang="ts" context="module">
@@ -87,7 +104,7 @@
   {#if !canShowAddresses}
     <p class="hint">Your addresses show here once your wallet has a passphrase.</p>
   {:else}
-    {#if error}<p class="soft-error">{error}</p>{/if}
+    {#if $toShow(error)}<p class="soft-error">{error}</p>{/if}
     {#if address}
       {#if $walletList.length > 1 && chosen}<p class="muted small" data-testid="receive-wallet">Into {chosen.label}</p>{/if}
       <div class="qr-placeholder"><QrCode text={address} size={200} /></div>
@@ -99,7 +116,8 @@
     {:else if busy}
       <p class="muted small">Getting your address…</p>
     {/if}
-    <button class="link-btn" on:click={fresh} disabled={busy}>New address</button>
+    <button class="link-btn" on:click={() => fresh(true)} disabled={busy} data-testid="receive-new">New address</button>
+    <Answer bind:message={clickError} testid="receive-click-error" />
     {#if $network.faucet && address}<FaucetAsk {address} coin="sECX" />{/if}
     {#if members.length}
       <div class="member-addresses" data-testid="member-addresses">

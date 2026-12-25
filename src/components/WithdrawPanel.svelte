@@ -5,6 +5,7 @@
   // wallet, or a pasted one with the lookalike warning. A withdrawal can be cancelled while it waits for a bundle.
   // With a money changer set up (Settings), a second card: sell to the changer, fast, below par.
   import { onDestroy, onMount } from "svelte";
+  import Answer from "./Answer.svelte";
   import { fmtEcx, parseEcx } from "../lib/amount";
   import { ecashStatus } from "../lib/ecash";
   import { nice } from "../lib/errors";
@@ -195,7 +196,7 @@
           accepted too, and coins sent to it are lost.
         </p>
       {/if}
-      {#if error}<p class="soft-error">{error}</p>{/if}
+      <Answer bind:message={error} />
       <div class="row-actions">
         <button type="submit" disabled={busy} data-testid="withdraw-next">{busy ? "Working it out…" : "Next"}</button>
       </div>
@@ -213,7 +214,7 @@
           You trust the changer with this order{changer ? ` (it takes at most ${ecx(changer.sides.out.most_per_order)})` : ""}.
           Pay within {cq.blocks_left} FreeBank blocks, or it refunds you.
         </p>
-        {#if error}<p class="soft-error">{error}</p>{/if}
+        <Answer bind:message={error} />
         <div class="row-actions">
           <button on:click={sellFast} disabled={busy} data-testid="changer-sell">{busy ? "Paying…" : "Cash out fast"}</button>
         </div>
@@ -243,7 +244,7 @@
       </p>
       <p>You can cancel it only until it joins a bundle, which can happen in any block.</p>
     </div>
-    {#if error}<p class="soft-error">{error}</p>{/if}
+    <Answer bind:message={error} />
     <div class="row-actions">
       <button on:click={back} disabled={busy} data-testid="withdraw-cancel-warning">Cancel</button>
       <button class="secondary" on:click={confirm} disabled={busy} data-testid="withdraw-anyway">{busy ? "Withdrawing…" : "Withdraw anyway, I'll wait"}</button>

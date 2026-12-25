@@ -8,6 +8,7 @@
   import { BASE_TICKER } from "../lib/brand";
   import { loadWallets, walletAddFile, walletAddWords, walletForget, walletList } from "../lib/wallets";
   import { node } from "../lib/node";
+  import { onNodeBack } from "../lib/errors";
 
   /** The node runs under another program (BitWindow's FreeBank, say): it must be started again there. */
   let external = false;
@@ -24,13 +25,16 @@
   let removing: string | null = null;
   let fileInput: HTMLInputElement;
 
-  onMount(() => {
+  function read() {
     loadWallets().catch((e) => (error = String(e)));
     node
       .status()
       .then((st) => (external = !st.managed && st.state !== "down" && st.state !== "busy"))
       .catch(() => {});
-  });
+  }
+  onMount(read);
+  // The node answers again after it was away: the wallets and their balances read again.
+  onMount(() => onNodeBack(read));
 
   const say = (e: unknown) => String(e).replace(/^Error: /, "");
   const KIND: Record<string, string> = { main: "your recovery words", words: "your recovery words", file: "a wallet file" };

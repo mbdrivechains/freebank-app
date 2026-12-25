@@ -20,7 +20,7 @@
   import RecoveryWords from "./RecoveryWords.svelte";
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
-  import { nice } from "../lib/errors";
+  import { NOT_ANSWERING, nice } from "../lib/errors";
   import { showReceipt } from "../lib/receipts";
   import { withUnlock } from "../lib/wallet";
   import {
@@ -189,7 +189,7 @@
       return;
     }
     if (!prot && request.kind !== "restore-file") {
-      error = "Your FreeBank node isn't answering. It may be stopped or still starting; the Node tab shows which.";
+      error = NOT_ANSWERING;
     }
     switch (request.kind) {
       case "protect":

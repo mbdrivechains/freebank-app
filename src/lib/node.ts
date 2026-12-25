@@ -61,7 +61,8 @@ export interface Probe {
 
 export interface DatadirCheck {
   /** "earlier": a folder FreeBank set up for an earlier install; Setup asks Use it or Start fresh. */
-  kind: "new" | "ours" | "other" | "earlier";
+  /** "node": another node's chain data (blocks and chainstate, none of FreeBank's names), which is never moved. */
+  kind: "new" | "ours" | "other" | "node" | "earlier";
   message: string;
   away: string | null;
   has_wallet: boolean;
@@ -82,6 +83,27 @@ export interface InstallProgress {
   cancelled: boolean;
   /** On the Update progress: "update", or "refetch" (the installed release downloaded and checked again). */
   what: string | null;
+  /** This install moves the data folder aside, in its own stage ("aside"). */
+  aside: boolean;
+}
+
+/** The first install's steps, in order, as the backend names its stages (node/install.rs). The download comes before
+ *  the folder's move, so its place is the same in both lists. */
+export const INSTALL_STAGES: [string, string][] = [
+  ["release", "Find the newest release"],
+  ["signature", "Check its signature"],
+  ["download", "Download"],
+  ["verify", "Check it against the signed checksums"],
+  ["unpack", "Unpack"],
+  ["aside", "Move the folder aside"],
+  ["config", "Save your name"],
+  ["start", "Start FreeBank"],
+];
+
+/** The steps the install screen lists: the folder's move only for an install that moves it (`aside`), so a move that
+ *  fails marks its own step rather than the name's. */
+export function installStages(p: InstallProgress | null): [string, string][] {
+  return INSTALL_STAGES.filter(([id]) => id !== "aside" || !!p?.aside);
 }
 
 export interface NodeProgress {

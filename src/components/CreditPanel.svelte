@@ -44,11 +44,12 @@
     statusWords,
     type HouseCard,
   } from "../lib/grams";
-  import { nice } from "../lib/errors";
+  import { NOT_ANSWERING, nice, nodeAway, onNodeBack, toShow } from "../lib/errors";
   import { isTillCap, plainSplit, tillCapWhy } from "../lib/tillcap";
   import { walletLocked, withUnlock } from "../lib/wallet";
   import { showReceipt } from "../lib/receipts";
   import Notice from "./Notice.svelte";
+  import Answer from "./Answer.svelte";
   import NoteChanger from "./NoteChanger.svelte";
   import { lockHexFrom, parseKeysetFile, saveFloat, savedFloat, type MintKeyset } from "../lib/tokenhouse";
 
@@ -97,7 +98,18 @@
   type Seg = "notes" | "houses" | "pools" | "bills";
   const SEGS: [Seg, string][] = [["notes", "Notes"], ["houses", "Houses"], ["pools", "Pools"], ["bills", "Bills"]];
   let seg: Seg = "notes";
+  // What a click on this tab got: under the row that asked, in the click's words (lib/errors.ts answer).
   let error = "";
+  // What a reading of a segment's lists got: at the top, and aside while the node is away (lib/errors.ts toShow).
+  let readError = "";
+  // A reading that failed leaves its list as it was, often empty, and "none yet" would then say what nobody could ask.
+  // A list says it has none only once a reading of it has worked, and never while the node is away (lib/errors.ts).
+  let unread = { notes: false, houses: false, pools: false, bills: false, members: false };
+  const failed = (k: keyof typeof unread) => (e: unknown): never => {
+    unread[k] = true;
+    throw e;
+  };
+  $: said = (k: keyof typeof unread) => !unread[k] && !$nodeAway;
   // A refusal shows under the button that asked for it, not in the notice at the top of the tab, which can be three
   // screens up (ux's FRICTION 110). Each click on a button of this tab notes the button's row. An error set within
   // NEAR_MS of it goes after that row; any other error goes at the top, as before.
@@ -144,6 +156,7 @@
   function open(s: Seg) {
     seg = s;
     error = "";
+    readError = "";
     detectNoteUnit();
     if (s === "notes") { loadNotes(); loadHouses(); checkNodeVersion(); }
     else if (s === "houses") loadHouses();
@@ -154,6 +167,13 @@
     mounted = true;
     open(takeRequest() ?? "notes");
   });
+  // The node answers again after it was away: this segment reads again, unless another error is up.
+  const stale = (m: string) => !m || m === NOT_ANSWERING;
+  onMount(() =>
+    onNodeBack(() => {
+      if (stale(error) && stale(readError)) open(seg);
+    }),
+  );
 
   // Notes (M1)
   let notes: NoteHolding[] = [];
@@ -278,13 +298,14 @@
 
   async function loadNotes() {
     notesLoading = true;
-    error = "";
+    readError = "";
     try {
-      notes = await api.listMyNotes();
+      notes = await api.listMyNotes().catch(failed("notes"));
+      unread.notes = false;
       locked.notes = false;
     } catch (e) {
       if (walletLocked(e)) locked.notes = true;
-      else error = nice(e);
+      else readError = nice(e);
     }
     notesLoading = false;
     // The cards' figures move with the notes (the walk, 11-08: a mint confirmed but the card kept its old escrow ratio).
@@ -295,6 +316,7 @@
     const n = await unlockToRead(() => api.listMyNotes(), "see your notes");
     if (n) {
       notes = n;
+      unread.notes = false;
       locked.notes = false;
     }
   }
@@ -427,11 +449,12 @@
 
   async function loadHouses() {
     housesLoading = true;
-    error = "";
+    readError = "";
     try {
-      houses = await api.listHouses();
+      houses = await api.listHouses().catch(failed("houses"));
+      unread.houses = false;
     } catch (e) {
-      error = nice(e);
+      readError = nice(e);
     }
     housesLoading = false;
     if ((await detectNoteUnit()) === "mg") loadGold();
@@ -504,7 +527,8 @@
     editMembers = false;
     membersLoading = true;
     try {
-      members = await api.listHouseMembers(houseId);
+      members = await api.listHouseMembers(houseId).catch(failed("members"));
+      unread.members = false;
     } catch (e) {
       error = nice(e);
     }
@@ -527,7 +551,8 @@
         what: add ? `Added ${n} to ${houseWord(houseId)}` : `Removed ${n} from ${houseWord(houseId)} (in effect 3 blocks after it confirms)`,
       });
       memberAdd = "";
-      members = await api.listHouseMembers(houseId);
+      members = await api.listHouseMembers(houseId).catch(failed("members"));
+      unread.members = false;
     } catch (e) {
       error = nice(e);
     }
@@ -827,9 +852,10 @@
 
   async function loadPools() {
     poolsLoading = true;
-    error = "";
+    readError = "";
     try {
-      pools = await api.listPools();
+      pools = await api.listPools().catch(failed("pools"));
+      unread.pools = false;
       try {
         myLp = await api.listMyLp();
         locked.lp = false;
@@ -838,7 +864,7 @@
         locked.lp = true;
       }
     } catch (e) {
-      error = nice(e);
+      readError = nice(e);
     }
     poolsLoading = false;
   }
@@ -968,13 +994,14 @@
 
   async function loadBills() {
     billsLoading = true;
-    error = "";
+    readError = "";
     try {
-      bills = await api.listMyBills();
+      bills = await api.listMyBills().catch(failed("bills"));
+      unread.bills = false;
       locked.bills = false;
     } catch (e) {
       if (walletLocked(e)) locked.bills = true;
-      else error = nice(e);
+      else readError = nice(e);
     }
     billsLoading = false;
   }
@@ -983,6 +1010,7 @@
     const b = await unlockToRead(() => api.listMyBills(), "see your bills");
     if (b) {
       bills = b;
+      unread.bills = false;
       locked.bills = false;
     }
   }
@@ -1173,10 +1201,17 @@
 <svelte:window on:click|capture={noteRow} />
 <span bind:this={firstMark} hidden></span>
 
+<!-- A reading's "isn't answering" steps aside while the node is away (ux's FRICTION 122). A click's answer goes under
+     its row, saying FreeBank is stopped while the stopped notice is up (ux's 123). -->
+{#if $toShow(readError)}
+  <div data-testid="credit-read-error">
+    <Notice kind="error" message={readError} on:dismiss={() => (readError = "")} />
+  </div>
+{/if}
 {#if error}
   {#key error}
     <div use:placeNear data-testid="credit-error">
-      <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
+      <Notice kind="error" click message={error} on:dismiss={() => (error = "")} />
     </div>
   {/key}
 {/if}
@@ -1199,15 +1234,17 @@
         {#if locked.notes}
           <p class="muted small">—</p>
         {:else if notes.length === 0}
+          {#if said("notes")}
           <div class="empty">
             <p>You don't hold any notes yet.</p>
-            {#if !housesLoading && houses.length === 0}
+            {#if !housesLoading && houses.length === 0 && said("houses")}
               <p class="muted small">{syncing ? "Your FreeBank node is still catching up; houses and their notes show once it has." : "Notes are issued by houses, and there are no houses on this network yet."}</p>
             {:else}
               <p class="muted small">Anyone can send you a note at one of your addresses (see Receive){$noteUnit === "sat" || $notePoolsOpen ? ", or you can buy one in a pool" : ""}.</p>
             {/if}
             {#if balance === 0}<p class="muted small">{NEED_COINS}</p>{/if}
           </div>
+          {/if}
         {:else}
           {#each notes as n}
             <div class="note-row">
@@ -1409,12 +1446,14 @@
         <p class="muted">Every note-issuing house on the chain. A note is only as sound as the house behind it — check its status{A.unit === "mg" ? ", its rate and whether it pays" : " and its escrow"} before you trust its notes.</p>
         {#if A.unit === "mg"}<p class="muted small">FreeBank sets no gold price: each house pays its notes at a rate it sets itself.</p>{/if}
         {#if houses.length === 0}
+          {#if said("houses")}
           <div class="empty">
             <p>{syncing ? "Your FreeBank node is still catching up; houses show once it has." : "No houses on this network yet."}</p>
             <p class="muted small">
               {balance > 0 ? "You can charter the first one below." : `Chartering one takes an sECX escrow. ${NEED_COINS}`}
             </p>
           </div>
+          {/if}
         {:else}
           {#each houses as h}
             <div class="note-row">
@@ -1467,7 +1506,7 @@
                   {#if membersLoading}
                     <p class="muted small">Loading…</p>
                   {:else if members.length === 0}
-                    <p class="muted small">No members yet.</p>
+                    {#if said("members")}<p class="muted small">No members yet.</p>{/if}
                   {:else}
                     {#each members as m (m.address)}
                       <div class="member-row">
@@ -1604,7 +1643,7 @@
             <textarea rows="3" bind:value={ksText} on:input={() => { ks = null; ksError = ""; }} placeholder={'{"house":…,"keysetid":"00…","keys":[…],"postingpubkey":"02…"}'}></textarea>
           </label>
           <button on:click={checkKeyset} disabled={!ksText.trim()}>Check it</button>
-          {#if ksError}<p class="blocked-why">{ksError}</p>{/if}
+          <Answer bind:message={ksError} cls="blocked-why" />
           {#if ks}
             <div class="house-stats">
               <div><span class="stat-label">House</span> #{ks.house}</div>
@@ -1791,14 +1830,18 @@
         </div>
         <p class="muted">A pool swaps a house's notes for {BASE_TICKER} and back, at a price set by what it holds. Swap here, or put notes and {BASE_TICKER} in a pool to earn a share of its fees.</p>
         {#if pools.length === 0}
+          {#if said("pools")}
           <div class="empty">
             <p>No pools on this network yet.</p>
+            {#if houses.length > 0 || said("houses")}
             <p class="muted small">
               {houses.length === 0
                 ? "Each pool trades one house's notes, so pools come after houses, and there are no houses yet."
                 : "A house's note holders can seed the first one below."}
             </p>
+            {/if}
           </div>
+          {/if}
         {:else}
           {#each pools as p}
             <div class="note-row">
@@ -1928,6 +1971,7 @@
         {#if locked.bills}
           <p class="muted small">—</p>
         {:else if bills.length === 0}
+          {#if said("bills")}
           <div class="empty">
             <p>You have no bills yet.</p>
             <p class="muted small">
@@ -1936,6 +1980,7 @@
                 : "Someone can hand a bill to you: share a bill key below."}
             </p>
           </div>
+          {/if}
         {:else}
           {#each bills as b}
             <div class="note-row">
@@ -1981,7 +2026,7 @@
                     The rest, {A.fmt(Math.max(0, faceUnits(b) - (A.parse(retireNotes) ?? 0)))},
                     is paid in {BASE_TICKER}{A.unit === "mg" ? " at its reference house's highest ask of the last 30 days, plus 0.5%" : ""}; your bond comes back.
                   </p>
-                  {#if retireError}<p class="soft-error small">{retireError}</p>{/if}
+                  <Answer bind:message={retireError} cls="soft-error small" />
                   <div class="note-form-actions">
                     <button on:click={() => retireInNotes(b)} disabled={billBusy || !retireNotes} data-testid="repay-notes">
                       {billBusy ? "…" : "Repay"}
@@ -2050,7 +2095,7 @@
                 {/each}
               </select>
             </label>
-            {#if rateHouses.length === 0}<p class="blocked-why">No house has posted a rate yet, and a bill needs one to refer to.</p>{/if}
+            {#if rateHouses.length === 0 && said("houses")}<p class="blocked-why">No house has posted a rate yet, and a bill needs one to refer to.</p>{/if}
           {/if}
           <label>
             Escrow bond ({BASE_TICKER})

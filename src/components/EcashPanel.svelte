@@ -43,6 +43,7 @@
   let loading = false;
   let error = "";
   let history: EcashTx[] = [];
+  let historyRead = false;
 
   let setupPass = "";
   let settingUp = false;
@@ -93,7 +94,15 @@
     error = "";
     try {
       st = await ecashStatus();
-      history = st.state === "ready" ? await ecashHistory() : [];
+      // "None yet" only from a history that was read: a failed reading leaves it as it was, often empty.
+      history =
+        st.state === "ready"
+          ? await ecashHistory().catch((e) => {
+              historyRead = false;
+              throw e;
+            })
+          : [];
+      historyRead = true;
       // Bids buy FreeBank blocks: none where FreeBank isn't open (v0.7.5, eCash's mainnet for now).
       if (st.state === "ready" && $network.freebank_on) {
         bmm = await bmmStatus();
@@ -476,7 +485,7 @@
       {/if}
       {#if csvError}<p class="soft-error">{csvError}</p>{/if}
       {#if history.length === 0}
-        <p class="muted small">None yet.</p>
+        {#if historyRead}<p class="muted small">None yet.</p>{/if}
       {:else}
         <ul class="ec-history">
           {#each merged(history).slice(0, 50) as t (rowKey(t))}

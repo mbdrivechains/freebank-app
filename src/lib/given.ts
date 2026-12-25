@@ -21,8 +21,15 @@ export interface GivenRow {
 /** A note's length, in characters (given.rs NOTE_MAX). */
 export const NOTE_MAX = 120;
 
+/** The list, and the wallets whose address books couldn't be read ("freebank", "ecash"): it may lack their addresses
+ *  then, so it never says it has none. */
+export interface GivenList {
+  rows: GivenRow[];
+  unread: string[];
+}
+
 export const given = {
-  list: () => tauriInvoke("addresses_given") as Promise<GivenRow[]>,
+  list: () => tauriInvoke("addresses_given") as Promise<GivenList>,
   note: (address: string, kind: "freebank" | "ecash", note: string) =>
     tauriInvoke("addresses_note", { address, kind, note }) as Promise<void>,
 };

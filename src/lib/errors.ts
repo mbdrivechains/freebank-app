@@ -1,8 +1,9 @@
 // Errors from the node, for every screen. The Rust commands (and the PWA's fetch path) pass the node's
 // JSON-RPC errors on as "RPC error <code>: <message>" (RpcError::for_ui), so a screen can act on the code.
 
-import { get } from "svelte/store";
+import { derived, get, writable } from "svelte/store";
 import { network } from "./network";
+import type { RpcState } from "./node";
 import { noSpareCoinWhy } from "./tillcap";
 
 /** How long the next block takes on this network, in words ("about ten minutes"; easynet's "usually 10 to 40 minutes"). */
@@ -37,6 +38,69 @@ export function isCancelled(e: unknown): boolean {
   return e instanceof Cancelled;
 }
 
+/** What a screen says when the FreeBank node doesn't answer its call. */
+export const NOT_ANSWERING =
+  "Your FreeBank node isn't answering. It may be stopped or still starting; the Node tab shows which.";
+
+/** True from when App's refresh finds its own FreeBank node down (and shows the stopped notice, NodeStopped) until the
+ *  node answers again, through the start that follows: it isn't answering while it starts either. */
+export const nodeAway = writable(false);
+
+/** App's refresh got no answer from its own node, whose status says `state`: away while it is down, and still away
+ *  while it starts after that. Anything else (up but not answering, or no status) isn't hidden. */
+export function nodeUnanswered(state: RpcState | undefined) {
+  nodeAway.update((away) => state === "down" || (away && (state === "warming" || state === "busy")));
+}
+
+/** Counts each time the app's own node answers again after it was away. An "isn't answering" is stale then: a box goes,
+ *  and a screen whose own reading it stopped reads again. */
+export const nodeBack = writable(0);
+
+/** App's refresh got its answers: if the node was away, it's back. */
+export function nodeAnswered() {
+  if (get(nodeAway)) {
+    nodeAway.set(false);
+    nodeBack.update((n) => n + 1);
+  }
+}
+
+/** An error from a screen's own reading, as the tab shows it: nothing for NOT_ANSWERING while the node is away, since
+ *  the stopped notice says so with its Start (ux's FRICTION 122), and once Start is pressed a box coming back would read
+ *  as Start failing. Every error box goes through it (Notice.svelte), and so do the lines of a screen's own reading. An
+ *  error answering a click goes through `answer` instead, and a dialog covers the notice. */
+export const toShow = derived(nodeAway, (away) => (msg: string) => (away && msg === NOT_ANSWERING ? "" : msg));
+
+/** True while App shows the stopped notice with its Start (NodeStopped): the app's own node is down, and its Start is
+ *  at the top of every tab but Node. */
+export const stoppedNotice = writable(false);
+
+/** What a click that needs the node gets while the stopped notice is up, where the click's answer goes (ux's 123). */
+export const STOPPED_CLICK = "FreeBank is stopped: start it above first.";
+
+/** An error answering a click, as it shows: while the stopped notice is up, an "isn't answering" says the node is
+ *  stopped; otherwise every error as it is. A line or box with it (Answer.svelte, Notice's `click`) clears the
+ *  "isn't answering" once it is stale: when the notice goes and when the node answers again. */
+export const answer = derived(stoppedNotice, (stopped) => (msg: string) => (stopped && msg === NOT_ANSWERING ? STOPPED_CLICK : msg));
+
+/** Calls `f` each time the stopped notice goes (Start was pressed, or the node answered), not at once. Returns the
+ *  unsubscribe, for onMount. */
+export function onNoticeGone(f: () => void): () => void {
+  let was = get(stoppedNotice);
+  return stoppedNotice.subscribe((now) => {
+    if (was && !now) f();
+    was = now;
+  });
+}
+
+/** Calls `f` each time the node answers again after it was away, not at once. Returns the unsubscribe, for onMount. */
+export function onNodeBack(f: () => void): () => void {
+  let first = true;
+  return nodeBack.subscribe(() => {
+    if (first) first = false;
+    else f();
+  });
+}
+
 /** An error in plain words; "" for a cancel. A node that is starting or stopped isn't a failure of
  *  the screen, so it says so. */
 export function nice(e: unknown): string {
@@ -46,7 +110,7 @@ export function nice(e: unknown): string {
     return "Your FreeBank node is still starting. This screen fills in once it's ready.";
   }
   if (/Request failed|error sending request|Connection refused|RPC not configured|busy; try again/i.test(m)) {
-    return "Your FreeBank node isn't answering. It may be stopped or still starting; the Node tab shows which.";
+    return NOT_ANSWERING;
   }
   if (/Pledge below the consensus minimum/i.test(m)) {
     return "A house's sECX escrow must be at least 0.1 sECX for each owner. Nothing was sent.";

@@ -4,6 +4,7 @@
   // Shown only when a changer is set up (Settings) and deals in some house's notes. One note unit is one sat of sECX
   // at par, so note amounts are entered and shown as sECX, as everywhere on this screen.
   import { L4_CHANGER } from "../lib/notice";
+  import Answer from "./Answer.svelte";
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import { fmtEcx, parseEcx } from "../lib/amount";
   import { BASE_TICKER, L1_TICKER } from "../lib/brand";
@@ -227,7 +228,7 @@
         </div>
       {/if}
     {/if}
-    {#if error}<p class="soft-error">{error}</p>{/if}
+    <Answer bind:message={error} />
     {#if orders.length}
       <h4 class="nc-list-title">Note orders</h4>
       <ul class="nc-list" data-testid="note-orders">

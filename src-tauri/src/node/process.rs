@@ -809,7 +809,13 @@ pub async fn status(mgr: &NodeManager) -> Result<NodeStatus, String> {
     st.message = probe.message;
     settle_reindex(mgr, &datadir, managed && probe.state == detect::RpcState::Up);
     st.reindexing = managed && mgr.reindex.load(Ordering::SeqCst) == REINDEX_RUNNING;
-    st.explorer_tip = mgr.explorer_tip().await;
+    // The eCash node's blocks, by its REST, whether or not FreeBank answers: a stopped FreeBank node doesn't mean the
+    // eCash node isn't answering (What's running where). Read beside the explorer's tip, with the REST read's own
+    // timeout: a local eCash node that is down refuses at once, and one that doesn't answer at all costs at most that
+    // timeout, alongside the tip's.
+    let (tip, l1) = tokio::join!(mgr.explorer_tip(), detect::l1_blocks(&mgr.http, &s.rest));
+    st.explorer_tip = tip;
+    st.l1_blocks = l1;
     if st.state != detect::RpcState::Up {
         st.log_line = last_log_line(&datadir);
         // Starting or stopped: the release the app runs is the one to name.
@@ -820,11 +826,10 @@ pub async fn status(mgr: &NodeManager) -> Result<NodeStatus, String> {
     }
 
     let c = detect::local_client(&mgr.http, &s);
-    let (net, chain, peers, l1) = tokio::join!(
+    let (net, chain, peers) = tokio::join!(
         c.call("getnetworkinfo", vec![]),
         c.call("getblockchaininfo", vec![]),
         c.call("getpeerinfo", vec![]),
-        detect::l1_blocks(&mgr.http, &s.rest),
     );
     let chain = chain?;
     st.peers = crate::alerts::handshaken(&peers?)
@@ -848,7 +853,6 @@ pub async fn status(mgr: &NodeManager) -> Result<NodeStatus, String> {
     };
     st.tip_time = crate::alerts::tip_time_of(&chain, header.as_ref());
     st.quiet_hours = crate::alerts::quiet_hours(st.blocks, st.headers, st.tip_time, crate::alerts::unix_now());
-    st.l1_blocks = l1;
     st.versions = node_versions(mgr, managed, s.installed_tag.as_deref(), &st.version, &datadir);
     Ok(st)
 }

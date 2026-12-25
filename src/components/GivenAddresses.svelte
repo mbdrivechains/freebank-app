@@ -3,11 +3,14 @@
   // whom (this screen or a paired phone), what each has received, and a note of what it is for. Those given out before
   // FreeBank kept this list come from the wallets' own address books, without a date.
   import { onMount } from "svelte";
+  import { onNodeBack } from "../lib/errors";
   import { BASE_TICKER } from "../lib/brand";
   import { given, NOTE_MAX, type GivenRow } from "../lib/given";
   import { when } from "../lib/walletSeed";
 
   let rows: GivenRow[] | null = null;
+  // The wallets whose address books couldn't be read: the list may lack their addresses, so it doesn't say "None yet".
+  let unread: string[] = [];
   let error = "";
   let shown = 10;
   let editing: string | null = null;
@@ -16,13 +19,15 @@
 
   async function load() {
     try {
-      rows = await given.list();
+      ({ rows, unread } = await given.list());
       error = "";
     } catch (e) {
       error = String(e);
     }
   }
   onMount(load);
+  // The node answers again after it was away: the list reads again, with its address book.
+  onMount(() => onNodeBack(load));
 
   async function saveNote(r: GivenRow) {
     try {
@@ -52,7 +57,7 @@
   {#if rows === null && !error}
     <p class="muted small">Looking…</p>
   {:else if rows && rows.length === 0}
-    <p class="muted small">None yet: press Receive on Home, or in the eCash tab.</p>
+    {#if unread.length === 0}<p class="muted small">None yet: press Receive on Home, or in the eCash tab.</p>{/if}
   {:else if rows}
     <ul class="given">
       {#each rows.slice(0, shown) as r (r.kind + r.address)}

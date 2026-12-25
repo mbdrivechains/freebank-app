@@ -6,6 +6,7 @@
   //   coins still on older addresses → Move my coins
   //   no backup since the wallet got its seed → Back up now (this one can be put off)
   import { onMount } from "svelte";
+  import Answer from "./Answer.svelte";
   import BackupSaved from "./BackupSaved.svelte";
   import { api } from "../lib/api";
   import { fmtEcx } from "../lib/amount";
@@ -82,7 +83,7 @@
         <span>Your recovery words bring back your coins. A backup file also keeps your notes, labels and history, and there's none since your wallet got its words.</span>
       {/if}
       <BackupSaved {saved} />
-      {#if backupError}<span class="soft-error">{backupError}</span>{/if}
+      <Answer bind:message={backupError} inline />
       <div class="wb-actions">
         <button class="secondary" on:click={backup} disabled={backingUp}>{backingUp ? "Backing up…" : "Back up now"}</button>
         <button class="ghost" on:click={() => (later = true)} disabled={backingUp}>Later</button>

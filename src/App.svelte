@@ -41,7 +41,7 @@
   import { startNodeAlertChecks } from "./lib/alerts";
   import AptOffer from "./components/AptOffer.svelte";
   import { ECX_PROBLEM, ecxInput, fmtEcx, parseEcx } from "./lib/amount";
-  import { nice } from "./lib/errors";
+  import { nice, nodeAnswered, nodeAway, nodeUnanswered, stoppedNotice } from "./lib/errors";
   import { cancelUnlock, submitUnlock, unlockRequest, walletLocked, withUnlock } from "./lib/wallet";
   import { clearReceipts, dismissReceipt, receipts, showReceipt } from "./lib/receipts";
   // A new receipt is scrolled into view (ux, 12-03: a house chartered at the bottom of a long page showed its receipt
@@ -96,6 +96,10 @@
    *  status (which notes the stop). While it is down, every tab but Node says so, and the header shows no block. */
   let nodeDown: NodeStatus | null = null;
   $: if (!connected) nodeDown = null;
+  $: if (!connected) nodeAway.set(false);
+  // A click that needs the node says, while this notice is up, that FreeBank is stopped (lib/errors.ts answer): only when
+  // the notice has its Start, which the click's words point at.
+  $: stoppedNotice.set(!!nodeDown && !!nodeDown.installed && !nodeDown.unverified);
   /** A connection the app doesn't manage (Connection settings pointing at another node, or the phone's app) failed its
    *  last refresh: the header shows no block until one works. Its status isn't the app's to read, so no notice. */
   let otherFailed = false;
@@ -139,15 +143,18 @@
   let walletKey = 0;
   $: if (connected && localNode) loadWallets().catch(() => {});
   $: activeWallet = $walletList.find((w) => w.active)?.name ?? "";
+  // The header's wallet picker: its error answers that choice (lib/errors.ts answer).
+  let pickError = "";
   async function chooseWallet(e: Event) {
     const v = (e.target as HTMLSelectElement).value;
+    pickError = "";
     try {
       await walletSelect(v || null);
       await loadWallets();
       walletKey += 1;
       await refresh();
     } catch (err) {
-      error = nice(err);
+      pickError = nice(err);
     }
   }
   // Settings: one section at a time, from an index (it was one long scroll).
@@ -334,14 +341,20 @@
         api.getTransactions(20),
         api.getBlockchainInfo(),
       ]);
+      // Answering again after it was away: what said it wasn't answering goes or reads again (lib/errors.ts).
+      nodeAnswered();
       nodeDown = null;
       otherFailed = false;
       // What the wallet held, for Home's card if the node later moves to a new chain (v0.7.11, lib/moved.ts).
       if (localNode && !isPWA) rememberBalance($network.id, balance, Math.floor(Date.now() / 1000));
     } catch (e) {
+      if (localNode && !isPWA) {
+        const st = await node.status().catch(() => null);
+        nodeDown = downStatus(st);
+        nodeUnanswered(st?.state);
+      } else otherFailed = true;
+      // After the status, so an "isn't answering" from a node now known away steps aside without showing first.
       if (!quiet) error = nice(e);
-      if (localNode && !isPWA) nodeDown = downStatus(await node.status().catch(() => null));
-      else otherFailed = true;
     }
   }
 
@@ -352,6 +365,18 @@
     const t = setInterval(() => {
       if (connected && !document.hidden) refresh(true);
     }, 20_000);
+    return () => clearInterval(t);
+  });
+  // While the node starts after it was away (the stopped notice gone, no answer yet), every 2 seconds: the screens read
+  // again as soon as it answers, not up to 20 seconds later. One at a time.
+  onMount(() => {
+    let asking = false;
+    const t = setInterval(async () => {
+      if (asking || !connected || document.hidden || !$nodeAway || nodeDown) return;
+      asking = true;
+      await refresh(true);
+      asking = false;
+    }, 2_000);
     return () => clearInterval(t);
   });
 
@@ -666,6 +691,9 @@
     {#if error}
       <Notice kind="error" message={error} on:dismiss={() => (error = "")} />
     {/if}
+    {#if pickError}
+      <Notice kind="error" click message={pickError} on:dismiss={() => (pickError = "")} />
+    {/if}
 
     <!-- Receipts for what this session sent, newest first, on every tab until closed -->
     <!-- Older ones fold to their headline; each new confirmation refreshes the balance, the list and the header -->
@@ -688,6 +716,7 @@
       <NodeStatus
         focus={nodeFocus}
         on:focused={() => (nodeFocus = "")}
+        on:changed={() => refresh(true)}
         on:height={(e) => {
           if (blockchainInfo) blockchainInfo = { ...blockchainInfo, blocks: e.detail };
         }}

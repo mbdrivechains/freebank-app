@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// What the install screen shows. Stages run in order:
-/// release, signature, download, verify, unpack, config, start.
+/// release, signature, download, verify, unpack, aside (only when the data folder is moved aside), config, start.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct InstallProgress {
     pub running: bool,
@@ -33,6 +33,8 @@ pub struct InstallProgress {
     /// On the Update progress: "update", or "refetch" (the installed release downloaded and checked
     /// again), so the Node tab names the right steps.
     pub what: Option<String>,
+    /// This install moves the data folder aside (`moves_aside`), in its own stage: the screen lists that step.
+    pub aside: bool,
 }
 
 /// The stages "Cancel" can stop: nothing has been written yet (bar the download in tmp/).
@@ -672,7 +674,7 @@ fn settle_datadir_with(
             datadir.display()
         ));
     }
-    if !(seen.kind == "other" || (seen.kind == "earlier" && move_aside)) {
+    if !moves_aside(seen, move_aside) {
         return Ok(None);
     }
     let away = seen.away.clone().unwrap_or_default();
@@ -689,6 +691,12 @@ fn settle_datadir_with(
         }
     })?;
     Ok(Some(away))
+}
+
+/// The install moves the data folder aside: a folder this node can't use (once agreed: the install refuses it
+/// otherwise), or an earlier install's that the user chose to start afresh from.
+fn moves_aside(seen: &detect::DatadirCheck, move_aside: bool) -> bool {
+    seen.kind == "other" || (seen.kind == "earlier" && move_aside)
 }
 
 /// What an install records about its data folder: one it created, or an earlier install's it was
@@ -738,11 +746,16 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
     // the folder, and it is recorded so "Obliterate" may remove it. So is an earlier install's folder
     // the user chose to use. Another folder in use (a beta node's) stays unrecorded.
     let creates_datadir = dd.kind != "ours";
-    if dd.kind == "other" && !move_aside {
+    // Another node's chain data is never moved; data this node can't use only once agreed.
+    if dd.kind == "node" || (dd.kind == "other" && !move_aside) {
         return Err(dd.message);
     }
+    let aside = moves_aside(&dd, move_aside);
 
-    set(&p, |s| s.stage = "release".into());
+    set(&p, |s| {
+        s.stage = "release".into();
+        s.aside = aside;
+    });
     let tag = mgr.latest_release(true).await?;
     set(&p, |s| s.tag = Some(tag.clone()));
 
@@ -751,8 +764,9 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     fetch_release(mgr, &tag, &p, &tmp).await?;
 
+    // The folder's move is a stage of its own, so a move that fails marks that step, not the name's.
     set(&p, |s| {
-        s.stage = "config".into();
+        s.stage = if aside { "aside" } else { "config" }.into();
         s.note = None;
     });
     // Off the async runtime: a move to another disk copies the whole folder (fsmove).
@@ -760,6 +774,7 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
         let (d, created) = (datadir.clone(), settings.created());
         crate::fsmove::off_runtime(move || settle_datadir(&d, &dd, &created, move_aside)).await??
     };
+    set(&p, |s| s.stage = "config".into());
     std::fs::create_dir_all(&datadir).map_err(|e| e.to_string())?;
     std::fs::write(datadir.join(DATADIR_MARK), b"").map_err(|e| e.to_string())?;
     write_conf(&datadir, tag_name)?;
@@ -776,6 +791,17 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_moves_aside_when_it_isnt_freebanks_or_the_user_starts_fresh() {
+        let seen = |kind| detect::DatadirCheck { kind, message: String::new(), away: None, has_wallet: false, tag: None, height: None };
+        assert!(moves_aside(&seen("other"), true));
+        assert!(moves_aside(&seen("earlier"), true), "Start fresh");
+        assert!(!moves_aside(&seen("earlier"), false), "Use it");
+        assert!(!moves_aside(&seen("new"), true));
+        assert!(!moves_aside(&seen("ours"), true));
+        assert!(!moves_aside(&seen("node"), true), "another node's chain data, never");
+    }
 
     #[test]
     fn tags() {

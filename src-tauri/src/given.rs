@@ -166,20 +166,34 @@ fn received_list(v: &Value) -> Vec<(String, f64, String)> {
         .unwrap_or_default()
 }
 
+/// Settings › Wallet's list, and which wallets' address books it lacks.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Listed {
+    pub rows: Vec<Row>,
+    /// The wallets whose address books couldn't be read ("freebank", "ecash"): the list may lack their addresses, so it
+    /// never says it has none then. An eCash wallet that isn't set up has nothing to read.
+    pub unread: Vec<&'static str>,
+}
+
 /// Settings › Wallet's list: the screens' FreeBank wallet's addresses and the eCash wallet's, with what each received.
 #[tauri::command]
-pub async fn addresses_given(client: State<'_, ClientState>, mgr: State<'_, Arc<NodeManager>>) -> Result<Vec<Row>, String> {
+pub async fn addresses_given(client: State<'_, ClientState>, mgr: State<'_, Arc<NodeManager>>) -> Result<Listed, String> {
     let mut node: Vec<(String, &str, f64, String)> = Vec::new();
+    let mut unread = Vec::new();
     let wallet = {
         let mut c = client.lock().await;
         // Every address of its address book, paid or not (getnewaddress puts each there).
-        if let Ok(v) = c.call_ui("listreceivedbyaddress", vec![json!(0), json!(true)]).await {
-            node.extend(received_list(&v).into_iter().map(|(a, amt, l)| (a, "freebank", amt, l)));
+        match c.call_ui("listreceivedbyaddress", vec![json!(0), json!(true)]).await {
+            Ok(v) => node.extend(received_list(&v).into_iter().map(|(a, amt, l)| (a, "freebank", amt, l))),
+            Err(_) => unread.push("freebank"),
         }
         c.wallet().map(String::from)
     };
-    if let Ok(v) = crate::ecash::commands::received_by_address(&mgr).await {
-        node.extend(received_list(&v).into_iter().map(|(a, amt, l)| (a, "ecash", amt, l)));
+    if crate::ecash::commands::set_up(&mgr) {
+        match crate::ecash::commands::received_by_address(&mgr).await {
+            Ok(v) => node.extend(received_list(&v).into_iter().map(|(a, amt, l)| (a, "ecash", amt, l))),
+            Err(_) => unread.push("ecash"),
+        }
     }
     let kept = read(&mgr.app_dir)?;
     let mut rows = merge(kept, &node, wallet.as_deref());
@@ -187,7 +201,7 @@ pub async fn addresses_given(client: State<'_, ClientState>, mgr: State<'_, Arc<
     for r in rows.iter_mut().filter(|r| r.given.kind == "freebank" && r.given.wallet != wallet) {
         r.received = None;
     }
-    Ok(rows)
+    Ok(Listed { rows, unread })
 }
 
 #[tauri::command]

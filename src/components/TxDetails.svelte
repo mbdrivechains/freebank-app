@@ -51,6 +51,7 @@
   <div class="txd" role="dialog" aria-modal="true" aria-label="Transaction details">
     {#if view}
       <SendReceipt
+        dialog
         txid={view.txid}
         what={view.what}
         sentAt={view.sentAt}
@@ -61,7 +62,7 @@
         on:bumped={bumped}
       />
     {:else if error}
-      <Notice kind="error" message={error} on:dismiss={() => dispatch("close")} />
+      <Notice kind="error" dialog message={error} on:dismiss={() => dispatch("close")} />
     {:else}
       <div class="card"><p class="muted">Reading the transaction…</p></div>
     {/if}

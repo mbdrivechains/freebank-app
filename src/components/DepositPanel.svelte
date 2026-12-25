@@ -10,6 +10,7 @@
   // `canShowAddresses` is false until the wallet has its passphrase: setting one replaces the wallet's seed,
   // so an address shown before would belong to the old seed. App.svelte wires it to the wallet's state.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
+  import Answer from "./Answer.svelte";
   import { L2_DEPOSIT } from "../lib/notice";
   import Notice from "./Notice.svelte";
   import { L1_TICKER } from "../lib/brand";
@@ -238,7 +239,7 @@
       <form class="field" on:submit|preventDefault={() => prepareDeposit()}>
         <label class="field-label" for="dep-amount">Amount (ECX)</label>
         <input id="dep-amount" type="text" inputmode="decimal" bind:value={amount} placeholder="0.00000000" autocomplete="off" />
-        {#if parError}<p class="soft-error">{parError}</p>{/if}
+        <Answer bind:message={parError} />
         <div class="row-actions">
           <button type="button" class="secondary" on:click={() => prepareDeposit(true)} disabled={parBusy} data-testid="deposit-max">Max</button>
           <button type="submit" disabled={parBusy} data-testid="deposit-next">{parBusy ? "Working out the fee…" : "Next"}</button>
@@ -269,7 +270,7 @@
       <form class="field" on:submit|preventDefault={confirmDeposit}>
         <label class="field-label" for="dep-pass">Wallet passphrase</label>
         <input id="dep-pass" type="password" bind:value={pass} autocomplete="current-password" />
-        {#if parError}<p class="soft-error">{parError}</p>{/if}
+        <Answer bind:message={parError} />
         <div class="row-actions">
           <button type="button" class="secondary" on:click={cancelDeposit}>Cancel</button>
           {#if cq}
@@ -323,7 +324,7 @@
   {:else if !canShowAddresses}
     <p class="hint dep-wait">Your deposit address shows here once your wallet has a passphrase.</p>
   {:else}
-    {#if error}<Notice kind="error" message={error} on:dismiss={() => (error = "")} />{/if}
+    {#if error}<Notice kind="error" click message={error} on:dismiss={() => (error = "")} />{/if}
     {#if !$depositAddress}
       <button class="dep-show" on:click={fetchAddress} disabled={busy}>{busy ? "Getting your address…" : "Get my deposit address"}</button>
     {:else}
