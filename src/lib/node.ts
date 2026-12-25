@@ -19,6 +19,9 @@ export interface Settings {
   moved_aside: string[];
   /** "Keep FreeBank's node running after I close the app". */
   keep_running: boolean;
+  /** Setup shows the install card and waits for Install (after Remove FreeBank, or a save under Advanced with another
+   *  folder or before any install), never installing by itself; cleared once an install puts a node in place. */
+  install_waits: boolean;
   /** The eCash node and enforcer the app installed and runs itself (v0.5.0), or none. */
   stack?: { tag: string; dir: string; ports: import("./network").Ports } | null;
 }
@@ -32,7 +35,8 @@ export interface SetupInfo {
   /** The installed release, when an earlier app build put it there without checking its signature:
    * it isn't started, and setup installs again. */
   unverified: string | null;
-  default_datadir: string;
+  /** What "Defaults" under Advanced fills in: this network's own addresses, ports and data folder. */
+  defaults: SettingsInput;
   app_version: string;
 }
 
@@ -85,6 +89,8 @@ export interface InstallProgress {
   what: string | null;
   /** This install moves the data folder aside, in its own stage ("aside"). */
   aside: boolean;
+  /** Where the folder went once moved: the card's "Move to" name, or a fresh one if that was taken. */
+  moved_to: string | null;
 }
 
 /** The first install's steps, in order, as the backend names its stages (node/install.rs). The download comes before
@@ -306,6 +312,22 @@ export async function checkForUpdate(force = false): Promise<UpdateInfo | null> 
 
 export type SettingsInput = Pick<Settings, "rest" | "enforcer" | "datadir" | "rpc_port" | "p2p_port">;
 
+/** The same five fields (a port typed in a number field compares by its number). */
+export const sameInput = (a: SettingsInput, b: SettingsInput): boolean =>
+  a.rest === b.rest &&
+  a.enforcer === b.enforcer &&
+  a.datadir === b.datadir &&
+  Number(a.rpc_port) === Number(b.rpc_port) &&
+  Number(a.p2p_port) === Number(b.p2p_port);
+
+/** Advanced's form when the saved settings change elsewhere (the app's own eCash node installed on other ports than the
+ *  network's, a save in Settings): true to fill it again, when it is unedited (its fields still the saved values it was
+ *  last filled from); false when edited, so it stays as typed; null when nothing saved changed. */
+export function refillAfter(fields: SettingsInput, base: SettingsInput, saved: SettingsInput): boolean | null {
+  if (sameInput(saved, base)) return null;
+  return sameInput(fields, base);
+}
+
 export const BITWINDOW_URL = "https://releases.drivechain.info";
 
 // Same rules as the Rust side (and freebankd), so the form can answer as you type.
@@ -362,8 +384,9 @@ export const node = {
   stackCheck: () => tauriInvoke("stack_check") as Promise<StackCheck>,
   probe: () => tauriInvoke("node_probe") as Promise<Probe>,
   datadirCheck: () => tauriInvoke("datadir_check") as Promise<DatadirCheck>,
-  installStart: (tag: string, moveAside: boolean) =>
-    tauriInvoke("install_start", { tag, moveAside }) as Promise<void>,
+  /** `away`: the card's "Move to" name, which the move uses while it is free. */
+  installStart: (tag: string, moveAside: boolean, away: string | null) =>
+    tauriInvoke("install_start", { tag, moveAside, away }) as Promise<void>,
   installProgress: () => tauriInvoke("install_progress") as Promise<InstallProgress>,
   installCancel: () => tauriInvoke("install_cancel") as Promise<void>,
   start: () => tauriInvoke("node_start") as Promise<void>,
@@ -436,4 +459,32 @@ export function friendlyLog(line: string | null | undefined): string | null {
   ];
   for (const [re, words] of rules) if (re.test(line)) return words;
   return null;
+}
+
+/** `run` one at a time: a call while one runs makes it run once more after it, with that call's argument (the latest
+ *  call's, when several came meanwhile), never two at once. Each caller's promise ends when the run it asked for has.
+ *  Once `stop()` is true (the screen has gone), no further run starts. */
+export function oneAtATime<A>(run: (a: A) => Promise<void>, stop: () => boolean = () => false): (a: A) => Promise<void> {
+  let running: Promise<void> | null = null;
+  let again: { a: A } | null = null;
+  return (a: A) => {
+    if (running) {
+      again = { a };
+      return running;
+    }
+    running = (async () => {
+      let next: { a: A } | null = { a };
+      try {
+        while (next && !stop()) {
+          again = null;
+          await run(next.a);
+          next = again;
+        }
+      } finally {
+        running = null;
+        again = null;
+      }
+    })();
+    return running;
+  };
 }

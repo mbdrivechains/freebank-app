@@ -148,6 +148,18 @@ export interface EcashLogin {
 }
 
 export const ecashLoginGet = () => tauriInvoke("ecash_login_get") as Promise<EcashLogin>;
+
+/** The eCash login's fields as shown. */
+export interface LoginFields {
+  rpc: string;
+  datadir: string;
+  user: string;
+}
+/** The login form when the saved login is read again (the address in use moves with the app's own eCash node, whose
+ *  ports can move when it starts): true to fill it again, when nothing is typed in it (its fields are those it was last
+ *  filled with, and no password); false leaves what was typed. */
+export const loginUntouched = (shown: LoginFields, password: string, filled: LoginFields): boolean =>
+  shown.rpc === filled.rpc && shown.datadir === filled.datadir && shown.user === filled.user && !password;
 /** password: null keeps the saved one; "" forgets it. */
 export const ecashLoginSet = (rpc: string, datadir: string, user: string, password: string | null) =>
   tauriInvoke("ecash_login_set", { rpc, datadir, user, password }) as Promise<EcashStatus>;

@@ -504,7 +504,7 @@ pub(crate) async fn restart_after_encrypt(mgr: &NodeManager, s: &Settings, ours:
 }
 
 /// Stop the app's node and move the wallet out of its place, into a new folder beside the data
-/// folder: `<datadir>.old-<unix time>/wallet.dat.old-<local time>`, the way setup moves a data folder
+/// folder: `<datadir>.old-<local time>/wallet.dat.old-<local time>`, the way setup moves a data folder
 /// aside, and recorded the same way (Settings.moved_aside), so Obliterate, Back up and the Security
 /// panel treat it as FreeBank's own. With `with`, a copy of that backup file takes the wallet's place
 /// (0600). Returns where the old wallet went (None if there was none).
@@ -564,12 +564,14 @@ pub(crate) async fn forget_moved_aside(mgr: &NodeManager, dir: &Path) -> Result<
 pub(crate) fn move_wallet_aside(datadir: &Path, wallet: &Path) -> Result<PathBuf, String> {
     let parent = datadir.parent().ok_or("The data folder has no parent folder.")?;
     let name = datadir.file_name().ok_or("The data folder has no name.")?.to_string_lossy().into_owned();
-    let mut secs = now();
+    // Named as setup names its moves (detect.rs `away_path`): the local date and time, then -2, -3… in one second.
+    let base = format!("{}.old-{}", name, stamp());
+    let mut n = 1;
     let dir = loop {
-        let d = parent.join(format!("{}.old-{}", name, secs));
+        let d = parent.join(if n == 1 { base.clone() } else { format!("{base}-{n}") });
         match std::fs::create_dir(&d) {
             Ok(()) => break d,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => secs += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(format!("Couldn't make {}: {}", d.display(), e)),
         }
     };

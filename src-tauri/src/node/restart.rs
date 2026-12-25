@@ -238,7 +238,7 @@ fn settle_files(datadir: &Path) -> Result<Settled, String> {
 pub const KEEP_OLD_CHAINS: usize = 2;
 
 /// The old chains' folders of `datadir`, newest first: `<folder>.old-<time>[-n]` beside it and `old-chain-<time>`
-/// inside it, each a real folder (not a link) holding only chain data.
+/// inside it, each a real folder (not a link) holding only chain data, with no wallet or keys anywhere inside.
 fn old_chain_folders(datadir: &Path) -> Vec<PathBuf> {
     let Ok(real) = datadir.canonicalize() else { return Vec::new() };
     let only_chain_data = |p: &Path| {
@@ -250,20 +250,13 @@ fn old_chain_folders(datadir: &Path) -> Vec<PathBuf> {
                 })
             })
     };
-    // "<time>" or "<time>-<n>" (two moves in one second), as a sortable pair.
-    let stamp = |rest: &str| -> Option<(u64, u64)> {
-        if !crate::node::aside_stamp(rest) {
-            return None;
-        }
-        let (t, n) = rest.split_once('-').unwrap_or((rest, "1"));
-        Some((t.parse().ok()?, n.parse().ok()?))
-    };
-    let mut found: Vec<((u64, u64), PathBuf)> = Vec::new();
+    let stamp = crate::node::aside_order;
+    let mut found: Vec<((bool, u64, u64), PathBuf)> = Vec::new();
     let mut scan = |dir: &Path, prefix: &str| {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if let Some(k) = n.strip_prefix(prefix).and_then(stamp) {
-                if only_chain_data(&e.path()) {
+                if only_chain_data(&e.path()) && !holds_keys(&e.path()) {
                     found.push((k, e.path()));
                 }
             }
@@ -275,6 +268,27 @@ fn old_chain_folders(datadir: &Path) -> Vec<PathBuf> {
     scan(&real, "old-chain-");
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Anything in `dir`'s tree named like a wallet or keys (`node::keyish`), or a folder in it that can't be read. The
+/// chain data's own folders (blocks/ and the like) hold none of these, so an old chain's folder that does is someone's
+/// and is never deleted. Links aren't followed.
+fn holds_keys(dir: &Path) -> bool {
+    let keyish = crate::node::keyish;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { return true };
+        for e in rd {
+            let Ok(e) = e else { return true };
+            if keyish(&e.file_name().to_string_lossy()) {
+                return true;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            }
+        }
+    }
+    false
 }
 
 /// Delete the old chains' folders past the newest KEEP_OLD_CHAINS; what it deleted. A folder it can't delete stays
@@ -311,7 +325,7 @@ fn move_aside_with(datadir: &Path, move_all: &MoveAll) -> Result<PathBuf, String
     let away = if same_disk_as_parent(&real) {
         PathBuf::from(detect::away_path(&real))
     } else {
-        real.join(format!("old-chain-{}", now()))
+        real.join(format!("old-chain-{}", crate::recovery::stamp()))
     };
     std::fs::create_dir(&away).map_err(|e| format!("{}: {}", away.display(), e))?;
     let moves: Vec<(PathBuf, PathBuf)> = CHAIN_DATA
@@ -561,6 +575,133 @@ mod tests {
         }
         assert!(top.join("easynet.old-20").exists() && d.join("wallet.dat").is_file() && d.join("blocks").is_dir());
         assert!(tidy(&d).is_empty(), "nothing more the next time");
+    }
+
+    #[test]
+    fn old_chains_named_by_date_are_newer_than_those_named_by_unix_time() {
+        let top = crate::node::testnode::temp("tidy-dated");
+        let d = top.join("easynet");
+        std::fs::create_dir_all(d.join("blocks")).unwrap();
+        let old = |p: PathBuf| {
+            std::fs::create_dir_all(p.join("blocks")).unwrap();
+            p
+        };
+        let unix = old(top.join("easynet.old-1798195336"));
+        let dated = old(top.join("easynet.old-20261225-101500"));
+        let dated2 = old(top.join("easynet.old-20261225-101500-2"));
+        let inside = old(d.join("old-chain-20261224-090000"));
+        assert_eq!(old_chain_folders(&d), vec![dated2.clone(), dated.clone(), inside.clone(), unix.clone()]);
+        assert_eq!(tidy(&d), vec![inside, unix]);
+        assert!(dated2.is_dir() && dated.is_dir(), "the two newest stay");
+    }
+
+    /// Moves named by unix time (before v0.7.27) and by date beside one data folder: the tidy keeps the two newest old
+    /// chains across both forms and never touches a move that holds a wallet; Remove FreeBank's look-alikes and the
+    /// moved wallets' folders find every one of them.
+    #[test]
+    fn moves_named_both_ways_in_one_folder_are_all_found_and_only_old_chains_go() {
+        let top = crate::node::testnode::temp("tidy-mixed");
+        let d = top.join("easynet");
+        std::fs::create_dir_all(d.join("blocks")).unwrap();
+        let mk = |name: &str, files: &[&str]| {
+            let p = top.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            // "blocks" a folder, "wallet.dat" a file, "wallets/wallet.dat" a file in a folder.
+            for f in files {
+                if f.contains('.') {
+                    std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+                    std::fs::write(p.join(f), b"x").unwrap();
+                } else {
+                    std::fs::create_dir_all(p.join(f)).unwrap();
+                }
+            }
+            p
+        };
+        // Old chains (only chain data), two named by unix time and three by date.
+        let c_unix_old = mk("easynet.old-1790000000", &["blocks", "chainstate"]);
+        let c_unix = mk("easynet.old-1798195336", &["blocks"]);
+        let c_dated_old = mk("easynet.old-20261224-090000", &["blocks", "mainblockhash.dat"]);
+        let c_dated = mk("easynet.old-20261225-101500", &["blocks"]);
+        let c_dated2 = mk("easynet.old-20261225-101500-2", &["blocks", "peers.dat"]);
+        // Setup's moves of whole folders and a restore's wallet, both ways: never the tidy's.
+        let w_unix = mk("easynet.old-1795000000", &["blocks", "wallet.dat"]);
+        let w_dated = mk("easynet.old-20261225-120000", &["blocks", "wallets/wallet.dat", "freebank.conf"]);
+        let w_restore = mk("easynet.old-20261225-130000", &["wallet.dat.old-20261225-130000"]);
+        let keys = mk("easynet.old-20261225-140000", &["blocks", "seed.enc"]);
+
+        assert_eq!(old_chain_folders(&d), vec![c_dated2.clone(), c_dated.clone(), c_dated_old.clone(), c_unix.clone(), c_unix_old.clone()]);
+        let mut every = vec![&c_unix_old, &c_unix, &c_dated_old, &c_dated, &c_dated2, &w_unix, &w_dated, &w_restore, &keys]
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        every.sort();
+        let looks = |d: &Path| super::super::obliterate::look_alikes(d).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+        let settings = crate::node::Settings { datadir: d.to_string_lossy().into_owned(), ..Default::default() };
+        assert_eq!(looks(&d), every, "Remove FreeBank's look-alikes");
+        assert_eq!(crate::security::aside_folders(&settings), every, "the moved wallets' folders");
+
+        assert_eq!(tidy(&d), vec![c_dated_old.clone(), c_unix.clone(), c_unix_old.clone()]);
+        assert!(c_dated2.is_dir() && c_dated.is_dir(), "the two newest old chains stay");
+        for p in [&w_unix, &w_dated, &w_restore, &keys] {
+            assert!(p.is_dir(), "{} untouched", p.display());
+        }
+        assert!(w_unix.join("wallet.dat").is_file() && w_dated.join("wallets/wallet.dat").is_file());
+        assert!(w_restore.join("wallet.dat.old-20261225-130000").is_file() && keys.join("seed.enc").is_file());
+        every.retain(|p| p.exists());
+        assert_eq!(looks(&d), every);
+        assert_eq!(crate::security::aside_folders(&settings), every);
+    }
+
+    /// An old chain's folder holding a wallet or keys anywhere inside, even under blocks/, is never the tidy's: not
+    /// counted among the newest, never deleted.
+    #[test]
+    fn an_old_chains_folder_with_a_wallet_or_keys_anywhere_inside_is_never_deleted() {
+        let top = crate::node::testnode::temp("tidy-keys");
+        let d = top.join("easynet");
+        std::fs::create_dir_all(d.join("blocks")).unwrap();
+        let mk = |name: &str, inside: &str| {
+            let p = top.join(name);
+            std::fs::create_dir_all(p.join("blocks/index")).unwrap();
+            std::fs::create_dir_all(p.join("chainstate")).unwrap();
+            std::fs::write(p.join("blocks/blk00000.dat"), b"b").unwrap();
+            if !inside.is_empty() {
+                std::fs::create_dir_all(p.join(inside).parent().unwrap()).unwrap();
+                std::fs::write(p.join(inside), b"k").unwrap();
+            }
+            p
+        };
+        let held = [
+            mk("easynet.old-1790000001", "blocks/wallet.dat"),
+            mk("easynet.old-1790000002", "chainstate/seed.enc"),
+            mk("easynet.old-20261220-080000", "blocks/index/wallets/w.sqlite"),
+            mk("easynet.old-20261220-090000", "blocks/hosted-1/phone.key"),
+            mk("easynet.old-20261220-100000", "indexes/wallet.dat.old-20261220-100000"),
+            mk("easynet.old-20261220-110000", "blocks/Wallet.DAT"),
+        ];
+        let chain = [mk("easynet.old-1790000000", ""), mk("easynet.old-20261219-080000", ""), mk("easynet.old-20261219-090000", "")];
+        assert_eq!(old_chain_folders(&d), vec![chain[2].clone(), chain[1].clone(), chain[0].clone()]);
+        assert_eq!(tidy(&d), vec![chain[0].clone()]);
+        for p in &held {
+            assert!(p.join("blocks/blk00000.dat").is_file(), "{} untouched", p.display());
+        }
+        assert!(holds_keys(&held[0]) && !holds_keys(&chain[1]));
+        // A folder inside it that can't be read: kept, since it can't be looked through.
+        use std::os::unix::fs::PermissionsExt;
+        let shut = chain[1].join("blocks/index");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&shut).is_ok(); // root reads it anyway
+        assert_eq!(holds_keys(&chain[1]), !readable);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_chain_moved_aside_is_named_by_the_local_date_and_time() {
+        let d = folder(pin_hash());
+        let away = move_aside(&d).unwrap();
+        let name = away.file_name().unwrap().to_string_lossy().into_owned();
+        let real = d.canonicalize().unwrap();
+        let stamp = name.strip_prefix(&format!("{}.old-", real.file_name().unwrap().to_string_lossy())).unwrap();
+        assert!(matches!(crate::node::aside_order(stamp), Some((true, _, 1))), "{name}");
     }
 
     #[test]

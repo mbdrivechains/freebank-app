@@ -63,6 +63,14 @@ pub fn names(fingerprint: &str) -> (String, String) {
     (format!("freebank-ecash-{}", fingerprint), format!("freebank-bids-{}", fingerprint))
 }
 
+/// `name` is one `names` gives: one of FreeBank's own eCash wallets, watch-only (made with private keys disabled; the
+/// keys come from the words). The eCash node's old chains' tidy deletes these with their folder, and no other wallet.
+pub fn is_own_name(name: &str) -> bool {
+    name.strip_prefix("freebank-ecash-")
+        .or_else(|| name.strip_prefix("freebank-bids-"))
+        .is_some_and(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn record_path(app_dir: &Path) -> PathBuf {
     app_dir.join("wallet").join("ecash.json")
 }

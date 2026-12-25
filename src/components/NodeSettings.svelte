@@ -7,7 +7,7 @@
   // backup covers only the wallet it copies), and wants OBLITERATE typed before its button works.
   // Each tick goes back with the path it showed, and the connection can't be changed while the list
   // is open. Also reachable from setup (the header's gear), for someone stuck there.
-  import { createEventDispatcher, onMount } from "svelte";
+  import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import AdvancedSettings from "./AdvancedSettings.svelte";
   import KeepRunning from "./KeepRunning.svelte";
   import NetworkCard from "./NetworkCard.svelte";
@@ -36,15 +36,27 @@
   let st: NodeStatus | null = null;
   let loadError = "";
 
+  let loading = false;
   async function load() {
+    if (loading) return;
+    loading = true;
     try {
       [info, st] = await Promise.all([node.setupInfo(), node.status()]);
       loadError = "";
     } catch (e) {
       loadError = String(e);
     }
+    loading = false;
   }
-  onMount(load);
+  // Read again every 5 s while open, as the eCash node's card above does: the app's own eCash node can move to other
+  // ports when it starts (another program took one), and the saved addresses move with it. Advanced then follows them
+  // while nothing is typed in it, and its lock follows the FreeBank node's state.
+  let timer: ReturnType<typeof setInterval> | undefined;
+  onMount(() => {
+    load();
+    timer = setInterval(load, 5000);
+  });
+  onDestroy(() => clearInterval(timer));
 
   let confirm: "wipe" | "remove" | "obliterate" | null = null;
 
@@ -225,7 +237,7 @@
 
 {#if info && st}
   {#if part !== "startover"}
-  <NetworkCard {onSetup} on:stackRemoved on:stackUpdated />
+  <NetworkCard {onSetup} on:stackRemoved on:stackUpdated on:changed />
   <KeepRunning keepRunning={info.settings.keep_running} />
 
   <div class="card">
@@ -234,7 +246,7 @@
     <div class="settings-adv">
       <AdvancedSettings
         settings={info.settings}
-        defaultDatadir={info.default_datadir}
+        defaults={info.defaults}
         open
         {lockedReason}
         saveLabel="Save"

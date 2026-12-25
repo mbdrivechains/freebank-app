@@ -222,6 +222,9 @@ async fn start_opts(mgr: &NodeManager, reindex: bool) -> Result<(), String> {
     // so a start that fails here isn't reported as that old exit. (Only `reap` sets it, under the
     // child lock held here.)
     *mgr.last_exit.lock().unwrap() = None;
+    // It starts on the addresses as saved now: a move of the eCash node before this is in them. Cleared before they
+    // are read, so a move after that is kept for `stack::follow_move`.
+    *mgr.moved_from.lock().unwrap() = None;
     let s = mgr.settings.lock().await.clone();
     // Hosted copies whose owner deleted them (v0.2.8): their wallet files move aside while the node is down.
     crate::phone::hosted::sweep_removed(&mgr.app_dir, Path::new(&s.datadir));
@@ -915,6 +918,8 @@ pub async fn remove_programs(mgr: &NodeManager) -> Result<Removed, String> {
     }
     let mut s = mgr.settings.lock().await.clone();
     s.installed_tag = None;
+    // Its card says FreeBank can be installed again whenever you like: setup waits for Install.
+    s.install_waits = true;
     if s.grpcurl.as_deref().map(|g| !Path::new(g).is_file()).unwrap_or(false) {
         s.grpcurl = None;
     }

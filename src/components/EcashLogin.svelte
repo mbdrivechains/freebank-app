@@ -3,8 +3,8 @@
   // a setting no screen showed). Empty fields mean the defaults: the address Setup found, and the login looked for as
   // BitWindow does (the node's cookie or bitcoin.conf, then BitWindow's). A node on another computer needs its user and
   // password: the password is kept in a file only this user can read.
-  import { createEventDispatcher, onMount } from "svelte";
-  import { ecashLoginGet, ecashLoginSet, type EcashLogin } from "../lib/ecash";
+  import { createEventDispatcher, onDestroy, onMount } from "svelte";
+  import { ecashLoginGet, ecashLoginSet, loginUntouched, type EcashLogin, type LoginFields } from "../lib/ecash";
   import { network } from "../lib/network";
   const dispatch = createEventDispatcher<{ saved: void }>();
 
@@ -17,16 +17,34 @@
   let result = "";
   let ok = false;
 
+  // The fields as last filled: when the card opens, after a save, and when the saved login is read again while nothing
+  // is typed in them.
+  let filled: LoginFields = { rpc: "", datadir: "", user: "" };
+  function fill(l: EcashLogin) {
+    login = l;
+    rpc = l.l1_rpc;
+    datadir = l.l1_datadir;
+    user = l.user;
+    filled = { rpc, datadir, user };
+  }
+  // Read again every 5 s while open: the address in use moves with the app's own eCash node (its ports can move when it
+  // starts), so a Save never puts back the one it left. A form with something typed keeps it.
+  async function reread() {
+    const l = await ecashLoginGet().catch(() => null);
+    if (!l) return;
+    if (loginUntouched({ rpc, datadir, user }, password, filled)) fill(l);
+    else login = l;
+  }
+  let timer: ReturnType<typeof setInterval> | undefined;
   onMount(async () => {
     try {
-      login = await ecashLoginGet();
-      rpc = login.l1_rpc;
-      datadir = login.l1_datadir;
-      user = login.user;
+      fill(await ecashLoginGet());
     } catch (e) {
       result = String(e);
     }
+    timer = setInterval(reread, 5000);
   });
+  onDestroy(() => clearInterval(timer));
 
   async function save() {
     busy = true;
@@ -36,7 +54,7 @@
       const pw = !user.trim() ? "" : password ? password : null;
       const st = await ecashLoginSet(rpc, datadir, user, pw);
       password = "";
-      login = await ecashLoginGet();
+      fill(await ecashLoginGet());
       ok = !st.problem;
       result = st.problem ?? (st.state === "ready" ? "Connected; your eCash wallets are there." : "Connected.");
       if (ok) dispatch("saved");
@@ -70,7 +88,7 @@
   <form class="form" on:submit|preventDefault={save}>
     <label>
       Address (host:port)
-      <input type="text" bind:value={rpc} placeholder={login?.rpc ?? "127.0.0.1:18302"} spellcheck="false" autocomplete="off" />
+      <input type="text" bind:value={rpc} placeholder={login?.rpc ?? ""} spellcheck="false" autocomplete="off" />
     </label>
     <label>
       Its data folder, if it runs on this computer

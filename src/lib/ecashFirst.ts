@@ -54,6 +54,33 @@ export function ecashInPlace(own: StackStatus | null | undefined, prog: StackPro
   return !!own?.installed && !own.update && !prog?.running;
 }
 
+/** The line an install stopped by hand ends with (stack.rs `stop`), where Continue is the way on (a snapshot still to
+ *  load). */
+export const STOPPED_CONTINUE = "Stopped. Continue carries on from where it was.";
+/** The same stop on the set-up card whose way on is Start it (stopped as it caught up: its node in place). */
+export const STOPPED_START_IT = "Stopped. Start it carries on from where it was.";
+/** An install's last line on the set-up card: a stop's names the button that card shows. */
+export function stopLine(error: string, startIt: boolean): string {
+  return startIt && error === STOPPED_CONTINUE ? STOPPED_START_IT : error;
+}
+
+/** Start it on the set-up card: shown as the install shows its last two steps (Start them, then Catch up with the
+ *  chain, with its block), from the node's status, in place of the stopped card and its stop line. */
+export const START_STEPS = ["start", "sync"];
+export function startSteps(own: StackStatus): StackProgress {
+  return {
+    running: true,
+    done: false,
+    stage: own.node_up && own.enforcer_up ? "sync" : "start",
+    bytes: 0,
+    total: null,
+    blocks: own.blocks,
+    headers: own.headers,
+    error: null,
+    snapshot: null,
+  };
+}
+
 /** Settings' "Start them" (and Home's): not while a newer node waits, or a snapshot, since the start is refused then. */
 export function canStartThem(own: StackStatus): boolean {
   return !(own.node_up && own.enforcer_up) && !own.snapshot_pending && !own.update;

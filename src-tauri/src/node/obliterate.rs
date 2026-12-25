@@ -284,7 +284,7 @@ fn remove_item(path: &Path, home: &Path) -> Result<bool, String> {
 
 /// Folders named as setup names the ones it moves aside: siblings of the node's folder named
 /// <name>.old-<time>[-n] (`aside_stamp`). Only those recorded in the settings were moved by setup.
-fn look_alikes(datadir: &Path) -> Vec<(String, PathBuf)> {
+pub(super) fn look_alikes(datadir: &Path) -> Vec<(String, PathBuf)> {
     let (Some(parent), Some(name)) = (datadir.parent(), datadir.file_name()) else {
         return Vec::new();
     };

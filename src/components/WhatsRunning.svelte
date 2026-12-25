@@ -8,6 +8,8 @@
   export let st: NodeStatus;
   /** The node was started by another program. */
   export let external = false;
+  /** The app's own eCash node and enforcer are stopped by hand (Stop them): "stopped", not "not answering". */
+  export let ownStopped = false;
 
   let relay: RelayStatus | null = null;
   let devices: PhoneDevice[] = [];
@@ -44,6 +46,8 @@
     : st.keeps_running
       ? "keeps running when you quit"
       : "stops when you quit";
+  // A stopped node has nothing to stop when you quit: "stopped" alone (the Start is on the card above).
+  $: nodeLine = nodeWord === "stopped" ? "stopped" : `${nodeWord} · ${nodeAfter}`;
   // The background part starts at quit only when the node outlives the app (phone_keep_connected_quit, keep_at_exit).
   $: linkAfter = !devices.length
     ? "off until you pair a phone"
@@ -51,6 +55,16 @@
       ? `a small background part keeps it when you quit${keep.at_login ? ", and starts it when you log in" : ""}`
       : "stops when you quit";
   $: l1Up = st.l1_blocks !== null;
+  // The eCash node beside this computer's FreeBank node: its blocks, or "not answering", and what happens to it when you
+  // quit. Stopped by hand, it is "stopped" alone, as a stopped FreeBank node is: there's nothing to stop when you quit.
+  $: ecashAfter = st.own_stack
+    ? "FreeBank runs them, and stops them when you quit unless your FreeBank node keeps running"
+    : "run by BitWindow or yourself; FreeBank doesn't stop them";
+  $: ecashLine = l1Up
+    ? `block ${st.l1_blocks?.toLocaleString()} · ${ecashAfter}`
+    : ownStopped
+      ? "stopped"
+      : `not answering · ${ecashAfter}`;
 </script>
 
 <div class="card map" data-testid="whats-running">
@@ -83,16 +97,14 @@
         </li>
         <li>
           <span class="dot" class:on={nodeWord === "running"} class:warn={nodeWord === "starting"}></span>
-          <div><span>FreeBank node</span> <span class="muted small">{nodeWord} · {nodeAfter}</span></div>
+          <div><span>FreeBank node</span> <span class="muted small">{nodeLine}</span></div>
         </li>
         {#if here(st.rest)}
           <li>
             <span class="dot" class:on={l1Up}></span>
             <div>
               <span>eCash node and enforcer</span>
-              <span class="muted small">{l1Up ? `block ${st.l1_blocks?.toLocaleString()}` : "not answering"} · {st.own_stack
-                  ? "FreeBank runs them, and stops them when you quit unless your FreeBank node keeps running"
-                  : "run by BitWindow or yourself; FreeBank doesn't stop them"}</span>
+              <span class="muted small">{ecashLine}</span>
             </div>
           </li>
         {/if}

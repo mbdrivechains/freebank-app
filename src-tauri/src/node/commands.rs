@@ -1,6 +1,6 @@
 //! Tauri commands for the first-run flow and the Node tab.
 
-use super::{conf_tag, default_datadir, detect, install, obliterate, platform, process, NodeManager, Settings};
+use super::{conf_tag, detect, install, obliterate, platform, process, NodeManager, Settings};
 use crate::rpc::FreeBankClient;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -31,8 +31,33 @@ pub struct SetupInfo {
     /// The installed release, when an earlier build of the app put it there without checking its
     /// signature: it isn't started, and setup installs again.
     pub unverified: Option<String>,
-    pub default_datadir: String,
+    /// What "Defaults" under Advanced fills in: this network's own.
+    pub defaults: Defaults,
     pub app_version: String,
+}
+
+/// The fields "Advanced" can change as a new install on network `n` has them (network.rs, through `Settings::on`), for
+/// its "Defaults": easynet's on easynet, never beta's. While the app has its own eCash node and enforcer, their
+/// addresses on the ports that stack was given (which may not be the network's, if those were taken), so Defaults never
+/// points FreeBank away from its own node.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Defaults {
+    pub rest: String,
+    pub enforcer: String,
+    pub datadir: String,
+    pub rpc_port: u16,
+    pub p2p_port: u16,
+}
+
+impl Defaults {
+    pub fn of(n: &crate::network::Network, settings: &Settings) -> Self {
+        let s = Settings::on(n);
+        let (rest, enforcer) = match &settings.stack {
+            Some(own) => (own.rest(), own.enforcer()),
+            None => (s.rest, s.enforcer),
+        };
+        Defaults { rest, enforcer, datadir: s.datadir, rpc_port: s.rpc_port, p2p_port: s.p2p_port }
+    }
 }
 
 #[tauri::command]
@@ -42,11 +67,11 @@ pub async fn setup_info(mgr: State<'_, Mgr>) -> Result<SetupInfo, String> {
     Ok(SetupInfo {
         current_tag: conf_tag(Path::new(&settings.datadir)),
         unverified: mgr.unverified(&settings),
+        defaults: Defaults::of(crate::network::current(), &settings),
         settings,
         platform_error: platform().err(),
         suggested_tag: install::suggest_tag(),
         installed,
-        default_datadir: default_datadir().to_string_lossy().into_owned(),
         app_version: super::APP_VERSION.to_string(),
     })
 }
@@ -63,6 +88,14 @@ pub struct SettingsInput {
 
 #[tauri::command]
 pub async fn setup_save(mgr: State<'_, Mgr>, input: SettingsInput) -> Result<Settings, String> {
+    save_setup(&mgr, input, crate::network::current()).await
+}
+
+pub(crate) async fn save_setup(
+    mgr: &NodeManager,
+    input: SettingsInput,
+    net: &crate::network::Network,
+) -> Result<Settings, String> {
     let datadir = input.datadir.trim();
     if datadir.is_empty() || !Path::new(datadir).is_absolute() {
         return Err("The data folder must be a full path.".into());
@@ -74,16 +107,23 @@ pub async fn setup_save(mgr: State<'_, Mgr>, input: SettingsInput) -> Result<Set
     s.rest = detect::normalize_endpoint(&input.rest);
     s.enforcer = detect::normalize_endpoint(&input.enforcer);
     // On a network whose node keeps its files in a folder of its own (easynet), that folder inside the chosen one.
-    let fitted = crate::network::fit_datadir(crate::network::current(), Path::new(datadir));
+    // The form then shows this folder (AdvancedSettings `fill`): saved again, it stays as it is.
+    let fitted = crate::network::fit_datadir(net, Path::new(datadir));
     // Never inside another network's data folder, nor around it: removing one would take the other's wallet (v0.5.0).
     let top = crate::network::top_of(&mgr.app_dir);
-    if let Some((name, _)) = crate::network::other_datadirs(&top, crate::network::current())
+    if let Some((name, _)) = crate::network::other_datadirs(&top, net)
         .into_iter()
         .find(|(_, other)| crate::network::nested(&fitted, other))
     {
         return Err(format!("That folder holds your {name} node's data folder, or is inside it. Choose a folder of its own."));
     }
-    s.datadir = fitted.to_string_lossy().into_owned();
+    let fitted = fitted.to_string_lossy().into_owned();
+    // Another folder, or no node installed yet: setup shows the install card for what was saved and waits for Install,
+    // never installing by itself (v0.7.27).
+    if s.installed_tag.is_none() || fitted != s.datadir {
+        s.install_waits = true;
+    }
+    s.datadir = fitted;
     s.rpc_port = input.rpc_port;
     s.p2p_port = input.p2p_port;
     mgr.save_settings(s.clone()).await?;
@@ -113,8 +153,9 @@ pub fn validate_tag(tag: String) -> Result<(), String> {
     install::validate_tag(&tag)
 }
 
+/// `away`: where Setup's card said the folder would move ("Move to …"); the move goes there while that name is free.
 #[tauri::command]
-pub async fn install_start(mgr: State<'_, Mgr>, tag: String, move_aside: bool) -> Result<(), String> {
+pub async fn install_start(mgr: State<'_, Mgr>, tag: String, move_aside: bool, away: Option<String>) -> Result<(), String> {
     super::process::freebank_on()?;
     install::validate_tag(&tag)?;
     // An install under way (a second click, or the screen reloaded) keeps its task, so "Cancel"
@@ -145,7 +186,7 @@ pub async fn install_start(mgr: State<'_, Mgr>, tag: String, move_aside: bool) -
     }
     // Held while the task starts, so a "Cancel" right now finds it to stop.
     let mut slot = mgr.install_task.lock().unwrap();
-    *slot = Some(tauri::async_runtime::spawn(install::run(mgr.inner().clone(), tag, move_aside)));
+    *slot = Some(tauri::async_runtime::spawn(install::run(mgr.inner().clone(), tag, move_aside, away)));
     Ok(())
 }
 
@@ -611,5 +652,162 @@ mod network_tests {
         assert_eq!(with("127.0.0.1:38532"), None);
         assert_eq!(with("localhost:18303"), None);
         assert_eq!(with("[::1]:18303"), None);
+    }
+
+    /// Setup carries on by itself only with nothing to decide (a first run): after "Remove FreeBank", whose card says
+    /// FreeBank can be installed again whenever you like, and after a save under Advanced that changes the data folder
+    /// or comes before any install, it waits for Install; an install puts that right again.
+    #[tokio::test]
+    async fn setup_waits_for_install_after_remove_and_after_a_new_folder_is_saved() {
+        let (d, mgr) = super::super::testnode::manager("waits", false).await;
+        let s = mgr.settings.lock().await.clone();
+        assert!(!s.install_waits, "a node installed by setup carries on");
+        let input = |s: &Settings, datadir: &str, rest: &str| SettingsInput {
+            rest: rest.into(),
+            enforcer: s.enforcer.clone(),
+            datadir: datadir.into(),
+            rpc_port: s.rpc_port,
+            p2p_port: s.p2p_port,
+        };
+        // Installed, the same folder, other eCash addresses: nothing to show first.
+        let saved = save_setup(&mgr, input(&s, &s.datadir, "127.0.0.1:1"), &crate::network::BETA).await.unwrap();
+        assert!(!saved.install_waits);
+        // Another folder: its card first.
+        let other = d.join("other").to_string_lossy().into_owned();
+        let saved = save_setup(&mgr, input(&s, &other, &s.rest), &crate::network::BETA).await.unwrap();
+        assert!(saved.install_waits, "a new folder's card waits for Install");
+        assert!(mgr.settings.lock().await.install_waits, "and it is kept, so a restart waits too");
+        let mut back = saved.clone();
+        back.datadir = s.datadir.clone();
+        back.record_install("v0.2.16");
+        assert!(!back.install_waits, "an install puts a node in place, and setup carries on again");
+        mgr.save_settings(back).await.unwrap();
+        // Remove FreeBank: no node, and setup waits.
+        let removed = process::remove_programs(&mgr).await.unwrap();
+        assert_eq!(removed.datadir, s.datadir);
+        let after = mgr.settings.lock().await.clone();
+        assert!(after.installed_tag.is_none());
+        assert!(after.install_waits, "after Remove, setup waits for Install");
+        // No node installed: a save waits too, whatever it changed.
+        let mut fresh = after.clone();
+        fresh.install_waits = false;
+        mgr.save_settings(fresh.clone()).await.unwrap();
+        let saved = save_setup(&mgr, input(&fresh, &fresh.datadir, "127.0.0.1:2"), &crate::network::BETA).await.unwrap();
+        assert!(saved.install_waits, "a save before any install waits for Install");
+        // Settings from before this field: off, so a first run carries on.
+        let old: Settings = serde_json::from_str(r#"{"datadir":"/x"}"#).unwrap();
+        assert!(!old.install_waits);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// "Defaults" under Advanced fills in the network's own addresses, ports and data folder, as a new install there has
+    /// them: easynet's on easynet, never beta's.
+    #[test]
+    fn each_networks_defaults_are_its_own() {
+        use crate::network::{ALL, BETA, EASYNET, MAINNET};
+        let d = |rest: &str, enforcer: &str, rpc: u16, p2p: u16| (rest.to_string(), enforcer.to_string(), rpc, p2p);
+        let none = Settings::default();
+        let of = |n| {
+            let x = Defaults::of(n, &none);
+            (x.rest, x.enforcer, x.rpc_port, x.p2p_port)
+        };
+        assert_eq!(of(&EASYNET), d("127.0.0.1:28532", "127.0.0.1:28551", 28454, 28455));
+        assert_eq!(of(&BETA), d("127.0.0.1:18302", "127.0.0.1:50051", 8454, 8455));
+        assert_eq!(of(&MAINNET), d("127.0.0.1:18302", "127.0.0.1:50051", 8454, 8455));
+        for n in ALL {
+            let x = Defaults::of(n, &none);
+            assert_eq!((x.rest.as_str(), x.enforcer.as_str()), (n.rest, n.enforcer), "{}", n.id);
+            assert_eq!((x.rpc_port, x.p2p_port), (n.rpc_port, n.p2p_port), "{}", n.id);
+            assert_eq!(Path::new(&x.datadir), (n.datadir)(), "{}", n.id);
+            // A folder that saves as itself: the network's own folder, where it has one.
+            assert_eq!(crate::network::fit_datadir(n, Path::new(&x.datadir)), Path::new(&x.datadir), "{}", n.id);
+            let s = Settings::on(n);
+            assert_eq!((s.rest, s.enforcer, s.datadir, s.rpc_port, s.p2p_port), (x.rest, x.enforcer, x.datadir, x.rpc_port, x.p2p_port));
+        }
+        // The networks keep their folders apart.
+        assert_ne!(Defaults::of(&EASYNET, &none).datadir, Defaults::of(&BETA, &none).datadir);
+        assert_ne!(Defaults::of(&MAINNET, &none).datadir, Defaults::of(&EASYNET, &none).datadir);
+    }
+
+    /// While the app has its own eCash node and enforcer, Defaults gives their addresses on the ports that stack was
+    /// given, where the app points FreeBank (stack.rs `use_own`), even when those aren't the network's (taken by another
+    /// program at install); without one, the network's own.
+    #[test]
+    fn defaults_follow_the_apps_own_stack_on_the_ports_it_was_given() {
+        use crate::network::EASYNET;
+        use crate::stack::{use_own, Ports, StackSettings};
+        let own = EASYNET.stack.unwrap();
+        let moved = Ports { p2p: 38533, rpc: 38532, zmq: 38535, grpc: 38551, erpc: 38552 };
+        let st = StackSettings { tag: "easynet-4.3".into(), dir: "/x/stack-data".into(), ports: moved, ..Default::default() };
+        let mut s = Settings::on(&EASYNET);
+        use_own(&mut s, own, &st);
+        let d = Defaults::of(&EASYNET, &s);
+        assert_eq!((d.rest.as_str(), d.enforcer.as_str()), ("127.0.0.1:38532", "127.0.0.1:38551"));
+        assert_eq!((d.rest.as_str(), d.enforcer.as_str()), (s.rest.as_str(), s.enforcer.as_str()), "where the app points FreeBank");
+        // FreeBank's own ports and folder stay the network's: the stack chooses only the eCash node's and enforcer's.
+        let net = Defaults::of(&EASYNET, &Settings::on(&EASYNET));
+        assert_eq!((d.datadir.as_str(), d.rpc_port, d.p2p_port), (net.datadir.as_str(), net.rpc_port, net.p2p_port));
+        // Also while another computer's node is in use: Defaults is the app's own.
+        let mut remote = s.clone();
+        remote.rest = "box-a:38532".into();
+        remote.enforcer = "box-a:38551".into();
+        assert_eq!(Defaults::of(&EASYNET, &remote), d);
+        // On the network's own ports, the same as the network's.
+        let mut usual = Settings::on(&EASYNET);
+        let st2 = StackSettings { ports: Ports { p2p: own.p2p, rpc: own.rpc, zmq: own.zmq, grpc: own.grpc, erpc: own.erpc }, ..st };
+        use_own(&mut usual, own, &st2);
+        assert_eq!(Defaults::of(&EASYNET, &usual), net);
+        // No own stack: the network's.
+        assert_eq!((net.rest.as_str(), net.enforcer.as_str()), ("127.0.0.1:28532", "127.0.0.1:28551"));
+    }
+
+    /// On easynet the node keeps its files in a folder of its own, inside the one typed. After a save, Advanced shows
+    /// the folder as saved (as it does when opened later), so saving that again, with no edit to it, keeps it: never
+    /// fb2/easynet/easynet, and the same folder, so setup has nothing new to show.
+    #[tokio::test]
+    async fn the_saved_folder_saved_again_stays_as_it_is() {
+        let net = &crate::network::EASYNET;
+        // easynet's app folder beside beta's, as on a computer (networks/easynet in the top folder), with a beta node
+        // of its own elsewhere.
+        let d = super::super::testnode::temp("resave");
+        let top = d.join("top");
+        let app = crate::network::app_dir(&top, net);
+        std::fs::create_dir_all(&app).unwrap();
+        let beta = Settings { datadir: d.join("beta").to_string_lossy().into_owned(), ..Default::default() };
+        std::fs::write(top.join("settings.json"), serde_json::to_vec(&beta).unwrap()).unwrap();
+        let mgr = NodeManager::new(app);
+        let s = Settings {
+            datadir: d.join("first/easynet").to_string_lossy().into_owned(),
+            installed_tag: Some("v1.2.11".into()),
+            rpc_port: 28454,
+            p2p_port: 28455,
+            ..Default::default()
+        };
+        mgr.save_settings(s.clone()).await.unwrap();
+        let input = |s: &Settings, datadir: &Path, rpc_port: u16| SettingsInput {
+            rest: s.rest.clone(),
+            enforcer: s.enforcer.clone(),
+            datadir: datadir.to_string_lossy().into_owned(),
+            rpc_port,
+            p2p_port: s.p2p_port,
+        };
+        let typed = d.join("fb2");
+        let saved = save_setup(&mgr, input(&s, &typed, s.rpc_port), net).await.unwrap();
+        assert_eq!(Path::new(&saved.datadir), typed.join("easynet"), "the network's folder inside the one typed");
+        assert!(saved.install_waits, "another folder");
+        let mut put = saved.clone();
+        put.record_install("v1.2.11");
+        mgr.save_settings(put).await.unwrap();
+        // The form now holds the saved folder; only a port is edited.
+        let port = (1024u16..).find(|p| *p != s.rpc_port && *p != s.p2p_port).unwrap();
+        let again = save_setup(&mgr, input(&saved, Path::new(&saved.datadir), port), net).await.unwrap();
+        assert_eq!(again.datadir, saved.datadir, "kept, not nested");
+        assert_eq!(again.rpc_port, port);
+        assert!(!again.install_waits, "the same folder: nothing new to show");
+        // And once more, as typed the first time: the same folder again.
+        let typed_again = save_setup(&mgr, input(&again, &typed, port), net).await.unwrap();
+        assert_eq!(typed_again.datadir, saved.datadir);
+        assert!(!typed_again.install_waits);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

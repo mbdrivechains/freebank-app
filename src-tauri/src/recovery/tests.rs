@@ -553,9 +553,9 @@ fn a_replaced_wallet_moves_beside_the_data_folder() {
     assert_eq!(std::fs::read(&moved).unwrap(), w);
     let dir = moved.parent().unwrap();
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-    // <datadir>.old-<digits>, the way setup moves a data folder aside, so Back up and Obliterate see it.
-    let digits = name.strip_prefix(".freebank.old-").unwrap();
-    assert!(!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()), "{}", name);
+    // <datadir>.old-<local date and time>, the way setup moves a data folder aside, so Back up and Obliterate see it.
+    let stamp = name.strip_prefix(".freebank.old-").unwrap();
+    assert!(matches!(crate::node::aside_order(stamp), Some((true, _, 1))), "{}", name);
     assert!(moved.file_name().unwrap().to_string_lossy().starts_with("wallet.dat.old-"));
     // The node's folder no longer counts it as one of its wallets (Back up while running needs one).
     assert!(crate::node::wallet_files(&datadir).is_empty());
@@ -564,6 +564,8 @@ fn a_replaced_wallet_moves_beside_the_data_folder() {
     std::fs::write(datadir.join("wallet.dat"), &w).unwrap();
     let again = job::move_wallet_aside(&datadir, &datadir.join("wallet.dat")).unwrap();
     assert_ne!(again.parent(), moved.parent());
+    let again_name = again.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    assert!(crate::node::aside_stamp(again_name.strip_prefix(".freebank.old-").unwrap()), "{}", again_name);
     std::fs::remove_dir_all(&base).unwrap();
 }
 

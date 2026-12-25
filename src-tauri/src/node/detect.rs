@@ -251,20 +251,29 @@ pub fn check_datadir(datadir: &Path) -> DatadirCheck {
     if !freebanks && datadir.join("blocks").is_dir() && datadir.join("chainstate").is_dir() {
         return mk(
             "node",
-            "This folder holds another node's chain data, so FreeBank won't move it. Choose another data folder \
-             under Advanced."
-                .into(),
+            format!(
+                "{} holds another node's chain data, so FreeBank won't move it. Choose another data folder under \
+                 Advanced.",
+                datadir.display()
+            ),
             None,
         );
     }
+    // Each names the folder checked: Advanced shows it as typed, and the network's folder may sit inside it.
     let message = if freebanks {
-        "This folder holds data from an older FreeBank node that this version can't use. \
-         It will be moved aside, and nothing is deleted."
+        format!(
+            "{} holds data from an older FreeBank node that this version can't use. It will be moved aside, and \
+             nothing is deleted.",
+            datadir.display()
+        )
     } else {
-        "This folder already holds other files, not FreeBank's. It will be moved aside, and nothing is \
-         deleted. To leave it where it is, choose another data folder under Advanced."
+        format!(
+            "{} already holds other files, not FreeBank's. It will be moved aside, and nothing is deleted. To leave \
+             it where it is, choose another data folder under Advanced.",
+            datadir.display()
+        )
     };
-    mk("other", message.into(), Some(away_path(datadir)))
+    mk("other", message, Some(away_path(datadir)))
 }
 
 /// Names only a FreeBank node gives files in its data folder. A folder FreeBank can't use that has one of them at
@@ -272,18 +281,26 @@ pub fn check_datadir(datadir: &Path) -> DatadirCheck {
 /// chainstate look like any node's, or someone's own files).
 const FREEBANK_NAMES: &[&str] = &["mainblockhash.dat", "bmm.dat", "freebank.conf", "freebankd.pid"];
 
-/// Where a folder is moved aside to: <folder>.old-<unix time>, or with -2, -3… if that is taken
-/// (two moves in one second).
+/// Where a folder is moved aside to: <folder>.old-<local date and time, YYYYMMDD-HHMMSS>, or with -2, -3… if that
+/// is taken (two moves in one second).
 pub(crate) fn away_path(datadir: &Path) -> String {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let base = format!("{}.old-{}", datadir.to_string_lossy(), stamp);
+    let base = format!("{}.old-{}", datadir.to_string_lossy(), crate::recovery::stamp());
     (1..)
         .map(|n| if n == 1 { base.clone() } else { format!("{}-{}", base, n) })
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .unwrap_or(base)
+}
+
+/// `away` is a name `away_path` gives `datadir`'s move: beside it, "<name>.old-<stamp>". The name Setup showed is
+/// used for the move only if it is one, so the screen can't send a folder anywhere else.
+pub(crate) fn is_away_name(datadir: &Path, away: &str) -> bool {
+    let a = Path::new(away);
+    let (Some(name), Some(an)) = (datadir.file_name(), a.file_name()) else {
+        return false;
+    };
+    let prefix = format!("{}.old-", name.to_string_lossy());
+    a.parent() == datadir.parent()
+        && an.to_str().and_then(|n| n.strip_prefix(&prefix)).is_some_and(super::aside_stamp)
 }
 
 /// Setup's look at the data folder. A folder with FreeBank's mark that this install didn't record
@@ -513,6 +530,31 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_folder_moves_aside_to_a_name_with_its_date_and_only_such_a_name_comes_from_the_screen() {
+        let d = dir("named");
+        let away = away_path(&d);
+        let stamp = away.strip_prefix(&format!("{}.old-", d.display())).unwrap();
+        assert!(matches!(crate::node::aside_order(stamp), Some((true, _, 1))), "{away}");
+        assert!(is_away_name(&d, &away));
+        assert!(is_away_name(&d, &format!("{}.old-1798195336", d.display())), "an older form");
+        assert!(is_away_name(&d, &format!("{}.old-20261225-215305-2", d.display())));
+        let (parent, name) = (d.parent().unwrap().display(), d.file_name().unwrap().to_string_lossy());
+        for bad in [
+            format!("{parent}/elsewhere.old-20261225-215305"),
+            format!("{parent}/sub/{name}.old-20261225-215305"),
+            format!("{parent}/{name}/../{name}.old-20261225-215305"),
+            format!("{}.old-20261225-215305/inside", d.display()),
+            format!("{}.old-now", d.display()),
+            format!("{}.old-", d.display()),
+            d.display().to_string(),
+            String::new(),
+        ] {
+            assert!(!is_away_name(&d, &bad), "{bad}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Found 2026-09-29: Setup took back an earlier install's folder, name and all, without asking.
     #[test]
     fn an_earlier_installs_folder_is_asked_about() {
@@ -571,21 +613,37 @@ mod tests {
 
     #[test]
     fn a_folder_that_isnt_freebanks_is_told_from_an_older_nodes_and_another_nodes() {
-        let older = "This folder holds data from an older FreeBank node that this version can't use. It will be \
-                     moved aside, and nothing is deleted.";
-        let other = "This folder already holds other files, not FreeBank's. It will be moved aside, and nothing is \
-                     deleted. To leave it where it is, choose another data folder under Advanced.";
+        // Each names the folder it checked first.
+        let older = |d: &Path| {
+            format!(
+                "{} holds data from an older FreeBank node that this version can't use. It will be moved aside, \
+                 and nothing is deleted.",
+                d.display()
+            )
+        };
+        let other = |d: &Path| {
+            format!(
+                "{} already holds other files, not FreeBank's. It will be moved aside, and nothing is deleted. To \
+                 leave it where it is, choose another data folder under Advanced.",
+                d.display()
+            )
+        };
         // Someone's own files.
         let d = dir("notes");
         std::fs::write(d.join("notes.txt"), b"mine").unwrap();
         let c = check_datadir(&d);
-        assert_eq!((c.kind, c.message.as_str()), ("other", other));
+        assert_eq!((c.kind, c.message), ("other", other(&d)));
         assert!(c.away.unwrap().starts_with(&format!("{}.old-", d.display())));
         std::fs::remove_dir_all(&d).unwrap();
         // An eCash or Bitcoin node's folder: blocks and chainstate, a wallet too, none of FreeBank's names. Never
         // offered the move (that would break the node): no place to move it to.
-        let node = "This folder holds another node's chain data, so FreeBank won't move it. Choose another data \
-                    folder under Advanced.";
+        let node = |d: &Path| {
+            format!(
+                "{} holds another node's chain data, so FreeBank won't move it. Choose another data folder under \
+                 Advanced.",
+                d.display()
+            )
+        };
         let d = dir("ecash");
         std::fs::create_dir_all(d.join("blocks/index")).unwrap();
         std::fs::create_dir_all(d.join("chainstate")).unwrap();
@@ -594,22 +652,22 @@ mod tests {
         std::fs::write(d.join("bitcoin.conf"), b"rpcuser=x\n").unwrap();
         std::fs::write(d.join("wallet.dat"), b"w").unwrap();
         let c = check_datadir(&d);
-        assert_eq!((c.kind, c.message.as_str(), c.away, c.has_wallet), ("node", node, None, true));
+        assert_eq!((c.kind, c.message, c.away, c.has_wallet), ("node", node(&d), None, true));
         // Any one of FreeBank's own names makes it an older FreeBank node's, moved aside as agreed.
         for name in FREEBANK_NAMES {
             std::fs::write(d.join(name), b"x").unwrap();
             let c = check_datadir(&d);
-            assert_eq!((c.kind, c.message.as_str()), ("other", older), "{name}");
+            assert_eq!((c.kind, c.message), ("other", older(&d)), "{name}");
             std::fs::remove_file(d.join(name)).unwrap();
         }
         assert_eq!(check_datadir(&d).kind, "node");
         // Blocks without chainstate (or chainstate without blocks) isn't a node's chain: other files.
         std::fs::remove_dir_all(d.join("chainstate")).unwrap();
-        assert_eq!((check_datadir(&d).kind, check_datadir(&d).message.as_str()), ("other", other));
+        assert_eq!((check_datadir(&d).kind, check_datadir(&d).message), ("other", other(&d)));
         std::fs::create_dir_all(d.join("chainstate")).unwrap();
         std::fs::write(d.join("chainstate/000001.ldb"), b"c").unwrap();
         std::fs::remove_dir_all(d.join("blocks")).unwrap();
-        assert_eq!((check_datadir(&d).kind, check_datadir(&d).message.as_str()), ("other", other));
+        assert_eq!((check_datadir(&d).kind, check_datadir(&d).message), ("other", other(&d)));
         std::fs::remove_dir_all(&d).unwrap();
         // An older node's folder as freebankd leaves it, without the app's mark.
         let d = dir("older");
@@ -617,7 +675,8 @@ mod tests {
         std::fs::write(d.join("blocks/blk00000.dat"), b"b").unwrap();
         std::fs::write(d.join("mainblockhash.dat"), [0u8; 44]).unwrap();
         std::fs::write(d.join("freebank.conf"), b"coinbasetag=old\n").unwrap();
-        assert_eq!(check_datadir(&d).message, older);
+        assert_eq!(check_datadir(&d).message, older(&d));
+        assert!(older(&d).starts_with(&format!("{}/fbdd-older-", std::env::temp_dir().display())), "the folder's whole path");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

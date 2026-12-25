@@ -7,8 +7,10 @@
 
   export let prog: StackProgress;
   export let testid: string | undefined = undefined;
+  /** Only these steps (a start: its last two), numbered from 1. */
+  export let only: string[] | null = null;
 
-  $: stages = stackStages(prog.snapshot);
+  $: stages = stackStages(prog.snapshot).filter(([id]) => !only || only.includes(id));
   $: now = prog.done ? stages.length : stages.findIndex(([id]) => id === prog.stage);
 </script>
 

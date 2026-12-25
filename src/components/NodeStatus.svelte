@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { network, stack, type StackProgress } from "../lib/network";
+  import { network, stack, stoppedByHand, type StackProgress } from "../lib/network";
   import { ecashDue, ecashUpdating, stackStepWords, updateEcash } from "../lib/ecashFirst";
   // The node was started once with -reindex (a new release's data format, or an unclean stop, asked for it).
   const REBUILDING =
@@ -45,9 +45,13 @@
     dispatch("focused");
   }
 
+  // The app's own eCash node and enforcer, when the map can't read their blocks: stopped by hand (Stop them), or not
+  // answering.
+  let ownStopped = false;
   async function load() {
     try {
       st = await node.status();
+      ownStopped = !!st.own_stack && st.l1_blocks === null && stoppedByHand(await stack.status().catch(() => null));
       problem = "";
       if (st.state === "up") dispatch("height", st.blocks);
       if (st.versions.node || !$versions) versions.set(st.versions);
@@ -534,12 +538,13 @@
     </div>
   {/if}
 
-  <WhatsRunning {st} {external} />
+  <WhatsRunning {st} {external} {ownStopped} />
 
   <div class="card quiet">
     <dl class="facts">
       <div><dt>Data folder</dt><dd class="mono path-dd"><PathText path={st.datadir} /></dd></div>
-      <div>
+      <!-- Nobody started a stopped node: no "Started by" then (it said "—"). -->
+      {#if st.state !== "down"}<div>
         <dt>Started by</dt>
         <dd class="text-dd">
           {#if st.managed && st.adopted}
@@ -554,7 +559,7 @@
             —
           {/if}
         </dd>
-      </div>
+      </div>{/if}
     </dl>
     {#if st.managed && st.state !== "busy"}
       <button class="wide secondary" on:click={stopNode} disabled={acting}>{acting ? "Stopping…" : "Stop FreeBank"}</button>

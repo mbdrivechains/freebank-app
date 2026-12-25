@@ -6,8 +6,9 @@
 // Fails if a node before v1.2.11 isn't read as 1 block, v1.2.11 or later (or a later major or minor) as 6, a string
 // with no FreeBank version as unknown, or if the blocks left or their words are off. Also the wait before the credit
 // and after it: Home's line for a deposit made in the app (each state, the amount less FreeBank's fee), the countdown
-// when every coin arriving is a deposit (N, block or blocks, a deposit or deposits, how long N blocks take at each
-// network's pace), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed). And that when
+// when every coin arriving is a deposit or a cancelled withdrawal's refund (N, block or blocks, what is arriving by
+// how many of each, how long N blocks take at each network's pace; the refund label the same as withdraw.rs's and
+// the receipts'), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed). And that when
 // the amounts on their way move, Home's card has the list read again at once, quietly (pendingMoved), so the list
 // doesn't say "No transactions yet" under a deposit arriving; and that a new list has the card read them again. And
 // that Home's refresh button sits above the card's lines, so a click on its centre isn't lost.
@@ -77,7 +78,7 @@ check("words: a deposit on its way, before and in an eCash block", () => {
     "deposit on its way: in an eCash block, waiting for a FreeBank block (usually 10 to 40 minutes)",
   );
 });
-// After it: when every coin arriving is a deposit, a countdown to the last of them (N = maturity + 1 - depth).
+// After it: when every coin arriving is a deposit or a refund, a countdown to the last of them (N = maturity + 1 - depth).
 const row = (amount, label, confirmations = 1, category = "immature") => ({ category, amount, label, confirmations });
 const EASY = [10, 40];
 const TEN = [10, 10];
@@ -114,7 +115,7 @@ check("each network's 6 blocks read as its own six_blocks_wait (src-tauri/src/ne
   }
 });
 check("one deposit counts down: N = maturity + 1 - depth, and 'block' at 1", () => {
-  const one = (c, mat = 6, pace = EASY) => m.depositArrivingLine([row(0.99999, "sidechain", c), row(5, "", 9, "receive")], 99_999_000, mat, pace);
+  const one = (c, mat = 6, pace = EASY) => m.arrivingLine([row(0.99999, "sidechain", c), row(5, "", 9, "receive")], 99_999_000, mat, pace);
   assert.equal(one(1), "arriving: a deposit, spendable in 6 more FreeBank blocks (usually 1 to 4 hours)");
   assert.equal(one(5), "arriving: a deposit, spendable in 2 more FreeBank blocks (usually 20 to 80 minutes)");
   assert.equal(one(6), "arriving: a deposit, spendable in 1 more FreeBank block (usually 10 to 40 minutes)");
@@ -125,14 +126,40 @@ check("one deposit counts down: N = maturity + 1 - depth, and 'block' at 1", () 
 });
 check("more than one deposit: all spendable in the largest N", () => {
   const rows = [row(0.5, "sidechain", 5), row(0.25, "sidechain", 2)];
-  assert.equal(m.depositArrivingLine(rows, 75_000_000, 6, EASY), "arriving: deposits, all spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+  assert.equal(m.arrivingLine(rows, 75_000_000, 6, EASY), "arriving: deposits, all spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+});
+check("a refund counts down as a deposit does, under its own name, in the deposit countdown's time words", () => {
+  const one = (c, mat = 6) => m.arrivingLine([row(1.0001, m.REFUND_LABEL, c), row(5, "", 9, "receive")], 100_010_000, mat, EASY);
+  assert.equal(one(1), "arriving: a cancelled withdrawal's refund, spendable in 6 more FreeBank blocks (usually 1 to 4 hours)");
+  assert.equal(one(6), "arriving: a cancelled withdrawal's refund, spendable in 1 more FreeBank block (usually 10 to 40 minutes)");
+  assert.equal(one(1, null), "arriving: a cancelled withdrawal's refund, not spendable yet", "maturity unknown");
+  const two = [row(0.5, m.REFUND_LABEL, 4), row(0.25, m.REFUND_LABEL, 2)];
+  assert.equal(m.arrivingLine(two, 75_000_000, 6, EASY), "arriving: cancelled withdrawals' refunds, all spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+});
+check("deposits and refunds together: each counted, both or all spendable in the largest N", () => {
+  const line = (rows, sats) => m.arrivingLine(rows, sats, 6, EASY);
+  assert.equal(line([row(0.5, "sidechain", 3), row(0.1, m.REFUND_LABEL, 2)], 60_000_000),
+    "arriving: a deposit and a refund, both spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+  assert.equal(line([row(0.5, "sidechain"), row(0.2, "sidechain"), row(0.1, m.REFUND_LABEL, 3)], 80_000_000),
+    "arriving: deposits and a refund, all spendable in 6 more FreeBank blocks (usually 1 to 4 hours)");
+  assert.equal(line([row(0.5, "sidechain", 6), row(0.1, m.REFUND_LABEL, 6), row(0.2, m.REFUND_LABEL, 6)], 80_000_000),
+    "arriving: a deposit and refunds, all spendable in 1 more FreeBank block (usually 10 to 40 minutes)");
+  assert.equal(line([row(0.5, "sidechain", 2), row(0.2, "sidechain", 4), row(0.1, m.REFUND_LABEL, 3), row(0.2, m.REFUND_LABEL, 5)], 100_000_000),
+    "arriving: deposits and refunds, all spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+});
+check("the refund label is withdraw.rs's, and the receipts call it a refund", () => {
+  const rs = readFileSync(path.resolve(here, "..", "src-tauri/src/withdraw.rs"), "utf8");
+  assert.equal(/pub const REFUND_LABEL: &str = "([^"]*)";/.exec(rs)?.[1], m.REFUND_LABEL);
+  assert.equal(r.coinKind("immature", 1, m.REFUND_LABEL), "refund");
 });
 check("anything else arriving keeps the line's own words", () => {
-  assert.equal(m.depositArrivingLine([row(0.5, "sidechain"), row(0.1, "withdrawal refund")], 60_000_000, 6, EASY), null);
-  assert.equal(m.depositArrivingLine([row(0.5, "sidechain"), row(0, "")], 50_000_000, 6, EASY) !== null, true, "a won block with no fees adds nothing");
-  assert.equal(m.depositArrivingLine([row(0.5, "sidechain")], 80_000_000, 6, EASY), null, "more arriving than Home's rows show");
-  assert.equal(m.depositArrivingLine([row(0.5, "sidechain", 7, "generate")], 50_000_000, 6, EASY), null, "spendable already");
-  assert.equal(m.depositArrivingLine([], 50_000_000, 6, EASY), null);
+  assert.equal(m.arrivingLine([row(0.5, "sidechain"), row(0.1, "")], 60_000_000, 6, EASY), null, "a won block's fees");
+  assert.equal(m.arrivingLine([row(0.5, m.REFUND_LABEL), row(0.1, "")], 60_000_000, 6, EASY), null, "a refund and a won block's fees");
+  assert.equal(m.arrivingLine([row(0.5, m.REFUND_LABEL)], 80_000_000, 6, EASY), null, "a refund, and more arriving than Home's rows show");
+  assert.equal(m.arrivingLine([row(0.5, "sidechain"), row(0, "")], 50_000_000, 6, EASY) !== null, true, "a won block with no fees adds nothing");
+  assert.equal(m.arrivingLine([row(0.5, "sidechain")], 80_000_000, 6, EASY), null, "more arriving than Home's rows show");
+  assert.equal(m.arrivingLine([row(0.5, "sidechain", 7, "generate")], 50_000_000, 6, EASY), null, "spendable already");
+  assert.equal(m.arrivingLine([], 50_000_000, 6, EASY), null);
 });
 check("Confirmed at 3, but coins a block paid only once they can be spent", () => {
   assert.equal(r.isConfirmed(2, false), false);

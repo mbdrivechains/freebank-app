@@ -122,6 +122,14 @@ export interface StackStatus {
   stopped_low: string | null;
   /** Stopped on its own while the app meant it to run (v0.6.1), until the next start by hand. */
   stopped_own: StoppedOwn | null;
+  /** Stopped by hand (Stop them, an install's included) since the last start by hand: setup waits for Start it. */
+  held: boolean;
+}
+
+/** The app's own eCash node and enforcer, stopped by hand (Stop them) and both down: the Node tab's map says "stopped"
+ *  for them. One that should answer and doesn't (stopped on its own, or running but silent) stays "not answering". */
+export function stoppedByHand(o: StackStatus | null | undefined): boolean {
+  return !!o && o.held && !o.node_up && !o.enforcer_up;
 }
 
 /** What the app's watch found (stack.rs `check_gone`): its eCash node or enforcer stopped on its own. */
@@ -172,6 +180,8 @@ export interface Remote {
   tailscale: boolean;
   tried: string[];
   detail: string;
+  /** The enforcer's gRPC port tried first: this network's. The hint for an enforcer not found names it. */
+  enforcer_port: number;
 }
 
 export interface StackProgress {

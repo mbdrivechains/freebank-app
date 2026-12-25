@@ -35,6 +35,8 @@ pub struct InstallProgress {
     pub what: Option<String>,
     /// This install moves the data folder aside (`moves_aside`), in its own stage: the screen lists that step.
     pub aside: bool,
+    /// Where the folder went once moved: the name the screen showed, or a fresh one if that was taken.
+    pub moved_to: Option<String>,
 }
 
 /// The stages "Cancel" can stop: nothing has been written yet (bar the download in tmp/).
@@ -546,7 +548,7 @@ async fn update(mgr: &Arc<NodeManager>) -> Result<(), String> {
         super::process::stop(mgr).await?;
     }
     let mut s = mgr.settings.lock().await.clone();
-    s.installed_tag = Some(tag.clone());
+    s.record_install(&tag);
     mgr.save_settings(s).await?;
 
     set(&p, |s| s.stage = "start".into());
@@ -677,7 +679,12 @@ fn settle_datadir_with(
     if !moves_aside(seen, move_aside) {
         return Ok(None);
     }
-    let away = seen.away.clone().unwrap_or_default();
+    // The name the screen showed while it is still free; taken since (a folder made meanwhile), a fresh one.
+    let away = seen
+        .away
+        .clone()
+        .filter(|a| std::fs::symlink_metadata(a).is_err())
+        .unwrap_or_else(|| detect::away_path(datadir));
     crate::fsmove::move_with(datadir, Path::new(&away), rename).map_err(|e| {
         if crate::fsmove::mount_refused(datadir, &e) {
             // Shown on the install screen, whose button is "Try again".
@@ -716,9 +723,9 @@ fn set(p: &Arc<std::sync::Mutex<InstallProgress>>, f: impl FnOnce(&mut InstallPr
 }
 
 /// The whole install, run as a background task; the screen polls `mgr.install`.
-pub async fn run(mgr: Arc<NodeManager>, tag_name: String, move_aside: bool) {
+pub async fn run(mgr: Arc<NodeManager>, tag_name: String, move_aside: bool, away: Option<String>) {
     let p = mgr.install.clone();
-    let result = install(&mgr, &tag_name, move_aside).await;
+    let result = install(&mgr, &tag_name, move_aside, away).await;
     set(&p, |s| {
         s.running = false;
         match result {
@@ -728,7 +735,7 @@ pub async fn run(mgr: Arc<NodeManager>, tag_name: String, move_aside: bool) {
     });
 }
 
-async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Result<(), String> {
+async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool, shown: Option<String>) -> Result<(), String> {
     let p = mgr.install.clone();
     mgr.still_here()?;
     platform()?;
@@ -741,7 +748,11 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
     if let Some(u) = super::lock::in_use(&datadir, &[]) {
         return Err(format!("{} Stop it first, or choose another data folder under Advanced.", u.say()));
     }
-    let dd = detect::setup_check(&datadir, &settings.created());
+    let mut dd = detect::setup_check(&datadir, &settings.created());
+    // The name Setup's card showed ("Move to …"), picked once when the card came up, is the one the move uses.
+    if let Some(a) = shown.filter(|a| detect::is_away_name(&datadir, a)) {
+        dd.away = Some(a);
+    }
     // Missing, empty or only leftovers, or moved aside at the config stage: this install creates
     // the folder, and it is recorded so "Obliterate" may remove it. So is an earlier install's folder
     // the user chose to use. Another folder in use (a beta node's) stays unrecorded.
@@ -774,12 +785,18 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
         let (d, created) = (datadir.clone(), settings.created());
         crate::fsmove::off_runtime(move || settle_datadir(&d, &dd, &created, move_aside)).await??
     };
-    set(&p, |s| s.stage = "config".into());
+    set(&p, |s| {
+        s.stage = "config".into();
+        s.moved_to = moved.clone();
+    });
+    if let Some(a) = &moved {
+        crate::activity::note(&format!("setup: moved {} aside, to {}", datadir.display(), a));
+    }
     std::fs::create_dir_all(&datadir).map_err(|e| e.to_string())?;
     std::fs::write(datadir.join(DATADIR_MARK), b"").map_err(|e| e.to_string())?;
     write_conf(&datadir, tag_name)?;
     let mut s2 = mgr.settings.lock().await.clone();
-    s2.installed_tag = Some(tag.clone());
+    s2.record_install(&tag);
     record_folder(&mut s2, &settings.datadir, creates_datadir, moved);
     mgr.save_settings(s2).await?;
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1164,6 +1181,26 @@ mod tests {
         assert_eq!(Some(away.clone()), seen.away);
         assert!(Path::new(&away).join("wallet.dat").exists() && !datadir.exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The folder goes to the name the card showed ("Move to …"); taken by the time of the move, to a fresh one beside
+    /// it, which the install screen then shows (`moved_to`).
+    #[test]
+    fn the_folder_goes_where_the_card_said_or_to_a_fresh_name_if_that_was_taken() {
+        let d = super::super::testnode::temp("settle-name");
+        let datadir = d.join("easynet");
+        std::fs::create_dir_all(&datadir).unwrap();
+        std::fs::write(datadir.join("notes.txt"), b"mine").unwrap();
+        let seen = detect::check_datadir(&datadir);
+        let shown = seen.away.clone().unwrap();
+        std::fs::create_dir_all(&shown).unwrap();
+        std::fs::write(Path::new(&shown).join("theirs.txt"), b"t").unwrap();
+        let away = settle_datadir(&datadir, &seen, &[], true).unwrap().unwrap();
+        assert_ne!(away, shown);
+        assert!(detect::is_away_name(&datadir, &away), "{away}");
+        assert!(Path::new(&away).join("notes.txt").is_file() && !datadir.exists());
+        assert!(Path::new(&shown).join("theirs.txt").is_file() && !Path::new(&shown).join("notes.txt").exists(), "the taker is left alone");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Code review 15: what Setup records for an earlier install's folder, used or started afresh,

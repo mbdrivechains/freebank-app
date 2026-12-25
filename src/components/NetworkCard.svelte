@@ -87,9 +87,17 @@
     busy = false;
   }
 
+  // Stop them and Start them: held until the card's status after them is read, then App hears of it at once, as after
+  // the Node tab's Stop and Start. Stop them stops the FreeBank node first, so every tab's notice and header follow now,
+  // not at the next refresh; setup looks again.
+  async function runStack(f: () => Promise<void>) {
+    await run(f);
+    dispatch("changed");
+  }
+
   // Stop and delete (v0.5.1): asked once, then the node and the install stop at once and the chain goes. When it was
   // the eCash node the app used, the app goes back to setup to choose another (App.svelte).
-  const dispatch = createEventDispatcher<{ stackRemoved: Removed; stackUpdated: null }>();
+  const dispatch = createEventDispatcher<{ stackRemoved: Removed; stackUpdated: null; changed: null }>();
   let deleting = false;
   let removed: Removed | null = null;
   async function removeIt() {
@@ -194,10 +202,10 @@
     <div class="row-actions">
       <!-- Not while a newer node waits (v0.7.23, ux's walk of v0.7.22): the start is refused then, and Update is the way. -->
       {#if canStartThem(own)}
-        <button class="secondary" on:click={() => run(stack.start)} disabled={busy}>Start them</button>
+        <button class="secondary" on:click={() => runStack(stack.start)} disabled={busy}>Start them</button>
       {/if}
       {#if own.node_up || own.enforcer_up}
-        <button class="secondary" on:click={() => run(stack.stop)} disabled={busy}>Stop them</button>
+        <button class="secondary" on:click={() => runStack(stack.stop)} disabled={busy}>Stop them</button>
       {/if}
       <button class="secondary danger-text" on:click={() => (deleting = true)} disabled={busy || deleting} data-testid="stack-remove">Stop and delete…</button>
     </div>

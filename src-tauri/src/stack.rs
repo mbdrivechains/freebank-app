@@ -49,6 +49,19 @@ pub struct StackSettings {
 }
 
 impl StackSettings {
+    /// Its eCash node's REST and RPC address (one port), on the port it was given: where the app points FreeBank and
+    /// its eCash wallet while it runs its own stack, and Advanced's Defaults then.
+    pub fn rest(&self) -> String {
+        format!("127.0.0.1:{}", self.ports.rpc)
+    }
+
+    /// Its enforcer's gRPC address, on the port it was given.
+    pub fn enforcer(&self) -> String {
+        format!("127.0.0.1:{}", self.ports.grpc)
+    }
+}
+
+impl StackSettings {
     /// The FreeBank node is pointed at this stack (Advanced can point it at another one instead).
     pub fn in_use(&self, s: &Settings) -> bool {
         crate::node::detect::normalize_endpoint(&s.rest) == format!("127.0.0.1:{}", self.ports.rpc)
@@ -507,7 +520,7 @@ enum Why {
 }
 
 /// `start`, under OPS. Once both run, the watch expects them to (`check_gone`). A start that isn't the watch's clears
-/// what the watch found before: it no longer applies (v0.6.1 review 4).
+/// what the watch found before: it no longer applies (v0.6.1 review 4), and a stop by hand (`HELD`).
 async fn start_locked(mgr: &NodeManager, why: Why) -> Result<(), String> {
     let r = start_inner(mgr, why).await;
     if r.is_ok() {
@@ -516,10 +529,15 @@ async fn start_locked(mgr: &NodeManager, why: Why) -> Result<(), String> {
         if why != Why::Watch {
             k.stopped = None;
             k.restarted = [None, None];
+            HELD.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
     r
 }
+
+/// Stopped by hand (Stop them, an install's included), until a start by hand or an install's next run: a choice, so
+/// setup waits for Start it, or the install's Continue, and doesn't start them again by itself (Status::held).
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The watch's restart gives up once a stop was asked: `stop` clears `want` before it waits for OPS, which the restart
 /// holds (v0.6.1 review 2: Stop, Stop and delete and quitting waited up to five minutes behind it).
@@ -588,8 +606,15 @@ async fn start_inner(mgr: &NodeManager, why: Why) -> Result<(), String> {
             crate::activity::note(&format!("stack: ports in use by other programs: {}; moved to {:?}", names.join(", "), moved));
             st.ports = moved;
             let mut settings = mgr.settings.lock().await.clone();
+            let was = (settings.rest.clone(), settings.enforcer.clone());
             record_stack(&mut settings, s, &st, false);
+            let moved = (settings.rest.clone(), settings.enforcer.clone()) != was;
             mgr.save_settings(settings).await?;
+            // The FreeBank node, if it runs, still has the old addresses: `follow_move` starts it again once this start
+            // has let go of OPS (its start starts the stack, under OPS). The first ones are kept until then.
+            if moved {
+                mgr.moved_from.lock().unwrap().get_or_insert(was);
+            }
         }
     }
     let mut node_child: Option<Detached> = None;
@@ -674,10 +699,18 @@ async fn start_inner(mgr: &NodeManager, why: Why) -> Result<(), String> {
         }
     });
     let from_snapshot = st.start.as_deref().is_some_and(|x| x != "full");
-    if !wait_synced(&st, s, if installing { 900 } else { 120 }, installing && from_snapshot, false).await {
+    catch_up(&st, s, if installing { 900 } else { 120 }, installing && from_snapshot).await
+}
+
+/// A start's last step, an install's included: wait for them to catch up (`wait_synced`). Not caught up in time,
+/// FreeBank's node starts anyway. Stopped meanwhile (Stop them, Stop and delete, the disk watch), the install ends as
+/// stopped, with its reason, never as done, which would have setup start them again and go on.
+async fn catch_up(st: &StackSettings, s: &Stack, secs: u64, while_moving: bool) -> Result<(), String> {
+    if !wait_synced(st, s, secs, while_moving, false).await {
+        check_cancel()?;
         crate::activity::note("stack: not caught up yet; FreeBank's node starts anyway (unless it stopped uncleanly)");
     }
-    Ok(())
+    check_cancel()
 }
 
 /// Stop the enforcer, then the node (RPC `stop`, else SIGTERM), and wait for both. Only processes running the app's own
@@ -1444,6 +1477,8 @@ fn tidy_old_chains_in(app_dir: &Path, in_use: &[PathBuf], home: &Path) -> Vec<Pa
         .flatten()
         .map(|e| e.path())
         .filter(|d| !in_use.contains(d) && d.join(MARK).is_file() && in_own_data(app_dir, d))
+        // Never one holding a wallet or keys besides FreeBank's own watch-only wallets: not counted, not deleted.
+        .filter(|d| !holds_others_keys(d))
         .filter_map(|d| Some((std::fs::metadata(d.join(MARK)).ok()?.modified().ok()?, d)))
         .collect();
     old.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1459,6 +1494,37 @@ fn tidy_old_chains_in(app_dir: &Path, in_use: &[PathBuf], home: &Path) -> Vec<Pa
         }
     }
     gone
+}
+
+/// An old eCash chain's folder holds a wallet or keys that aren't FreeBank's own eCash wallets (watch-only, named by
+/// `ecash::wallet::names`): any other wallet in a wallets/ folder (one made by hand, a default wallet, a wallet file),
+/// anything else named like a wallet or keys (`node::keyish`), or a folder in it that can't be read. Links aren't
+/// followed.
+fn holds_others_keys(dir: &Path) -> bool {
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { return true };
+        let in_wallets = d.file_name().is_some_and(|n| n == "wallets");
+        for e in rd {
+            let Ok(e) = e else { return true };
+            let n = e.file_name().to_string_lossy().into_owned();
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir && crate::ecash::wallet::is_own_name(&n) {
+                continue;
+            }
+            if in_wallets {
+                return true;
+            }
+            if is_dir && n == "wallets" {
+                todo.push(e.path());
+            } else if crate::node::keyish(&n) {
+                return true;
+            } else if is_dir {
+                todo.push(e.path());
+            }
+        }
+    }
+    false
 }
 
 /// Put the mark in a folder this app made for its stack.
@@ -1587,6 +1653,8 @@ pub fn spawn_watch(mgr: Arc<NodeManager>) {
                 adopt(&mgr, &st, s).await;
             }
             check_gone(&mgr, &st, s).await;
+            // Its restart may have moved it (check_gone has let go of OPS by now); a move left waiting is tried again.
+            follow_move(&mgr).await;
             let up = node_pid(&st, s).is_some_and(|p| runs_bin(p, &bitcoind(&mgr, &st.tag)));
             if !up {
                 continue;
@@ -1624,6 +1692,30 @@ pub struct Remote {
     /// What FreeBank tried, and what is missing in plain words (empty when both answered).
     pub tried: Vec<String>,
     pub detail: String,
+    /// The enforcer's gRPC port FreeBank tries first: this network's (easynet's 28551, beta's 50051). The hint for an
+    /// enforcer it didn't find names it.
+    pub enforcer_port: u16,
+}
+
+/// The ports `find_remote` tries on network `n`, in order: the node's (the one typed, else this network's, BitWindow's,
+/// the eCash node's own and the app's own stack's) and the enforcer's (this network's, then the app's own stack's).
+fn remote_ports(n: &network::Network, typed: Option<u16>) -> (Vec<u16>, Vec<u16>) {
+    let port_of = |a: &str| a.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+    let own = n.stack;
+    let node_ports: Vec<u16> = match typed {
+        Some(p) => vec![p],
+        None => [port_of(n.rest), Some(18303), Some(8532), own.map(|s| s.rpc)].into_iter().flatten().collect(),
+    };
+    let enf_ports: Vec<u16> = [port_of(n.enforcer), own.map(|s| s.grpc)].into_iter().flatten().collect();
+    (each_once(node_ports), each_once(enf_ports))
+}
+
+/// Each port once, in the order first given: a port two lists share (easynet's own stack's is the network's) is tried
+/// once, so "FreeBank tried …" names each address once.
+fn each_once(mut ports: Vec<u16>) -> Vec<u16> {
+    let mut seen = std::collections::HashSet::new();
+    ports.retain(|p| seen.insert(*p));
+    ports
 }
 
 /// An address in Tailscale's ranges: 100.64.0.0/10, or fd7a:115c:a1e0::/48. Mobile carriers use 100.64.0.0/10 too
@@ -1686,15 +1778,8 @@ pub async fn find_remote(http: &reqwest::Client, input: &str) -> Remote {
         out.detail = "Type the other computer's IP address or Tailscale name.".into();
         return out;
     }
-    let port_of = |a: &str| a.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
-    let own = n.stack;
-    let mut node_ports: Vec<u16> = match port {
-        Some(p) => vec![p],
-        None => [port_of(n.rest), Some(18303), Some(8532), own.map(|s| s.rpc)].into_iter().flatten().collect(),
-    };
-    node_ports.dedup();
-    let mut enf_ports: Vec<u16> = [port_of(n.enforcer), own.map(|s| s.grpc)].into_iter().flatten().collect();
-    enf_ports.dedup();
+    let (node_ports, enf_ports) = remote_ports(n, port);
+    out.enforcer_port = enf_ports[0];
     // The name first: a name that doesn't resolve is the likeliest mistake.
     let addr = tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host.as_str(), node_ports[0]))).await;
     let ip = match addr {
@@ -1970,6 +2055,8 @@ async fn install_stack(mgr: &Arc<NodeManager>, choice: Choice) -> Result<(), Str
         // Its own node logs in by its cookie: a login typed for another computer goes (re-review 1).
         crate::ecash::conn::save_password(&mgr.app_dir, None)?;
     }
+    // Saved before the next step shows: setup reads the settings again when the step changes (its list and Advanced
+    // then name the ports chosen here).
     mgr.save_settings(settings).await?;
 
     set(|p| p.stage = "start".into());
@@ -2005,9 +2092,9 @@ async fn cancellable<T>(f: impl std::future::Future<Output = Result<T, String>>)
 
 /// Point the FreeBank node and the app's eCash wallet at the app's own stack.
 pub fn use_own(settings: &mut Settings, s: &Stack, st: &StackSettings) {
-    settings.rest = format!("127.0.0.1:{}", st.ports.rpc);
-    settings.enforcer = format!("127.0.0.1:{}", st.ports.grpc);
-    settings.l1_rpc = Some(format!("127.0.0.1:{}", st.ports.rpc));
+    settings.rest = st.rest();
+    settings.enforcer = st.enforcer();
+    settings.l1_rpc = Some(st.rest());
     settings.l1_datadir = Some(st.node_files(s).to_string_lossy().into_owned());
     settings.l1_user = None;
     settings.stack = Some(st.clone());
@@ -2060,6 +2147,8 @@ pub struct Status {
     pub stopped_low: Option<String>,
     /// Stopped on its own while the app meant it to run (v0.6.1), until the next start by hand.
     pub stopped_own: Option<StoppedOwn>,
+    /// Stopped by hand since the last start by hand (`HELD`): setup waits for Start it rather than start them itself.
+    pub held: bool,
 }
 
 /// The stack's status. `with_offers`: also ask the snapshots' servers which answer (setup only: Settings never contacts
@@ -2071,6 +2160,7 @@ pub async fn status(mgr: &NodeManager, with_offers: bool) -> Status {
     let mut out = Status { offered: true, full_gb: s.full_gb, ..Default::default() };
     out.stopped_low = stopped_low().lock().unwrap().clone();
     out.stopped_own = kept().lock().unwrap().stopped.clone();
+    out.held = HELD.load(std::sync::atomic::Ordering::SeqCst);
     match st {
         None => {
             out.clashes = [s.p2p, s.rpc, s.zmq, s.grpc, s.erpc].into_iter().filter_map(holder).collect();
@@ -2144,6 +2234,8 @@ pub async fn stack_install(mgr: tauri::State<'_, Arc<NodeManager>>, choice: Opti
         // A new run starts with no cancel, cleared under the same lock, so a Stop right after counts (review L8).
         *cancel_slot().lock().unwrap() = None;
         *p = Progress { running: true, ..Default::default() };
+        // Asked for by hand (Install, Continue, Update): a stop by hand before it no longer holds them.
+        HELD.store(false, std::sync::atomic::Ordering::SeqCst);
     }
     // A blocks folder that won't do is said now, not after the programs' download (re-review 6).
     if let (Some(s), Some(b)) = (network::current().stack, choice.as_ref().and_then(|c| c.blocks.as_deref()).map(str::trim).filter(|b| !b.is_empty())) {
@@ -2176,12 +2268,61 @@ pub fn stack_install_progress() -> Progress {
 
 #[tauri::command]
 pub async fn stack_start(mgr: tauri::State<'_, Arc<NodeManager>>) -> Result<(), String> {
-    start(&mgr).await
+    start(&mgr).await?;
+    follow_move(&mgr).await;
+    Ok(())
 }
+
+/// After a start moved the app's own eCash node to other ports (another program took one while it was down): the
+/// FreeBank node this app runs, started with an address that moved (REST or enforcer), stops and starts again on the new
+/// ones. Only the app's own node (its child, or one it started before it last closed), never one it didn't start. Called
+/// with no claim held (Start them and setup's look, through `stack_start`; the watch's restart, from its loop), it claims
+/// the node across the stop and the start, as restart_old does: meanwhile its status says so, never that it has stopped.
+/// With something else under way, that one decides, and the move waits for the watch's next minute.
+pub async fn follow_move(mgr: &NodeManager) {
+    let Some(was) = mgr.moved_from.lock().unwrap().take() else { return };
+    let s = mgr.settings.lock().await.clone();
+    if was == (s.rest.clone(), s.enforcer.clone()) || !crate::node::process::child_alive(mgr).await {
+        return;
+    }
+    let Ok(_busy) = mgr.busy(RESTARTING) else {
+        mgr.moved_from.lock().unwrap().get_or_insert(was);
+        return;
+    };
+    crate::activity::note("node: its eCash node moved to other ports; starting it again on them");
+    if let Err(e) = crate::node::process::stop(mgr).await {
+        crate::activity::note(&format!("node: stopping it to start again failed: {e}"));
+        return;
+    }
+    if let Err(e) = crate::node::process::start(mgr).await {
+        crate::activity::note(&format!("node: starting it again failed: {e}"));
+    }
+}
+const RESTARTING: &str = "Restarting FreeBank…";
 
 #[tauri::command]
 pub async fn stack_stop(mgr: tauri::State<'_, Arc<NodeManager>>) -> Result<(), String> {
-    stop(&mgr).await
+    stop_them(&mgr).await
+}
+
+/// Stop them (Settings and setup): the FreeBank node this app runs on these two needs both, so it stops first, as for
+/// Stop and delete, and then they do; the card under the button says so. Only the app's own node (its child, or one it
+/// started before it last closed), running, and pointed at them. Claimed until both are down, as Stop and delete is: its
+/// status says it is stopping, never that it stopped by itself. Called with no claim held (a command); with another one
+/// held, nothing stops and that one's "Please wait" comes back. An install under way stops as `stop` stops it.
+/// Obliterate and the phone's background part call `stop` itself, which leaves the FreeBank node alone.
+pub async fn stop_them(mgr: &NodeManager) -> Result<(), String> {
+    let settings = mgr.settings.lock().await.clone();
+    let feeds = settings.stack.as_ref().is_some_and(|st| st.in_use(&settings));
+    let _busy = if !installing() && feeds && crate::node::process::child_alive(mgr).await {
+        let busy = mgr.busy("Stopping FreeBank…")?;
+        crate::node::process::stop(mgr).await?;
+        Some(busy)
+    } else {
+        None
+    };
+    HELD.store(true, std::sync::atomic::Ordering::SeqCst);
+    stop(mgr).await
 }
 
 /// The free bytes where a folder typed on the setup screen is (or would be made), for its disk line (v0.5.1).
@@ -2204,6 +2345,187 @@ mod tests {
 
     fn easy() -> &'static Stack {
         network::EASYNET.stack.unwrap()
+    }
+
+    /// Stop them, with the FreeBank node this app runs on the app's own eCash node: that node stops first, under one
+    /// "Stopping FreeBank…" claim held until both programs are down, then they stop (none run here). With another claim
+    /// held, nothing stops and its "Please wait" comes back. A FreeBank node pointed at another eCash node, or none of the
+    /// app's running, is left alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_them_stops_the_apps_own_freebank_node_first_under_one_claim() {
+        use crate::node::{process, testnode};
+        let _turn = INSTALL_STATE.lock().await;
+        let (d, mgr) = testnode::manager("stopthem", false).await;
+        let datadir = d.join("node");
+        let st = StackSettings {
+            tag: "test".into(),
+            dir: d.join("stack").to_string_lossy().into_owned(),
+            ports: Ports { p2p: 1, rpc: 28536, zmq: 3, grpc: 28551, erpc: 5 },
+            ..Default::default()
+        };
+        let mut s = mgr.settings.lock().await.clone();
+        s.rest = "127.0.0.1:9".into();
+        s.enforcer = "127.0.0.1:10".into();
+        mgr.save_settings(s.clone()).await.unwrap();
+        let mgr = Arc::new(mgr);
+        // Started before the stack is in the settings: its start would start the stack, which isn't installed here.
+        process::start(&mgr).await.unwrap();
+        testnode::wait_for_port(s.rpc_port);
+        let pid1 = process::managed_pids(&mgr).await[0];
+        let _k1 = testnode::KillOnDrop { pid: pid1, datadir: datadir.clone() };
+
+        // Pointed at another eCash node: left running.
+        s.stack = Some(st.clone());
+        mgr.save_settings(s.clone()).await.unwrap();
+        stop_them(&mgr).await.unwrap();
+        assert_eq!(process::managed_pids(&mgr).await, vec![pid1]);
+
+        // Pointed at the app's own, with another claim held: nothing stops.
+        s.rest = st.rest();
+        s.enforcer = st.enforcer();
+        mgr.save_settings(s.clone()).await.unwrap();
+        let other = mgr.busy("Updating FreeBank…").unwrap();
+        assert!(stop_them(&mgr).await.unwrap_err().contains("Updating FreeBank…"));
+        assert_eq!(process::managed_pids(&mgr).await, vec![pid1]);
+        drop(other);
+
+        // Then it stops first, the claim held from before its stop to after the programs' stop.
+        let m = mgr.clone();
+        let task = tokio::spawn(async move { stop_them(&m).await });
+        let mut seen: Vec<Option<String>> = Vec::new();
+        while !task.is_finished() {
+            let a = mgr.activity.lock().unwrap().clone();
+            if seen.last() != Some(&a) {
+                seen.push(a);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        task.await.unwrap().unwrap();
+        let claimed: Vec<_> = seen.iter().filter(|a| a.is_some()).collect();
+        assert_eq!(claimed, vec![&Some("Stopping FreeBank…".to_string())], "one claim, never let go between: {seen:?}");
+        assert!(mgr.activity.lock().unwrap().is_none(), "let go after");
+        assert!(process::managed_pids(&mgr).await.is_empty(), "stopped");
+        assert!(!process::child_alive(&mgr).await);
+        // None of the app's running: nothing to stop, nothing claimed.
+        stop_them(&mgr).await.unwrap();
+        // A stop by hand: setup waits for Start it (Status::held), until a start by hand or an install's next run.
+        assert!(status(&mgr, false).await.held);
+        HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The install's catch-up stopped (Stop them during it): it ends as stopped, with the stop's reason, not as done.
+    /// Not caught up in time, or a start that isn't an install, goes on.
+    #[tokio::test]
+    async fn a_stop_during_the_catch_up_ends_the_install_as_stopped() {
+        let _turn = INSTALL_STATE.lock().await;
+        let d = std::env::temp_dir().join(format!("fbcatch-{}-{}", std::process::id(), rand::random::<u32>()));
+        let closed = |n: u16| std::net::TcpListener::bind("127.0.0.1:0").map(|l| l.local_addr().unwrap().port()).unwrap_or(n);
+        let st = StackSettings {
+            tag: "test".into(),
+            dir: d.to_string_lossy().into_owned(),
+            ports: Ports { p2p: closed(1), rpc: closed(2), zmq: closed(3), grpc: closed(4), erpc: closed(5) },
+            ..Default::default()
+        };
+        // Stopped during it: the stop's reason, at once (not after the 15 minutes it would wait).
+        *progress().lock().unwrap() = Progress { running: true, stage: "sync".into(), ..Default::default() };
+        *cancel_slot().lock().unwrap() = None;
+        cancel_install("Stopped. Continue carries on from where it was.");
+        let r = tokio::time::timeout(Duration::from_secs(20), catch_up(&st, easy(), 900, false)).await.expect("at once");
+        assert_eq!(r.unwrap_err(), "Stopped. Continue carries on from where it was.");
+        // Not stopped, not caught up in time: it goes on.
+        *cancel_slot().lock().unwrap() = None;
+        assert_eq!(catch_up(&st, easy(), 0, false).await, Ok(()));
+        // A cancel counts only while an install runs.
+        progress().lock().unwrap().running = false;
+        cancel_install("left from before");
+        assert_eq!(catch_up(&st, easy(), 0, false).await, Ok(()));
+        *cancel_slot().lock().unwrap() = None;
+        *progress().lock().unwrap() = Progress::default();
+    }
+
+    /// The FreeBank node this app started, its eCash node moved by a start (another program took a port): it starts
+    /// again on the new addresses, under one claim across the stop and the start, as restart_old's. With another claim
+    /// held, nothing restarts and the move waits for the next try; with nothing moved, or no node of the app's running,
+    /// nothing starts; and a start of the node takes the addresses as saved, so a move before it is done with.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_moved_ecash_node_restarts_the_apps_own_freebank_node_under_one_claim() {
+        use crate::node::{process, testnode};
+        let (d, mgr) = testnode::manager("follow", false).await;
+        let datadir = d.join("node");
+        let started = || std::fs::read_to_string(datadir.join("fake-args.log")).unwrap_or_default();
+        let has = |line: &str, arg: &str| line.split_whitespace().any(|a| a == arg);
+        let mut s = mgr.settings.lock().await.clone();
+        s.rest = "127.0.0.1:28536".into();
+        s.enforcer = "127.0.0.1:28551".into();
+        mgr.save_settings(s.clone()).await.unwrap();
+        let mgr = Arc::new(mgr);
+        let old = ("127.0.0.1:28536".to_string(), "127.0.0.1:28551".to_string());
+
+        // A move before the node starts: its start takes the saved addresses, and the move is done with.
+        *mgr.moved_from.lock().unwrap() = Some(("127.0.0.1:1".into(), "127.0.0.1:2".into()));
+        process::start(&mgr).await.unwrap();
+        testnode::wait_for_port(s.rpc_port);
+        assert_eq!(*mgr.moved_from.lock().unwrap(), None);
+        let pid1 = process::managed_pids(&mgr).await[0];
+        let _k1 = testnode::KillOnDrop { pid: pid1, datadir: datadir.clone() };
+        assert!(has(started().lines().last().unwrap(), "-mainchainrest=127.0.0.1:28536"), "{}", started());
+        // Nothing moved, or moved back to what it was started with: left running.
+        follow_move(&mgr).await;
+        *mgr.moved_from.lock().unwrap() = Some(old.clone());
+        follow_move(&mgr).await;
+        assert_eq!(process::managed_pids(&mgr).await, vec![pid1]);
+        assert_eq!(*mgr.moved_from.lock().unwrap(), None);
+
+        // The move, as start_inner records it.
+        s.rest = "127.0.0.1:28537".into();
+        mgr.save_settings(s.clone()).await.unwrap();
+        *mgr.moved_from.lock().unwrap() = Some(old.clone());
+        // Something else under way decides; the move waits for the next try.
+        let other = mgr.busy("Updating FreeBank…").unwrap();
+        follow_move(&mgr).await;
+        assert_eq!(process::managed_pids(&mgr).await, vec![pid1]);
+        assert_eq!(*mgr.moved_from.lock().unwrap(), Some(old.clone()), "kept for the next try");
+        drop(other);
+
+        // Then it stops and starts again on the new address, the claim held from before the stop to after the start.
+        let m = mgr.clone();
+        let task = tokio::spawn(async move { follow_move(&m).await });
+        let mut seen: Vec<Option<String>> = Vec::new();
+        while !task.is_finished() {
+            let a = mgr.activity.lock().unwrap().clone();
+            if seen.last() != Some(&a) {
+                seen.push(a);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        task.await.unwrap();
+        let claimed: Vec<_> = seen.iter().filter(|a| a.is_some()).collect();
+        assert_eq!(claimed, vec![&Some(RESTARTING.to_string())], "one claim, never let go between: {seen:?}");
+        assert!(mgr.activity.lock().unwrap().is_none(), "let go after");
+        let pids = process::managed_pids(&mgr).await;
+        assert_eq!(pids.len(), 1);
+        assert_ne!(pids[0], pid1);
+        let _k2 = testnode::KillOnDrop { pid: pids[0], datadir: datadir.clone() };
+        // Its start is written as it comes up.
+        let until = Instant::now() + Duration::from_secs(20);
+        while started().lines().count() < 2 {
+            assert!(Instant::now() < until, "the node never started again: {}", started());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let last = started().lines().last().unwrap().to_string();
+        assert!(has(&last, "-mainchainrest=127.0.0.1:28537") && has(&last, "-enforceraddr=127.0.0.1:28551"), "{last}");
+        assert_eq!(*mgr.moved_from.lock().unwrap(), None);
+
+        // No node of the app's running: nothing starts, and the move is done with (its next start takes the new ones).
+        process::stop(&mgr).await.unwrap();
+        *mgr.moved_from.lock().unwrap() = Some(old.clone());
+        follow_move(&mgr).await;
+        assert!(process::managed_pids(&mgr).await.is_empty());
+        assert_eq!(*mgr.moved_from.lock().unwrap(), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A detached program that ends while the app runs is waited on: how it ended is kept, and it isn't left as a
@@ -2398,6 +2720,61 @@ mod tests {
         assert!(e5.is_dir() && e4.is_dir() && e3.is_dir() && foreign.join("node").is_dir());
         assert!(!e2.exists() && !e1.exists());
         assert!(tidy_old_chains_in(&app, &[e5], &home).is_empty());
+    }
+
+    /// An old eCash chain's folder holding a wallet someone made, a default wallet, a wallet file, keys, or a folder that
+    /// can't be read stays, and isn't counted among the two newest; FreeBank's own watch-only wallets don't hold one back.
+    #[test]
+    fn an_old_ecash_chain_with_a_wallet_not_freebanks_is_never_deleted() {
+        let app = crate::node::testnode::temp("stack-tidy-keys");
+        let own = app.join("stack-data");
+        let chain = |name: &str, age: u64, inside: &[&str]| {
+            let d = own.join(name);
+            std::fs::create_dir_all(d.join("node/easynet/blocks")).unwrap();
+            std::fs::create_dir_all(d.join("enforcer")).unwrap();
+            std::fs::write(d.join("node/easynet/blocks/blk00000.dat"), b"b").unwrap();
+            for f in inside {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), b"w").unwrap();
+            }
+            mark(&d).unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            std::fs::File::options().write(true).open(d.join(MARK)).unwrap().set_modified(t).unwrap();
+            d
+        };
+        let fb = ["node/easynet/wallets/freebank-ecash-e26a16e2/wallet.dat", "node/easynet/wallets/freebank-bids-e26a16e2/wallet.dat"];
+        let e1 = chain("easynet-1", 900, &fb);
+        let e2 = chain("easynet-2", 800, &fb);
+        let e3 = chain("easynet-3", 300, &fb);
+        let e4 = chain("easynet-4", 200, &[]);
+        let e5 = chain("easynet-5", 100, &fb);
+        // Each newer than e3 and e4, so counting any of them would cost e3 its place.
+        let held = [
+            chain("easynet-h1", 150, &["node/easynet/wallets/mine/wallet.dat", fb[0]]),
+            chain("easynet-h2", 140, &["node/easynet/wallets/wallet.dat"]),
+            chain("easynet-h3", 130, &["node/easynet/wallets/savings.dat"]),
+            chain("easynet-h4", 120, &["node/easynet/wallet.dat"]),
+            chain("easynet-h5", 110, &["enforcer/mnemonic.txt"]),
+            chain("easynet-h6", 105, &["node/easynet/seed.enc"]),
+            chain("easynet-h7", 104, &["node/easynet/wallets/freebank-ecash-zz/wallet.dat"]),
+        ];
+        let home = app.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(!holds_others_keys(&e1) && !holds_others_keys(&e4), "FreeBank's own wallets, or none");
+        let gone = tidy_old_chains_in(&app, &[e5.clone()], &home);
+        assert_eq!(gone, vec![e2.clone(), e1.clone()], "the two newest without others' keys (4, 3) stay");
+        assert!(e5.is_dir() && e4.is_dir() && e3.join(fb[0]).is_file());
+        for h in &held {
+            assert!(h.join("node/easynet/blocks/blk00000.dat").is_file(), "{} untouched", h.display());
+        }
+        // A folder in it that can't be read: kept, since it can't be looked through (root reads it anyway).
+        use std::os::unix::fs::PermissionsExt;
+        let shut = e4.join("node/easynet/blocks");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&shut).is_ok();
+        assert_eq!(holds_others_keys(&e4), !readable);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&app);
     }
 
     #[test]
@@ -2899,6 +3276,11 @@ mod tests {
         assert_ne!(after.ports.rpc, before.ports.rpc);
         assert_eq!(s.rest, format!("127.0.0.1:{}", after.ports.rpc));
         assert_eq!(s.l1_rpc.as_deref(), Some(format!("127.0.0.1:{}", after.ports.rpc).as_str()));
+        assert_eq!(
+            *mgr.moved_from.lock().unwrap(),
+            Some((format!("127.0.0.1:{}", before.ports.rpc), format!("127.0.0.1:{}", before.ports.grpc))),
+            "kept for follow_move"
+        );
         let x = status(&mgr, false).await;
         assert!(x.node_up && x.enforcer_up, "{x:?}");
         stop(&mgr).await.unwrap();
@@ -3013,6 +3395,28 @@ mod tests {
         assert!(!r.tailscale);
         assert_eq!(r.tried[0], format!("127.0.0.1:{free}"));
         assert!(r.rest.is_none(), "{r:?}");
+        // The hint's port is the first enforcer port tried.
+        let (_, enf) = remote_ports(network::current(), Some(free));
+        assert_eq!(r.enforcer_port, enf[0]);
+        assert!(r.tried.contains(&format!("127.0.0.1:{}", r.enforcer_port)), "{r:?}");
+    }
+
+    /// The ports tried at another computer are the network's: the hint for an enforcer not found names the first of the
+    /// enforcer's, easynet's 28551 on easynet (never beta's 50051, which easynet doesn't try).
+    #[test]
+    fn another_computers_ports_are_the_networks_own() {
+        let (node, enf) = remote_ports(&network::EASYNET, None);
+        assert_eq!(enf, vec![28551]);
+        assert_eq!(node, vec![28532, 18303, 8532], "each once, in order: the own stack's 28532 is the network's");
+        let (node, _) = remote_ports(&network::BETA, None);
+        assert_eq!(node, vec![18302, 18303, 8532, 38532]);
+        assert_eq!(each_once(vec![5, 3, 5, 1, 3]), vec![5, 3, 1], "the first try kept");
+        let (_, enf) = remote_ports(&network::BETA, None);
+        assert_eq!(enf, vec![50051, 38551]);
+        let (_, enf) = remote_ports(&network::MAINNET, None);
+        assert_eq!(enf, vec![50051]);
+        let (node, enf) = remote_ports(&network::EASYNET, Some(9999));
+        assert_eq!((node, enf), (vec![9999], vec![28551]), "a typed port is the node's; the enforcer's stay");
     }
 
     #[test]

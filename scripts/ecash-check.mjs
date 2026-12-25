@@ -209,7 +209,7 @@ await check("4. Start them only when a start can work", () => {
   assert.equal(m.canStartThem(own({ update: null, snapshot_pending: "s1" })), false);
 });
 await check("4. Settings › Network and Home ask canStartThem", () => {
-  assert.match(src("src/components/NetworkCard.svelte"), /\{#if canStartThem\(own\)\}\s*<button class="secondary" on:click=\{\(\) => run\(stack\.start\)\}/);
+  assert.match(src("src/components/NetworkCard.svelte"), /\{#if canStartThem\(own\)\}\s*<button class="secondary" on:click=\{\(\) => runStack\(stack\.start\)\}/);
   const alert = src("src/components/StackAlert.svelte");
   assert.match(alert, /\$: startable = !!own && canStartThem\(own\);/);
   assert.match(alert, /\{#if startable\}\s*<span class="row-actions">/);
@@ -243,7 +243,7 @@ await check("6. the box's Update stays busy until the update check has answered"
 await check("7. Settings › Network says when its update ends, on setup", () => {
   const card = src("src/components/NetworkCard.svelte");
   assert.match(card, /if \(prog\.error\) error = prog\.error;\s*else \{[\s\S]*?await checkNodeAlerts\(\);[\s\S]*?if \(prog\.done\) dispatch\("stackUpdated"\);\s*\}/);
-  assert.match(src("src/components/NodeSettings.svelte"), /<NetworkCard \{onSetup\} on:stackRemoved on:stackUpdated \/>/);
+  assert.match(src("src/components/NodeSettings.svelte"), /<NetworkCard \{onSetup\} on:stackRemoved on:stackUpdated[^/]*\/>/);
   assert.match(src("src/components/Setup.svelte"), /<NodeSettings\s+part=\{settingsPart\}\s+onSetup\s/);
   assert.match(setup, /on:stackUpdated=\{ecashUpdatedInSettings\}/);
 });
@@ -288,7 +288,7 @@ await check("9. the needs-both hint only beside Stop them, and no Node tab on se
   assert.equal((card.match(/The FreeBank node needs both/g) ?? []).length, 2, "only in the two constants");
   const setupWords = card.match(/const NEEDS_BOTH_SETUP = "([^"]*)";/)?.[1] ?? "";
   assert.ok(setupWords && !setupWords.includes("Node tab"), "setup has no Node tab");
-  assert.match(card, /\{#if own\.node_up \|\| own\.enforcer_up\}\s*<button class="secondary" on:click=\{\(\) => run\(stack\.stop\)\}/, "Stop them's own condition");
+  assert.match(card, /\{#if own\.node_up \|\| own\.enforcer_up\}\s*<button class="secondary" on:click=\{\(\) => runStack\(stack\.stop\)\}/, "Stop them's own condition");
 });
 await check("9. a start that fails leaves nothing to stop: the link says Back", () => {
   const f = body(setup, "async function startNode()");
@@ -298,7 +298,7 @@ await check("9. a start that fails leaves nothing to stop: the link says Back", 
 
 // ---- 10. The eCash node screen, its node found running but due an update: the Update, not Continue.
 await check("10. setup reads the app's own eCash node when it's found running too", () => {
-  const f = body(setup, "async function check(auto = true)");
+  const f = body(setup, "async function look(auto: boolean)");
   // Into the screen at once, or kept back while setup goes on straight after an update (item 15).
   assert.match(f, /\} else if \(next\.found && \$network\.stack\) \{(?:\s*\/\/[^\n]*)*\s*const o = await ownStack\.status\(\)\.catch\(\(\) => null\);\s*if \(held\) held\.own = o;\s*else own = o;/);
   assert.match(setup, /\$: foundDue = !!stack\?\.found && ecashDue\(own\);/);
@@ -337,17 +337,17 @@ await check("11. while it runs, the refused screen says the step and offers Back
   assert.match(s, /^\{:else if screen === "syncing"\}\s*\{#if startedHere \|\| startError\}\s*<button class="link-btn back-link" on:click=\{stopAndGoBack\}/, "Back while the refusal stands");
   assert.match(s, /\{#if ecashWaits\}\s*\{#if ownProg\?\.running\}\s*<p class="hint" data-testid="start-ecash-progress">\{stackStepWords\(ownProg\)\}<\/p>/);
   // The update's own poll ends in check(), which clears the refusal and starts FreeBank's node.
-  assert.match(body(setup, "async function check(auto = true)"), /stopPolling\(\);\s*startError = "";/);
+  assert.match(body(setup, "async function look(auto: boolean)"), /stopPolling\(\);\s*startError = "";/);
 });
 await check("11. Back pressed during the download follows the update and carries on once it's done", () => {
   assert.match(body(setup, "async function stopAndGoBack()"), /await check\(false\);/);
-  const f = body(setup, "async function check(auto = true)");
+  const f = body(setup, "async function look(auto: boolean)");
   assert.match(f, /const ownInstalling = !next\.found && \$network\.stack \? await ownStack\.progress\(\)/);
   assert.match(f, /if \(p\?\.running\) \{\s*ownProg = p;\s*watchOwn\(\);/, "the running update's step, watched to its end");
   assert.match(f, /!next\.found &&\s*ownStack_ &&\s*!ownInstalling\?\.running/, "the old node isn't started meanwhile");
 });
 await check("11. Back pressed while the old pair still stops: the found node's screen follows the update too", () => {
-  const f = body(setup, "async function check(auto = true)");
+  const f = body(setup, "async function look(auto: boolean)");
   const i = f.indexOf("} else if (next.found && $network.stack) {");
   assert.ok(i > 0, "the found branch");
   const found = f.slice(i, f.indexOf("if (!next.found || !auto)", i));
@@ -376,7 +376,7 @@ const stages = src("src/components/StackStages.svelte");
 await check("13. the found node's screen shows the update's steps in place of the checklist while it runs", () => {
   assert.match(
     setup,
-    /\{#if foundDue && own && ownStepsShow && ownProg\}\s*<!--[\s\S]*?-->\s*<StackStages prog=\{ownProg\} testid="found-stack-stages" \/>\s*\{:else if stack\}\s*\{#if advEdited\}/,
+    /\{#if foundDue && own && ownStepsShow && ownProg\}\s*<!--[\s\S]*?-->\s*<StackStages prog=\{ownProg\} testid="found-stack-stages" \/>\s*\{:else if stack && !listOld && \(stack\.found \|\| \(!ownStepsShow && !ownStarting\)\)\}\s*<!--[\s\S]*?-->\s*\{#if advEdited\}/,
   );
   assert.ok(!setup.includes('data-testid="found-stack-progress"'), "not a one-line step beside green dots");
   assert.match(setup, /\$: ownStepsShow = !!ownProg && \(ownProg\.running \|\| \(ownFinishing && ownProg\.done\)\);/);
@@ -422,17 +422,17 @@ await check("15. once the eCash node's update ends, its finished steps stay whil
 await check("15. going on from those steps, the screen keeps them until FreeBank's node starts", () => {
   // v0.7.26: check() read the pair found and the node's status into the screen at once, so the found screen ("eCash
   // node", "One moment…") showed while FreeBank's node started. Read into its own names, kept back while it goes on.
-  const f = body(setup, "async function check(auto = true)");
+  const f = body(setup, "async function look(auto: boolean)");
   assert.match(f, /let held: \{ stack: StackCheck; own\?: StackStatus \| null \} \| null = null;\s*try \{/);
   assert.match(f, /let next = await node\.stackCheck\(\);/);
   assert.match(f, /await ownStack\.start\(\);\s*next = await node\.stackCheck\(\);/);
-  assert.match(f, /if \(ownFinishing && screen === "stack" && next\.found && auto\) held = \{ stack: next \};\s*else stack = next;/);
+  assert.match(f, /if \(ownFinishing && screen === "stack" && next\.found && auto\) held = \{ stack: next \};\s*else setStack\(next\);/);
   assert.match(f, /const o = await ownStack\.status\(\)\.catch\(\(\) => null\);\s*if \(held\) held\.own = o;\s*else own = o;/);
   assert.match(f, /if \(!next\.found \|\| !auto\) \{\s*screen = "stack";\s*\} else \{\s*await proceed\(\);\s*\}/);
   // Taken once it has moved on, or failed (its catch shows the screen again, with what was read).
-  assert.match(f, /\} finally \{\s*if \(held\) \{\s*stack = held\.stack;\s*if \(held\.own !== undefined\) own = held\.own;\s*\}\s*checking = false;\s*\}/);
+  assert.match(f, /\} finally \{\s*if \(held\) \{\s*setStack\(held\.stack\);\s*if \(held\.own !== undefined\) own = held\.own;\s*\}\s*checking = false;\s*\}/);
   // Nothing else in it puts the pair found on the screen first.
-  assert.equal((f.match(/\bstack = /g) ?? []).length, 2, "stack = next, stack = held.stack");
+  assert.equal((f.match(/\bstack = |setStack\(/g) ?? []).length, 2, "setStack(next), setStack(held.stack)");
   assert.ok(!/\bstack\.found\b/.test(f), "decided on next, not the screen's");
 });
 
@@ -452,10 +452,10 @@ await check("16. the screen says what of the app's own eCash side runs", () => {
   // The check it reads follows the node while it syncs, and stays from before only when that check is found.
   assert.match(
     setup,
-    /function watchSyncingOwn\(\) \{[\s\S]*?if \(c\?\.found\) \{\s*stopPolling\(\);\s*check\(\);\s*\} else if \(c\) \{\s*(?:\/\/[^\n]*\s*)*stack = c;\s*\}/,
+    /function watchSyncingOwn\(\) \{[\s\S]*?if \(c\?\.found\) \{\s*stopPolling\(\);\s*check\(\);\s*\} else if \(c\) \{\s*(?:\/\/[^\n]*\s*)*setStack\(c\);\s*\}/,
   );
   const wso = setup.slice(setup.indexOf("function watchSyncingOwn() {"), setup.indexOf("}, 10000);", setup.indexOf("function watchSyncingOwn() {")));
-  assert.equal((wso.match(/stack = /g) ?? []).length, 1, "kept only when it isn't found: check() reads a found one itself");
+  assert.equal((wso.match(/stack = |setStack\(/g) ?? []).length, 1, "kept only when it isn't found: check() reads a found one itself");
   assert.match(
     setup,
     /\$: ownRunning = !\(own\?\.in_use && own\.node_up\)\s*\? null\s*: !own\.enforcer_up\s*\? "node"\s*: stack\?\.enforcer_ok && stack\.l1_behind\s*\? "both"\s*: "up";/,

@@ -4,13 +4,13 @@
   import { network } from "../lib/network";
   import { fmtEcx } from "../lib/amount";
   import { api, type Transaction } from "../lib/api";
-  import { depositArrivingLine, depositsOnWay, getPending, maturity, onWayLine, pendingKey, pendingMoved, type Pending } from "../lib/deposit";
+  import { arrivingLine, depositsOnWay, getPending, maturity, onWayLine, pendingKey, pendingMoved, type Pending } from "../lib/deposit";
   import { depositList, depositRecords } from "../lib/inout";
 
   export let balance: number;
   /** Reads the balance and the list again; quietly: a failure says nothing (App.svelte refresh). */
   export let onRefresh: (quiet?: boolean) => Promise<void>;
-  /** Home's newest transactions (App.svelte's list): they tell whether the coins arriving are all deposits. */
+  /** Home's newest transactions (App.svelte's list): they tell whether the coins arriving are all deposits or refunds. */
   export let transactions: Transaction[] = [];
 
   let refreshing = false;
@@ -52,8 +52,8 @@
     }
   }
   $: onWay = depositsOnWay($depositRecords);
-  // All deposits: a countdown to the last; anything else arriving keeps the line's own words.
-  $: depositsArriving = depositArrivingLine(transactions, pending.immature, $maturity, $network.block_minutes);
+  // All deposits or refunds: a countdown to the last; anything else arriving keeps the line's own words.
+  $: knownArriving = arrivingLine(transactions, pending.immature, $maturity, $network.block_minutes);
   // Read again with each new balance or list too, so the card follows a list that moved first (the deposit's row in
   // the list while the card still said it was on its way).
   $: balance, transactions, loadPending();
@@ -78,7 +78,7 @@
         <div><span class="mono">+{fmtEcx(pending.unconfirmed)} {BASE_TICKER}</span> on its way: waiting for a FreeBank block ({$network.block_wait})</div>
       {/if}
       {#if pending.immature > 0}
-        <div data-testid="arriving"><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> {depositsArriving ?? `arriving: a deposit or new coins, ${$maturity === 1
+        <div data-testid="arriving"><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> {knownArriving ?? `arriving: a deposit or new coins, ${$maturity === 1
           ? "spendable after the next block"
           : $maturity
             ? `spendable within ${$maturity} FreeBank blocks${$maturity === 6 ? ` (${$network.six_blocks_wait})` : ""}`

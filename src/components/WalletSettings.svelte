@@ -318,8 +318,9 @@
     <p class="muted small">This is your main wallet, whichever one the header shows.</p>
   {/if}
   {#if loadError}
-    <!-- Not "Asking…" when it steps aside for the stopped notice (lib/errors.ts toShow): only the heading. -->
-    {#if $toShow(loadError)}<p class="soft-error">{loadError}</p>{/if}
+    <!-- Not "Asking…" when it steps aside for the stopped notice (lib/errors.ts toShow), and not a bare heading: what
+         the card waits for. It reads again once the node answers. -->
+    {#if $toShow(loadError)}<p class="soft-error">{loadError}</p>{:else}<p class="muted small" data-testid="wallet-card-waits">Shows once FreeBank is running.</p>{/if}
   {:else if !info}
     <p class="muted small">Asking your FreeBank node about the wallet…</p>
   {:else}

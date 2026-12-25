@@ -771,7 +771,7 @@
         {#if !isPWA}<PhoneSettings />{/if}
       {:else if settingsPart === "node"}
         {#if localNode}
-          <NodeSettings part="connection" on:removed={onRemoved} on:obliterated={onObliterated} on:stackRemoved={onStackRemoved} />
+          <NodeSettings part="connection" on:removed={onRemoved} on:obliterated={onObliterated} on:stackRemoved={onStackRemoved} on:changed={() => refresh(true)} />
           <EcashLogin />
           <ChangerSettings />
         {:else}

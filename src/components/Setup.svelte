@@ -15,7 +15,7 @@
   import PathText from "./PathText.svelte";
   import StackStages from "./StackStages.svelte";
   import { addSample, sayLeft, secondsLeft, type SyncSample } from "../lib/syncEta";
-  import { blockOf, canStartThem, ecashDue, ecashInPlace, ecashRefused, ecashUpdating, shownError, stackStepWords, startView, updateEcash } from "../lib/ecashFirst";
+  import { blockOf, canStartThem, ecashDue, ecashInPlace, ecashRefused, ecashUpdating, shownError, stackStepWords, startSteps, startView, stopLine, updateEcash, START_STEPS } from "../lib/ecashFirst";
   import { checkNodeAlerts } from "../lib/alerts";
   import {
     friendlyLog,
@@ -27,6 +27,7 @@
     randomTag,
     tagProblem,
     versions,
+    oneAtATime,
     BITWINDOW_URL,
     INSTALL_STAGES,
     checkForUpdate,
@@ -67,6 +68,12 @@
   let stack: StackCheck | null = null;
   /** Advanced holds typed addresses that differ from the saved ones, which the checklist shows. */
   let advEdited = false;
+  /** Advanced on the eCash node screen opens when the eCash node is found (on first show, or once it turns up), and is
+   *  otherwise left as the user has it: each look (check) replaces `stack`, and a save under Advanced looks again, so
+   *  following every replace shut it after each save. */
+  let advOpen = false;
+  $: stackFound = !!stack?.found;
+  $: if (stackFound) advOpen = true;
   let datadir: DatadirCheck | null = null;
   let lockedMessage = "";
   let checking = false;
@@ -165,7 +172,16 @@
 
   // auto: once the eCash node and enforcer are found, go straight on to installing or starting
   // FreeBank. Off when the user came back to look at them.
-  async function check(auto = true) {
+  // One look at a time: two at once each acted on what it had read (an install stopped in Settings, then Back, while
+  // the look after the install still waited on its start), and the later one's screen stood on a state the earlier one
+  // then changed. A call while one runs makes it look once more after it; none starts once setup has gone.
+  let gone = false;
+  onDestroy(() => (gone = true));
+  const lookOnce = oneAtATime(look, () => gone);
+  function check(auto = true): Promise<void> {
+    return lookOnce(auto);
+  }
+  async function look(auto: boolean) {
     checking = true;
     stopPolling();
     startError = "";
@@ -198,11 +214,14 @@
       // installed (this screen was left and opened again): the install starts them itself.
       const ownStack_ = info.settings.stack;
       const ownInstalling = !next.found && $network.stack ? await ownStack.progress().catch(() => null) : null;
+      // Stopped by hand (Stop them, an install stopped there included): a choice, so it waits for Start it or the
+      // install's Continue, as an install's card waits for Install.
       if (
         !next.found &&
         ownStack_ &&
         !ownInstalling?.running &&
-        info.settings.rest === `127.0.0.1:${ownStack_.ports.rpc}`
+        info.settings.rest === `127.0.0.1:${ownStack_.ports.rpc}` &&
+        !(await ownStack.status().catch(() => null))?.held
       ) {
         try {
           await ownStack.start();
@@ -214,11 +233,14 @@
         }
       }
       if (ownFinishing && screen === "stack" && next.found && auto) held = { stack: next };
-      else stack = next;
+      else setStack(next);
       if (!next.found && $network.stack) {
         own = await ownStack.status(true).catch(() => null);
         // An install under way (this screen was left and opened again): its progress again.
         const p = ownInstalling;
+        // This look stopped any watchOwn: steps it last read as running give way to this reading, so they don't keep
+        // the list hidden (an install stopped in Settings, then Back to setup).
+        if (!p?.running && ownProg?.running) ownProg = p;
         if (p?.running) {
           ownProg = p;
           watchOwn();
@@ -239,7 +261,7 @@
         if (p?.running) {
           ownProg = p;
           watchOwn();
-        }
+        } else if (ownProg?.running) ownProg = p;
       }
       if (!next.found || !auto) {
         screen = "stack";
@@ -251,7 +273,7 @@
       screen = "stack";
     } finally {
       if (held) {
-        stack = held.stack;
+        setStack(held.stack);
         if (held.own !== undefined) own = held.own;
       }
       checking = false;
@@ -274,6 +296,13 @@
    *  until setup moves on, in place of the card from before it ran, with its greyed Update. */
   let ownFinishing = false;
   $: ownStepsShow = !!ownProg && (ownProg.running || (ownFinishing && ownProg.done));
+  /** The list's check is from before the eCash node's install or update now running, or just ended: it stays hidden,
+   *  behind the steps, until checked again (setStack), so a state from before is never shown as current. */
+  let listOld = false;
+  function setStack(c: StackCheck) {
+    stack = c;
+    listOld = false;
+  }
   /** The eCash node found running is the app's own, and a newer release of it waits (v0.7.24): its Update, not Continue. */
   $: foundDue = !!stack?.found && ecashDue(own);
   /** The app's own eCash node has a newer release waiting, whether its old node still runs or not: the enforcer won't
@@ -283,6 +312,9 @@
   /** The app's own eCash node is in place, with no update or snapshot waiting (v0.7.25): the set-up card is about it as
    *  it is, running or stopped, no longer about what setting it up does. */
   $: ownSetUp = !!own?.installed && !own.update && !own.snapshot_pending;
+  /** The set-up card offers Start it (the app's own eCash node in place and stopped), so a stop's line names it. */
+  $: ownStartIt =
+    !(ownStepsShow && ownProg) && !ownStarting && !own?.snapshot_pending && !(ownUpdateWaits && own) && !!(own?.installed && canStartThem(own));
   /** What the app's own eCash node and enforcer are doing while setup doesn't find them, for the screen's first words
    *  (v0.7.25). Null when its node isn't running: then "This computer doesn't have them running yet". "node" when its
    *  node runs and its enforcer doesn't (refused while a newer release waits, or not started). "both" when both run and
@@ -344,8 +376,17 @@
     watchOwn();
   }
   function watchOwn() {
+    let step = "";
+    listOld = true;
     poll(async () => {
       ownProg = await ownStack.progress().catch(() => ownProg);
+      // Its ports are saved as "Choose its ports" ends, before the next step begins, and may not be the network's (a
+      // port held by another program): the list and Advanced read the saved settings again at each new step, so they
+      // never name a port it isn't on.
+      if (ownProg && ownProg.stage !== step) {
+        step = ownProg.stage;
+        info = await node.setupInfo().catch(() => info);
+      }
       if (ownProg && !ownProg.running) {
         stopPolling();
         if (ownProg.done) {
@@ -354,7 +395,12 @@
           checkNodeAlerts();
           ownFinishing = true;
           check().finally(() => (ownFinishing = false));
-        } else own = await ownStack.status(true).catch(() => own);
+        } else {
+          own = await ownStack.status(true).catch(() => own);
+          // Stopped or failed: the list comes back checked now (its node may run, or have stopped).
+          const c = await node.stackCheck().catch(() => null);
+          if (c) setStack(c);
+        }
       }
     }, 700);
   }
@@ -367,7 +413,7 @@
         check();
       } else if (c) {
         // The screen's first words follow it (ownRunning): the check from before it started says nothing ran.
-        stack = c;
+        setStack(c);
       }
     }, 10000);
   }
@@ -388,11 +434,22 @@
     await check(false);
   }
 
+  /** Start it pressed: until setup has looked again, the card shows the start's steps from the node's status, read
+   *  every 2 s, not the stopped card with its stop line (the start waits up to 2 minutes for it to catch up). */
+  let ownStarting = false;
   async function startOwn() {
-    await goOn(async () => {
-      await ownStack.start();
-    });
-    await check();
+    ownStarting = true;
+    if (ownProg && !ownProg.running) ownProg = null;
+    const follow = setInterval(async () => (own = await ownStack.status().catch(() => own)), 2000);
+    try {
+      await goOn(async () => {
+        await ownStack.start();
+      });
+      await check();
+    } finally {
+      clearInterval(follow);
+      ownStarting = false;
+    }
   }
 
   // Another computer's eCash node and enforcer (v0.5.1): found by its IP or Tailscale name, used as they are.
@@ -427,8 +484,13 @@
     cancelledNote = "";
     screen = "install";
     // v0.7.11 (ux's FRICTION 4): nothing to decide, so carry straight on with the made-up name; the Node tab offers
-    // Change. The screen stays for an old folder to use or move aside, and after a Cancel.
-    if (go && !problem && (datadir?.kind === "new" || datadir?.kind === "ours")) await startInstall();
+    // Change. The screen stays for an old folder to use or move aside, and after a Cancel. It stays too, waiting for
+    // Install, after "Remove FreeBank" (its card says FreeBank can be installed again whenever you like) and after a save
+    // under Advanced with another folder or before any install (v0.7.27, ux's walk of v0.7.26): the app keeps that in
+    // its settings (install_waits), until an install puts a node in place, so a restart waits too.
+    if (go && !info?.settings.install_waits && !problem && (datadir?.kind === "new" || datadir?.kind === "ours")) {
+      await startInstall();
+    }
   }
 
   // "Continue" on the eCash node screen, and "Back" after a failed install.
@@ -607,7 +669,8 @@
     startError = "";
     cancelledNote = "";
     try {
-      await node.installStart(tag, datadir?.kind === "earlier" ? earlier === "fresh" : moveAside);
+      // The name the card showed ("Move to"), picked when it came up: the move goes there while it is free.
+      await node.installStart(tag, datadir?.kind === "earlier" ? earlier === "fresh" : moveAside, datadir?.away ?? null);
     } catch (e) {
       startError = String(e);
       return;
@@ -699,6 +762,11 @@
   function ecashUpdatedInSettings() {
     if (screen === "stack" && info?.installed) check();
   }
+  // Stop them or Start them there: setup looks again at once (one look at a time), as Back would, without going on by
+  // itself, so the list behind Settings says what runs now, and a FreeBank start that Stop them stopped doesn't wait on.
+  function ecashChangedInSettings() {
+    if (screen === "stack" || screen === "syncing") check(false);
+  }
 
   onMount(() => {
     settingsOpen = false;
@@ -727,6 +795,7 @@
           check();
         }}
         on:stackUpdated={ecashUpdatedInSettings}
+        on:changed={ecashChangedInSettings}
       />
     {/if}
 
@@ -837,6 +906,8 @@
               </div>
               <p class="hint">Stop and delete stops it at once and deletes what it has written so far.</p>
             {/if}
+          {:else if ownStarting && own}
+            <StackStages prog={startSteps(own)} only={START_STEPS} testid="own-stack-starting" />
           {:else if own?.snapshot_pending}
             <p>
               Your eCash node hasn't loaded its snapshot yet. Continue carries on: a download goes on from
@@ -924,7 +995,7 @@
               <button on:click={() => installOwn()} disabled={checking || (blocksElsewhere && !blocksDir.trim())} data-testid="own-stack-install">Install the eCash node</button>
             </div>
           {/if}
-          {#if ownProg?.error}<p class="soft-error">{ownProg.error}</p>{/if}
+          {#if ownProg?.error}<p class="soft-error">{stopLine(ownProg.error, ownStartIt)}</p>{/if}
           {#if ownError}<p class="soft-error" data-testid="own-error">{ownError}</p>{/if}
         </div>
       {/if}
@@ -973,7 +1044,7 @@
               <p class="hint">
                 For FreeBank to reach them, that computer's eCash node needs <code>rest=1</code>, <code>rpcbind=</code> its
                 own address and <code>rpcallowip=</code> this computer's; its enforcer needs <code>--serve-grpc-addr=</code>
-                its address and port 50051. FreeBank tried {remote.tried.join(", ")}.
+                its address and port {remote.enforcer_port}. FreeBank tried {remote.tried.join(", ")}.
               </p>
             {/if}
           {/if}
@@ -1024,7 +1095,9 @@
       <!-- The eCash node's update, step by step, in place of the checklist, whose dots would stay green while it
            stops the old node and enforcer (v0.7.25). -->
       <StackStages prog={ownProg} testid="found-stack-stages" />
-    {:else if stack}
+    {:else if stack && !listOld && (stack.found || (!ownStepsShow && !ownStarting))}
+      <!-- Not while the eCash node's steps show in the set-up card (shown while it isn't found), an install's or Start
+           it's: they say where it is, and this list's "not found" from before would be false once it runs. -->
       {#if advEdited}
         <p class="hint">This list checks the saved addresses. To use the ones typed under Advanced, test them there, then
           press <em>Use these addresses</em>.</p>
@@ -1063,8 +1136,8 @@
     {#if info}
       <AdvancedSettings
         settings={info.settings}
-        defaultDatadir={info.default_datadir}
-        open={!!stack?.found}
+        defaults={info.defaults}
+        bind:open={advOpen}
         on:saved={() => check()}
         on:recheck={() => check(false)}
         on:edited={(e) => (advEdited = e.detail)}
@@ -1081,7 +1154,7 @@
       <button class="secondary" on:click={() => check()} disabled={checking}>Check again</button>
     </div>
     {#if info}
-      <AdvancedSettings settings={info.settings} defaultDatadir={info.default_datadir} open on:saved={() => check()} />
+      <AdvancedSettings settings={info.settings} defaults={info.defaults} open on:saved={() => check()} />
     {/if}
 
   {:else if screen === "install"}
@@ -1170,7 +1243,7 @@
     {#if startError}<p class="soft-error">{startError}</p>{/if}
 
     {#if info}
-      <AdvancedSettings settings={info.settings} defaultDatadir={info.default_datadir} on:saved={() => check()} />
+      <AdvancedSettings settings={info.settings} defaults={info.defaults} on:saved={() => check()} />
     {/if}
 
   {:else if screen === "installing"}
@@ -1205,6 +1278,10 @@
               {/if}
               {#if (state === "active" || state === "done") && install?.note && i === stageIndex && id !== "download"}
                 <span class="stage-note">{install.note}</span>
+              {/if}
+              {#if id === "aside" && state === "done" && install?.moved_to}
+                <!-- Where it really went: the card's "Move to" name, or a fresh one if that was taken by then. -->
+                <span class="stage-note">Moved to <PathText path={install.moved_to} /></span>
               {/if}
             </span>
           </li>
@@ -1314,7 +1391,7 @@
         </div>
       {/if}
       {#if info}
-        <AdvancedSettings settings={info.settings} defaultDatadir={info.default_datadir} on:saved={() => check()} />
+        <AdvancedSettings settings={info.settings} defaults={info.defaults} on:saved={() => check()} />
       {/if}
     {/if}
   {/if}

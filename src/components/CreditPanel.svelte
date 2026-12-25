@@ -102,6 +102,16 @@
   let error = "";
   // What a reading of a segment's lists got: at the top, and aside while the node is away (lib/errors.ts toShow).
   let readError = "";
+  // A segment's Refresh is a click: its reading's failure answers it under its row, as any click's does. A reading the
+  // tab made by itself (opening a segment, the node back) keeps to readError.
+  function reading(click: boolean) {
+    readError = "";
+    if (click) error = "";
+  }
+  function readFailed(e: unknown, click: boolean) {
+    if (click) error = nice(e);
+    else readError = nice(e);
+  }
   // A reading that failed leaves its list as it was, often empty, and "none yet" would then say what nobody could ask.
   // A list says it has none only once a reading of it has worked, and never while the node is away (lib/errors.ts).
   let unread = { notes: false, houses: false, pools: false, bills: false, members: false };
@@ -296,16 +306,16 @@
     }
   }
 
-  async function loadNotes() {
+  async function loadNotes(click = false) {
     notesLoading = true;
-    readError = "";
+    reading(click);
     try {
       notes = await api.listMyNotes().catch(failed("notes"));
       unread.notes = false;
       locked.notes = false;
     } catch (e) {
       if (walletLocked(e)) locked.notes = true;
-      else readError = nice(e);
+      else readFailed(e, click);
     }
     notesLoading = false;
     // The cards' figures move with the notes (the walk, 11-08: a mint confirmed but the card kept its old escrow ratio).
@@ -447,14 +457,14 @@
     return h.mintcapunits > 0 ? Math.min(100, (h.mintedunits / h.mintcapunits) * 100) : 0;
   }
 
-  async function loadHouses() {
+  async function loadHouses(click = false) {
     housesLoading = true;
-    readError = "";
+    reading(click);
     try {
       houses = await api.listHouses().catch(failed("houses"));
       unread.houses = false;
     } catch (e) {
-      readError = nice(e);
+      readFailed(e, click);
     }
     housesLoading = false;
     if ((await detectNoteUnit()) === "mg") loadGold();
@@ -850,9 +860,9 @@
     return v === "" || v === null || Number(v) === 0 ? 0 : notesOut ? A.parse(v) : parseEcx(v);
   }
 
-  async function loadPools() {
+  async function loadPools(click = false) {
     poolsLoading = true;
-    readError = "";
+    reading(click);
     try {
       pools = await api.listPools().catch(failed("pools"));
       unread.pools = false;
@@ -864,7 +874,7 @@
         locked.lp = true;
       }
     } catch (e) {
-      readError = nice(e);
+      readFailed(e, click);
     }
     poolsLoading = false;
   }
@@ -992,16 +1002,16 @@
     return h;
   }
 
-  async function loadBills() {
+  async function loadBills(click = false) {
     billsLoading = true;
-    readError = "";
+    reading(click);
     try {
       bills = await api.listMyBills().catch(failed("bills"));
       unread.bills = false;
       locked.bills = false;
     } catch (e) {
       if (walletLocked(e)) locked.bills = true;
-      else readError = nice(e);
+      else readFailed(e, click);
     }
     billsLoading = false;
   }
@@ -1227,7 +1237,7 @@
       <div class="card">
         <div class="notes-head">
           <h2>My notes</h2>
-          <button class="link-btn" on:click={loadNotes} disabled={notesLoading}>
+          <button class="link-btn" on:click={() => loadNotes(true)} disabled={notesLoading}>
             {notesLoading ? "…" : "Refresh"}
           </button>
         </div>
@@ -1378,7 +1388,7 @@
       <!-- v0.4.8: sell or buy a house's notes through the money changer. Its quotes are in sECX: not on a gram-notes
            chain until they're in grams (v0.7.0). -->
       {#if !locked.notes && $noteUnit !== "mg"}
-        <NoteChanger {notes} on:changed={loadNotes} />
+        <NoteChanger {notes} on:changed={() => loadNotes()} />
       {/if}
 
       {#if houses.length > 0}
@@ -1439,7 +1449,7 @@
       <div class="card">
         <div class="notes-head">
           <h2>Houses</h2>
-          <button class="link-btn" on:click={loadHouses} disabled={housesLoading}>
+          <button class="link-btn" on:click={() => loadHouses(true)} disabled={housesLoading}>
             {housesLoading ? "…" : "Refresh"}
           </button>
         </div>
@@ -1791,7 +1801,7 @@
       <div class="card">
         <div class="notes-head">
           <h2>My pool shares</h2>
-          <button class="link-btn" on:click={loadPools} disabled={poolsLoading}>
+          <button class="link-btn" on:click={() => loadPools(true)} disabled={poolsLoading}>
             {poolsLoading ? "…" : "Refresh"}
           </button>
         </div>
@@ -1824,7 +1834,7 @@
       <div class="card">
         <div class="notes-head">
           <h2>Pools</h2>
-          <button class="link-btn" on:click={loadPools} disabled={poolsLoading}>
+          <button class="link-btn" on:click={() => loadPools(true)} disabled={poolsLoading}>
             {poolsLoading ? "…" : "Refresh"}
           </button>
         </div>
@@ -1959,7 +1969,7 @@
       <div class="card">
         <div class="notes-head">
           <h2>My bills</h2>
-          <button class="link-btn" on:click={loadBills} disabled={billsLoading}>
+          <button class="link-btn" on:click={() => loadBills(true)} disabled={billsLoading}>
             {billsLoading ? "…" : "Refresh"}
           </button>
         </div>

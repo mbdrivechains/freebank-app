@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
-  import { node, type ConnCheck, type Settings } from "../lib/node";
+  import { createEventDispatcher, onMount } from "svelte";
+  import { node, refillAfter, type ConnCheck, type Settings, type SettingsInput } from "../lib/node";
 
   export let settings: Settings;
-  export let defaultDatadir = "";
+  /** This network's own addresses, ports and data folder, for "Defaults" (setup_info, from network.rs). */
+  export let defaults: SettingsInput;
   export let open = false;
   /** Why the fields can't be saved right now (e.g. the node is running); empty when they can. */
   export let lockedReason = "";
@@ -13,11 +14,32 @@
   // addresses differ from the saved ones (the list above shows the saved ones).
   const dispatch = createEventDispatcher<{ saved: Settings; recheck: void; edited: boolean }>();
 
-  let rest = settings.rest;
-  let enforcer = settings.enforcer;
-  let datadir = settings.datadir;
-  let rpcPort = settings.rpc_port;
-  let p2pPort = settings.p2p_port;
+  let rest = "";
+  let enforcer = "";
+  let datadir = "";
+  let rpcPort = 0;
+  let p2pPort = 0;
+  function fill(s: SettingsInput) {
+    rest = s.rest;
+    enforcer = s.enforcer;
+    datadir = s.datadir;
+    rpcPort = s.rpc_port;
+    p2pPort = s.p2p_port;
+  }
+  // The fields as saved: when the form opens, after each save, and when the saved settings change elsewhere while the
+  // form is unedited (the app's own eCash node installed on other ports than the network's, a save in Settings); an
+  // edited form is left as typed. The data folder is then the one FreeBank checks and uses (on easynet, the network's
+  // own folder inside the one typed), as the form shows it when opened later; saving that again keeps it, and with
+  // nothing edited the button goes unlit.
+  let base: SettingsInput = settings;
+  fill(settings);
+  function follow(s: Settings) {
+    const refill = refillAfter({ rest, enforcer, datadir, rpc_port: rpcPort, p2p_port: p2pPort }, base, s);
+    if (refill === null) return;
+    base = s;
+    if (refill) fill(s);
+  }
+  $: follow(settings);
   let saving = false;
   let problem = "";
 
@@ -27,7 +49,11 @@
     datadir !== settings.datadir ||
     Number(rpcPort) !== settings.rpc_port ||
     Number(p2pPort) !== settings.p2p_port;
-  $: dispatch("edited", rest !== settings.rest || enforcer !== settings.enforcer);
+  // Sent once mounted, so a fresh form says it holds nothing typed (sent while it is made, the setup screen isn't listening
+  // yet and would keep an earlier form's answer).
+  let mounted = false;
+  onMount(() => (mounted = true));
+  $: if (mounted) dispatch("edited", rest !== settings.rest || enforcer !== settings.enforcer);
 
   async function save() {
     saving = true;
@@ -41,8 +67,8 @@
         p2p_port: Number(p2pPort),
       });
       settings = s;
-      rest = s.rest;
-      enforcer = s.enforcer;
+      base = s;
+      fill(s);
       dispatch("saved", s);
     } catch (e) {
       problem = String(e);
@@ -74,12 +100,9 @@
   const allOk = (c: ConnCheck[] | null) => !!c && c.length > 0 && c.every((x) => x.ok);
   $: if (rest || enforcer) checks = null;
 
+  // The network's own, as a new install there has them (easynet's on easynet, never beta's); saved only with the button.
   function reset() {
-    rest = "127.0.0.1:18302";
-    enforcer = "127.0.0.1:50051";
-    if (defaultDatadir) datadir = defaultDatadir;
-    rpcPort = 8454;
-    p2pPort = 8455;
+    fill(defaults);
   }
 </script>
 
@@ -88,11 +111,11 @@
   <div class="adv-body">
     <label>
       eCash node REST
-      <input type="text" bind:value={rest} spellcheck="false" placeholder="127.0.0.1:18302" />
+      <input type="text" bind:value={rest} spellcheck="false" placeholder={defaults.rest} />
     </label>
     <label>
       Enforcer
-      <input type="text" bind:value={enforcer} spellcheck="false" placeholder="127.0.0.1:50051" />
+      <input type="text" bind:value={enforcer} spellcheck="false" placeholder={defaults.enforcer} />
     </label>
     <p class="hint">For an eCash node on another computer, connect over a private network or VPN only.</p>
     <div class="test-row">

@@ -157,23 +157,37 @@ export function blocksWait(n: number, pace: [number, number]): string {
   return `usually ${lo} to ${hi} minutes`;
 }
 
+/** The label the app gives a withdrawal's refund address (src-tauri/src/withdraw.rs REFUND_LABEL); deposit_mark.rs
+ *  gives it a refund a block proves too. */
+export const REFUND_LABEL = "withdrawal refund";
+
+/** What is arriving, by how many deposits and refunds. */
+function arrivingNoun(deposits: number, refunds: number): string {
+  const d = deposits === 1 ? "a deposit" : "deposits";
+  if (!refunds) return d;
+  if (!deposits) return refunds === 1 ? "a cancelled withdrawal's refund" : "cancelled withdrawals' refunds";
+  return `${d} and ${refunds === 1 ? "a refund" : "refunds"}`;
+}
+
 /** The balance card's words after the arriving amount when Home's rows show that every immature coin with an amount is
- *  a deposit (an address labelled "sidechain") and together they make the wallet's immature balance: a countdown to the
- *  last of them, N = maturity + 1 - depth (the wallet spends a coinbase output at depth maturity + 1). Null otherwise
- *  (a refund, a won block's fees, or a row outside Home's list): the line keeps its own words. */
-export function depositArrivingLine(
+ *  a deposit (an address labelled "sidechain") or a cancelled withdrawal's refund (REFUND_LABEL), and together they make
+ *  the wallet's immature balance: a countdown to the last of them, N = maturity + 1 - depth (the wallet spends a
+ *  coinbase output at depth maturity + 1). Null otherwise (a won block's fees, or a row outside Home's list): the line
+ *  keeps its own words. */
+export function arrivingLine(
   rows: { category: string; amount: number; label?: string | null; confirmations: number }[],
   immatureSats: number,
   maturity: number | null,
   pace: [number, number],
 ): string | null {
   const young = rows.filter((t) => t.category === "immature" && t.amount > 0);
-  const deposits = young.filter((t) => t.label === "sidechain");
-  const sum = deposits.reduce((s, t) => s + Math.round(t.amount * 1e8), 0);
-  if (deposits.length === 0 || deposits.length !== young.length || sum !== immatureSats) return null;
-  const one = deposits.length === 1;
-  const noun = one ? "a deposit" : "deposits";
+  const deposits = young.filter((t) => t.label === "sidechain").length;
+  const refunds = young.filter((t) => t.label === REFUND_LABEL).length;
+  const sum = young.reduce((s, t) => s + Math.round(t.amount * 1e8), 0);
+  if (young.length === 0 || deposits + refunds !== young.length || sum !== immatureSats) return null;
+  const noun = arrivingNoun(deposits, refunds);
   if (!maturity) return `arriving: ${noun}, not spendable yet`;
-  const n = Math.max(...deposits.map((t) => blocksToSpend(t.confirmations, maturity)));
-  return `arriving: ${noun}, ${one ? "" : "all "}spendable in ${n} more FreeBank block${n === 1 ? "" : "s"} (${blocksWait(n, pace)})`;
+  const n = Math.max(...young.map((t) => blocksToSpend(t.confirmations, maturity)));
+  const each = young.length === 1 ? "" : young.length === 2 && deposits === 1 ? "both " : "all ";
+  return `arriving: ${noun}, ${each}spendable in ${n} more FreeBank block${n === 1 ? "" : "s"} (${blocksWait(n, pace)})`;
 }

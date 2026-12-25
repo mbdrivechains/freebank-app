@@ -22,10 +22,15 @@
 // was read) after its reading failed, or while the node is away. Also if the Node tab's Start or Stop doesn't tell App
 // (whose refresh puts the notice up or takes it down on every other tab), if App doesn't ask every 2 seconds while the
 // node starts after it was away, if the wallets card or the addresses list doesn't read again once the node is back, or
-// if the Node tab's map says the eCash node isn't answering only because FreeBank is stopped. And if a click that needs the node gets no answer
-// while it is stopped: what answers a click (Credit's box under its row, Receive's New address, and every line or box
-// answering a button) never steps aside, says "FreeBank is stopped: start it above first." while the stopped notice
-// with its Start is up and "isn't answering" otherwise, and goes once stale (the notice gone, or the node back).
+// if the Node tab's map says the eCash node isn't answering only because FreeBank is stopped. Likewise if Settings ›
+// Network's Stop them or Start them doesn't tell App (in setup's Settings, setup) once the card's status after it is
+// read, or if the map says the app's own eCash node and enforcer aren't answering when they were stopped by hand
+// ("stopped" then, and "not answering" for one that should answer and doesn't). And if a click that needs the node gets no answer
+// while it is stopped: what answers a click (Credit's box under its row, Credit's Refresh buttons included, Receive's
+// New address, and every line or box answering a button) never steps aside, says "FreeBank is stopped: start it above
+// first." while the stopped notice with its Start is up and "isn't answering" otherwise, and goes once stale (the
+// notice gone, or the node back). Last, if a stopped node's screens say what isn't so or nothing: the wallet card a bare
+// heading (it says it shows once FreeBank is running), the map "stops when you quit", or "Started by" a dash.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -45,6 +50,7 @@ const load = async (file) => {
   return import("data:text/javascript," + encodeURIComponent(out.outputFiles[0].text));
 };
 const n_ = await load("src/lib/node.ts");
+const net = await load("src/lib/network.ts");
 const e_ = await load("src/lib/errors.ts");
 const src = (f) => readFileSync(path.resolve(here, "..", f), "utf8");
 const app = src("src/App.svelte");
@@ -251,7 +257,7 @@ check("an \"isn't answering\" steps aside while the node is away", () => {
   assert.match(src("src/components/SendPanel.svelte"), /\{:else if \$toShow\(feesError\)\}/);
   assert.match(
     src("src/components/WalletSettings.svelte"),
-    /\{#if loadError\}\s*(<!--[^]*?-->\s*)?\{#if \$toShow\(loadError\)\}<p class="soft-error">\{loadError\}<\/p>\{\/if\}\s*\{:else if !info\}/,
+    /\{#if loadError\}\s*(<!--[^]*?-->\s*)?\{#if \$toShow\(loadError\)\}<p class="soft-error">\{loadError\}<\/p>\{:else\}<p class="muted small" data-testid="wallet-card-waits">Shows once FreeBank is running\.<\/p>\{\/if\}\s*\{:else if !info\}/,
     "the wallet card, without falling through to Asking…",
   );
   assert.match(src("src/components/SecuritySettings.svelte"), /\{#if \$security\?\.error && \$toShow\(nice\(\$security\.error\)\)\}/);
@@ -393,16 +399,31 @@ check("a click that needs the node gets an answer while it is stopped", () => {
   assert.match(line, /const stale = \(\) => \{\s*if \(!dialog && message === NOT_ANSWERING\) message = "";\s*\};/);
   assert.match(line, /const a = onNodeBack\(stale\);\s*const b = onNoticeGone\(stale\);/);
   assert.match(line, /\{#if shown\}<svelte:element this=\{inline \? "span" : "p"\} class=\{cls\}/);
-  // Credit: the four readings write readError, never the click's error; the click's box goes under its row.
+  // Credit: the four readings write readError, never the click's error, unless a Refresh asked (a click); the click's
+  // box goes under its row.
   const credit = src("src/components/CreditPanel.svelte");
+  assert.match(credit, /function reading\(click: boolean\) \{\s*readError = "";\s*if \(click\) error = "";\s*\}/);
+  assert.match(credit, /function readFailed\(e: unknown, click: boolean\) \{\s*if \(click\) error = nice\(e\);\s*else readError = nice\(e\);\s*\}/);
   for (const fn of ["loadNotes", "loadHouses", "loadPools", "loadBills"]) {
-    const i = credit.indexOf(`async function ${fn}() {`);
+    const i = credit.indexOf(`async function ${fn}(click = false) {`);
+    assert.ok(i > 0, fn);
     const body = credit.slice(i, credit.indexOf("\n  }\n", i));
-    assert.match(body, /readError = "";/, fn);
-    assert.match(body, /readError = nice\(e\);/, fn);
-    assert.doesNotMatch(body, /(^|[^d])error = /m, `${fn} leaves the click's error alone`);
+    assert.match(body, /^[^\n]*\n\s*\w+Loading = true;\s*reading\(click\);/, fn);
+    assert.match(body, /readFailed\(e, click\);/, fn);
+    assert.doesNotMatch(body, /(^|[^d])error = /m, `${fn} leaves the click's error to readFailed`);
+    // Only its Refresh passes true; every other call (opening, the node back, after an action) is the tab's reading.
+    const calls = [...credit.matchAll(new RegExp(`\\b${fn}\\(([^)]*)\\)`, "g"))].map((m) => m[1]);
+    const refresh = calls.filter((a) => a === "true").length;
+    assert.equal(refresh, fn === "loadPools" ? 2 : 1, `${fn}: its Refresh`);
+    assert.ok(calls.every((a) => a === "true" || a === "" || a === "click = false"), `${fn}: ${calls}`);
+    assert.doesNotMatch(credit, new RegExp(`=\\{${fn}\\}|\\(${fn}\\)`), `${fn} never a handler (its event would read as a click)`);
   }
-  assert.equal((credit.match(/readError = nice\(e\);/g) ?? []).length, 4, "no other reading");
+  for (const [fn, n] of [["loadNotes", 1], ["loadHouses", 1], ["loadPools", 2], ["loadBills", 1]]) {
+    const re = new RegExp(`<button class="link-btn" on:click=\\{\\(\\) => ${fn}\\(true\\)\\} disabled=\\{\\w+Loading\\}>\\s*\\{\\w+Loading \\? "…" : "Refresh"\\}`, "g");
+    assert.equal((credit.match(re) ?? []).length, n, `${fn}'s Refresh`);
+  }
+  assert.equal((credit.match(/"Refresh"/g) ?? []).length, 5, "every Refresh on Credit is one of those");
+  assert.equal((credit.match(/readError = nice\(e\);/g) ?? []).length, 1, "no other reading");
   assert.match(
     credit,
     /\{#if error\}\s*\{#key error\}\s*<div use:placeNear data-testid="credit-error">\s*<Notice kind="error" click message=\{error\} on:dismiss=\{\(\) => \(error = ""\)\} \/>/,
@@ -507,6 +528,58 @@ check("the other tabs follow the Node tab's Start and Stop, and what was read wh
   const det = src("src-tauri/src/node/detect.rs");
   assert.match(det, /async fn get_json\(http: &reqwest::Client, url: &str\) -> Option<serde_json::Value> \{\s*http\.get\(url\)\s*\.timeout\(Duration::from_secs\(6\)\)/);
   assert.match(det, /pub async fn l1_blocks\(http: &reqwest::Client, rest: &str\) -> Option<u64> \{\s*get_json\(http, /);
+});
+
+check("Settings › Network's Stop them and Start them tell App, and setup, at once", () => {
+  // The card's status after them is read first (run), then it tells: Stop them stops the FreeBank node too.
+  const nc = src("src/components/NetworkCard.svelte");
+  assert.match(nc, /async function run\(f: \(\) => Promise<void>\) \{[\s\S]*?await f\(\);[\s\S]*?await load\(\);\s*busy = false;\s*\}/);
+  assert.match(nc, /async function runStack\(f: \(\) => Promise<void>\) \{\s*await run\(f\);\s*dispatch\("changed"\);\s*\}/);
+  assert.match(nc, /createEventDispatcher<\{ stackRemoved: Removed; stackUpdated: null; changed: null \}>\(\)/);
+  assert.match(nc, /on:click=\{\(\) => runStack\(stack\.start\)\} disabled=\{busy\}>Start them<\/button>/);
+  assert.match(nc, /on:click=\{\(\) => runStack\(stack\.stop\)\} disabled=\{busy\}>Stop them<\/button>/);
+  assert.doesNotMatch(nc, /run\(stack\.(start|stop)\)/, "no Start or Stop that doesn't tell");
+  assert.equal((nc.match(/dispatch\("changed"\)/g) ?? []).length, 1);
+  // Passed on by Settings' Network part, to App's quiet refresh (as the Node tab's) and to setup's look.
+  assert.match(src("src/components/NodeSettings.svelte"), /<NetworkCard \{onSetup\} on:stackRemoved on:stackUpdated on:changed \/>/);
+  assert.match(app, /<NodeSettings part="connection"[^\n]* on:changed=\{\(\) => refresh\(true\)\} \/>/);
+  const setup = src("src/components/Setup.svelte");
+  const ns = setup.slice(setup.indexOf("<NodeSettings\n"), setup.indexOf("/>", setup.indexOf("<NodeSettings\n")));
+  assert.match(ns, /\n\s*on:changed=\{ecashChangedInSettings\}\n/);
+  // Setup looks again as Back would (not going on by itself), over its eCash node screen or a FreeBank start.
+  assert.match(setup, /function ecashChangedInSettings\(\) \{\s*if \(screen === "stack" \|\| screen === "syncing"\) check\(false\);\s*\}/);
+});
+
+check("the map's eCash line: stopped by hand is \"stopped\", not \"not answering\"", () => {
+  const own = (held, node_up, enforcer_up) => ({ held, node_up, enforcer_up });
+  assert.equal(net.stoppedByHand(own(true, false, false)), true, "Stop them");
+  assert.equal(net.stoppedByHand(own(false, false, false)), false, "stopped on its own: it should answer");
+  assert.equal(net.stoppedByHand(own(true, true, false)), false, "the node still up");
+  assert.equal(net.stoppedByHand(own(true, false, true)), false, "the enforcer still up");
+  assert.equal(net.stoppedByHand(null), false, "no status proves nothing");
+  // The Node tab asks only for the app's own pair whose blocks it can't read, and hands the map the answer.
+  const nst = src("src/components/NodeStatus.svelte");
+  assert.match(nst, /st = await node\.status\(\);\s*ownStopped = !!st\.own_stack && st\.l1_blocks === null && stoppedByHand\(await stack\.status\(\)\.catch\(\(\) => null\)\);/);
+  assert.match(nst, /<WhatsRunning \{st\} \{external\} \{ownStopped\} \/>/);
+  // The map: blocks when it reads them; else "stopped" alone, stopped by hand; else "not answering", with what quitting does.
+  const map = src("src/components/WhatsRunning.svelte");
+  assert.match(map, /export let ownStopped = false;/);
+  assert.match(map, /\$: ecashLine = l1Up\s*\? `block \$\{st\.l1_blocks\?\.toLocaleString\(\)\} · \$\{ecashAfter\}`\s*: ownStopped\s*\? "stopped"\s*: `not answering · \$\{ecashAfter\}`;/);
+  assert.match(map, /<span>eCash node and enforcer<\/span>\s*<span class="muted small">\{ecashLine\}<\/span>/);
+  assert.match(map, /<span class="muted small">at \{host\(st\.rest\)\} · \{l1Up \? `block \$\{st\.l1_blocks\?\.toLocaleString\(\)\}` : "not answering"\}<\/span>/, "an eCash node elsewhere keeps its line");
+});
+
+check("a stopped node's screens say what is so", () => {
+  // Settings › Wallet's card: what it waits for, not a bare heading (pinned with the readings that step aside above).
+  // The map: a stopped node is "stopped" alone; one that runs or starts says what happens to it when you quit.
+  const map = src("src/components/WhatsRunning.svelte");
+  assert.match(map, /\$: nodeLine = nodeWord === "stopped" \? "stopped" : `\$\{nodeWord\} · \$\{nodeAfter\}`;/);
+  assert.match(map, /<span>FreeBank node<\/span> <span class="muted small">\{nodeLine\}<\/span>/);
+  assert.match(map, /\$: nodeWord =\s*st\.state === "up" \? "running" : st\.state === "warming" \|\| st\.state === "busy" \? "starting" : st\.state === "locked" \? "running" : "stopped";/);
+  // "Started by" isn't there for a stopped node (nobody started it; it said "—").
+  const ns = src("src/components/NodeStatus.svelte");
+  assert.match(ns, /\{#if st\.state !== "down"\}<div>\s*<dt>Started by<\/dt>[\s\S]*?<\/dd>\s*<\/div>\{\/if\}/);
+  assert.equal((ns.match(/<dt>Started by<\/dt>/g) ?? []).length, 1);
 });
 
 console.log(`nodedown: ${n} checks passed`);

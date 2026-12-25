@@ -71,14 +71,42 @@ pub fn seed_tag() -> &'static str {
 /// Marks a datadir this app set up, so it is never moved aside.
 pub const DATADIR_MARK: &str = ".freebank-node";
 
-/// The end of a moved-aside folder's name after "<name>.old-": a unix time, with "-2", "-3"… when
-/// two moves fell in one second (detect.rs `away_path`, recovery `keep_aside`).
+/// The end of a moved-aside folder's name after "<name>.old-" (or "old-chain-") is a move's stamp: the local date
+/// and time YYYYMMDD-HHMMSS (detect.rs `away_path` since v0.7.27, recovery `keep_aside`), or a unix time (older
+/// moves); either with "-2", "-3"… when two moves fell in one second.
 pub fn aside_stamp(rest: &str) -> bool {
-    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    match rest.split_once('-') {
-        Some((t, n)) => digits(t) && digits(n),
-        None => digits(rest),
+    aside_order(rest).is_some()
+}
+
+/// A move's stamp (`aside_stamp`) as a key that sorts the moves in the order they were made: every date and time
+/// after every unix time (the older form), then the time, then the -n.
+pub fn aside_order(rest: &str) -> Option<(bool, u64, u64)> {
+    let parts: Vec<&str> = rest.split('-').collect();
+    if !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
     }
+    let num = |p: &str| p.parse::<u64>().ok();
+    let dated = |d: &str, t: &str| d.len() == 8 && t.len() == 6;
+    match parts.as_slice() {
+        [d, t] if dated(d, t) => Some((true, num(&format!("{d}{t}"))?, 1)),
+        [d, t, n] if dated(d, t) => Some((true, num(&format!("{d}{t}"))?, num(n)?)),
+        [t] => Some((false, num(t)?, 1)),
+        [t, n] => Some((false, num(t)?, num(n)?)),
+        _ => None,
+    }
+}
+/// A file or folder name that marks a wallet or keys: wallet.dat and its copies, wallets/, a seed or a mnemonic,
+/// *.enc, *.key, keys/, a phone's hosted wallet. The clean-ups never delete a folder holding one (restart.rs
+/// `holds_keys`, stack.rs `holds_others_keys`).
+pub fn keyish(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("wallet")
+        || n.starts_with("seed")
+        || n.contains("mnemonic")
+        || n.starts_with("hosted")
+        || n.ends_with(".enc")
+        || n.ends_with(".key")
+        || n == "keys"
 }
 /// What "Delete chain data" removes from the datadir. Houses, bills and pools live under blocks/.
 /// The wallet (wallet.dat or wallets/), freebank.conf and the eCash block-hash cache stay.
@@ -102,11 +130,6 @@ pub fn platform() -> Result<(&'static str, &'static str), String> {
 
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
-}
-
-/// This network's default data folder: freebankd's own on beta (no subfolder), beside it for the others.
-pub fn default_datadir() -> PathBuf {
-    (crate::network::current().datadir)()
 }
 
 /// Settings the user can change under "Advanced", plus what the app has installed.
@@ -164,15 +187,26 @@ pub struct Settings {
     /// The node release whose refused blocks were last checked again (v0.6.11, recheck.rs `after_release`). None: not
     /// yet, for any release this app ran.
     pub tips_checked: Option<String>,
+    /// Setup shows the install card and waits for Install, never installing by itself (v0.7.27). Set by "Remove
+    /// FreeBank" (its card says FreeBank can be installed again whenever you like) and by a save under Advanced that
+    /// changes the data folder or comes before any install, so the card for that folder is seen first. Cleared once an
+    /// install has put a node in place. A first run has it off, so setup carries on there with nothing to decide.
+    pub install_waits: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let n = crate::network::current();
+        Self::on(crate::network::current())
+    }
+}
+
+impl Settings {
+    /// A new install's settings on network `n`: its own addresses, ports and data folder (network.rs).
+    pub fn on(n: &crate::network::Network) -> Self {
         Self {
             rest: n.rest.into(),
             enforcer: n.enforcer.into(),
-            datadir: default_datadir().to_string_lossy().into_owned(),
+            datadir: (n.datadir)().to_string_lossy().into_owned(),
             rpc_port: n.rpc_port,
             p2p_port: n.p2p_port,
             installed_tag: None,
@@ -194,11 +228,16 @@ impl Default for Settings {
             auto_update: false,
             stack: None,
             tips_checked: None,
+            install_waits: false,
         }
     }
-}
 
-impl Settings {
+    /// An install has put this release in place: setup no longer waits for Install.
+    pub fn record_install(&mut self, tag: &str) {
+        self.installed_tag = Some(tag.to_owned());
+        self.install_waits = false;
+    }
+
     /// Every data folder the app created, the one v0.1.1 recorded included, each once.
     pub fn created(&self) -> Vec<String> {
         let mut all = self.datadirs_created.clone();
@@ -278,6 +317,10 @@ pub struct NodeManager {
     /// The eCash chain started again and the old chain's data moved aside at this launch: what the Node tab says
     /// (restart.rs, v0.6.9).
     pub restarted: std::sync::Mutex<Option<String>>,
+    /// The eCash node's REST and enforcer addresses from before a start moved the app's own eCash node to other ports
+    /// (stack.rs), until `stack::follow_move` has dealt with them. Cleared as the FreeBank node starts, just before
+    /// it reads the addresses as saved: so while set, they are the ones the running node was started with.
+    pub moved_from: std::sync::Mutex<Option<(String, String)>>,
 }
 
 /// Holds `NodeManager::activity` for one long operation; clears it when dropped.
@@ -331,6 +374,7 @@ impl NodeManager {
             l1_wait: std::sync::Mutex::new(None),
             l1_wait_end: tokio::sync::Notify::new(),
             restarted: std::sync::Mutex::new(None),
+            moved_from: std::sync::Mutex::new(None),
         };
         mgr.load_chain();
         mgr
@@ -744,12 +788,22 @@ mod tests {
 
     #[test]
     fn aside_stamps() {
-        for ok in ["1727000001", "1727000001-2", "1727000001-10"] {
+        for ok in ["1727000001", "1727000001-2", "1727000001-10", "20261225-215305", "20261225-215305-2"] {
             assert!(aside_stamp(ok), "{}", ok);
         }
-        for bad in ["", "-2", "1727000001-", "1727000001-2-3", "17270x", "1727000001-b"] {
+        for bad in [
+            "", "-2", "1727000001-", "1727000001-2-3", "17270x", "1727000001-b", "20261225-215305-", "20261225-2153-2",
+            "20261225-215305-2-3", "20261225T215305",
+        ] {
             assert!(!aside_stamp(bad), "{}", bad);
         }
+    }
+
+    #[test]
+    fn moves_sort_in_the_order_they_were_made_whichever_form_their_name_has() {
+        let mut stamps = vec!["20261225-215305", "1798195336", "20261225-215305-2", "1727000001-2", "20261224-235959", "1727000001"];
+        stamps.sort_by_key(|s| aside_order(s).unwrap());
+        assert_eq!(stamps, ["1727000001", "1727000001-2", "1798195336", "20261224-235959", "20261225-215305", "20261225-215305-2"]);
     }
 
     #[test]
