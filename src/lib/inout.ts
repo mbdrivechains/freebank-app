@@ -1,6 +1,7 @@
 // In and out (v0.3.0): Deposit at par from the app's eCash wallet (src-tauri/src/ecash/deposit.rs) and Withdraw at
 // par through the peg (src-tauri/src/withdraw.rs). Amounts are integer sats.
 
+import { writable } from "svelte/store";
 import { tauriInvoke } from "./api";
 
 /** What FreeBank keeps of each deposit, for the maker of the block that credits it (freebankd's
@@ -38,6 +39,9 @@ export const depositPrepare = (amount: string | null, max = false) =>
 export const depositConfirm = (id: string, passphrase: string) =>
   tauriInvoke("deposit_confirm", { id, passphrase }) as Promise<string>;
 export const depositList = () => tauriInvoke("deposit_list") as Promise<Deposit[]>;
+/** The last depositList answer, newest first: written by the Deposit panel and by Home's balance card, which shows the
+ *  deposits FreeBank hasn't credited yet. Empty on the phone, which makes no deposits. */
+export const depositRecords = writable<Deposit[]>([]);
 
 export function depositLine(d: Deposit): string {
   switch (d.state) {

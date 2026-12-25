@@ -4,10 +4,13 @@
   // elsewhere, is not offered for now.) Each step after the first can go back one: the
   // install screen to the eCash node, a download can be cancelled, and a node this screen started
   // can be stopped. The header's gear opens Settings here too (`settingsOpen`), so someone stuck in
-  // setup can still delete chain data, remove FreeBank or obliterate.
+  // setup can still delete chain data, remove FreeBank or obliterate. Its index is Settings' own, cut to what setup
+  // has: Connection, About (the app's update and About and legal, which the first-run notice points to), Start over.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import AdvancedSettings from "./AdvancedSettings.svelte";
+  import AppUpdate from "./AppUpdate.svelte";
   import EcashUpdateText from "./EcashUpdateText.svelte";
+  import HelpSettings from "./HelpSettings.svelte";
   import NodeSettings from "./NodeSettings.svelte";
   import PathText from "./PathText.svelte";
   import { addSample, sayLeft, secondsLeft, type SyncSample } from "../lib/syncEta";
@@ -50,6 +53,9 @@
 
   /** Settings shown instead of the setup screens (the header's gear). */
   export let settingsOpen = false;
+  const SETTINGS_PARTS = [["connection", "Connection"], ["about", "About"], ["startover", "Start over"]] as const;
+  /** Which part; the app's update alert opens About. */
+  export let settingsPart: (typeof SETTINGS_PARTS)[number][0] = "connection";
 
   // "stack": the eCash node and enforcer, found or not.
   type Screen = "checking" | "unsupported" | "stack" | "locked" | "install" | "installing" | "syncing";
@@ -215,6 +221,18 @@
           // Installed and catching up (a full sync takes days): look again every few seconds, and go on once it's there.
           watchSyncingOwn();
         }
+      } else if (stack.found && $network.stack) {
+        // Found running, it may still be the app's own older node (left running from before the app's update), whose
+        // newer release waits: FreeBank's start is refused until that is in place, so this screen offers its Update in
+        // place of Continue (v0.7.24, a walk of v0.7.23).
+        own = await ownStack.status().catch(() => null);
+        // That update may be under way already (Back pressed on the start screen just after its Update, while the old
+        // pair still stops): its step again, followed to its end, as when nothing is found.
+        const p = await ownStack.progress().catch(() => null);
+        if (p?.running) {
+          ownProg = p;
+          watchOwn();
+        }
       }
       if (!stack.found || !auto) {
         screen = "stack";
@@ -241,6 +259,12 @@
   // which other programs hold the defaults) and the install's progress.
   let own: StackStatus | null = null;
   let ownProg: StackProgress | null = null;
+  /** The eCash node found running is the app's own, and a newer release of it waits (v0.7.24): its Update, not Continue. */
+  $: foundDue = !!stack?.found && ecashDue(own);
+  /** The app's own eCash node has a newer release waiting, whether its old node still runs or not: the enforcer won't
+   *  start until it's in place, so the set-up card says an update is needed and offers it, never that setup goes on by
+   *  itself. (A snapshot still to load is offered its Continue first.) */
+  $: ownUpdateWaits = !!own?.installed && !!own.update && !own.snapshot_pending;
   // On beta, easynet is offered (beta has closed, v0.6.8; before, as the way that needs no BitWindow). Easynet's own
   // offer of beta went with it.
   $: easynetOffered = $network.id === "beta" && $network.all.some(([id, , offered]) => id === "easynet" && offered);
@@ -272,7 +296,9 @@
   $: diskShort = bigChain && diskFree != null && diskFree < (own?.full_gb ?? 0) * 1e9;
 
   async function installOwn(resume = false) {
-    startError = "";
+    // A start refused because this update waits stays said while the update runs, so the refused screen keeps its step
+    // line and its Back. check() clears it once the update is done and starts FreeBank's node.
+    if (!ecashRefused(startError)) startError = "";
     ownError = "";
     try {
       await ownStack.install(
@@ -471,9 +497,13 @@
         chainBusy = false;
         watchNode();
       } else {
-        chainBusy = false;
         chainUpd = null;
         startError = "";
+        // The box keeps "Updating the FreeBank node…" until the update check has read the new release: until then it
+        // still says the old one runs, and would offer the update just done (v0.7.24, a walk of v0.7.23). This read
+        // takes the latest release as last fetched, so it answers at once, as the Node tab's does after its update.
+        await checkForUpdate();
+        chainBusy = false;
         // The footer's "… available" goes once the new node runs (v0.7.11, ux's FRICTION 44).
         checkForUpdate(true);
         // The update starts the new node itself when the old one ran or its chain refused it. Otherwise this screen
@@ -496,6 +526,9 @@
       await node.start();
     } catch (e) {
       startError = String(e);
+      // A start that fails has started nothing (it fails before the node's process is made, or making it fails), so
+      // going back has nothing to stop: the link says "← Back", not "← Stop FreeBank and go back" (v0.7.24).
+      startedHere = false;
     } finally {
       clearInterval(said);
       startWords = "";
@@ -624,6 +657,13 @@
     if (wasOpen && !open && !["installing", "syncing", "checking"].includes(screen)) check(ecashDue(own));
     wasOpen = open;
   }
+  // The eCash node's update, or a snapshot's Continue, done in Settings › Network while Settings is open over the eCash
+  // node screen: setup carries on at once, as after that screen's own Update, and FreeBank's node starts (v0.7.24, ux's
+  // walk of v0.7.23, who waited 2 minutes for "Back to setup"). Only an installed FreeBank: an install waits for setup.
+  // A refused start's screen starts it by itself (watchNode). Setup still waits for Back before it goes on to Home.
+  function ecashUpdatedInSettings() {
+    if (screen === "stack" && info?.installed) check();
+  }
 
   onMount(() => {
     settingsOpen = false;
@@ -634,14 +674,26 @@
 <div class="setup">
   {#if settingsOpen}
     <button class="link-btn back-link" on:click={() => (settingsOpen = false)}>← Back to setup</button>
-    <NodeSettings
-      on:removed
-      on:obliterated
-      on:stackRemoved={() => {
-        settingsOpen = false;
-        check();
-      }}
-    />
+    <nav class="segments settings-index three" aria-label="Settings">
+      {#each SETTINGS_PARTS as [p, label]}
+        <button class:active={settingsPart === p} class:danger-text={p === "startover"} on:click={() => (settingsPart = p)}>{label}</button>
+      {/each}
+    </nav>
+    {#if settingsPart === "about"}
+      <AppUpdate /><HelpSettings />
+    {:else}
+      <NodeSettings
+        part={settingsPart}
+        onSetup
+        on:removed
+        on:obliterated
+        on:stackRemoved={() => {
+          settingsOpen = false;
+          check();
+        }}
+        on:stackUpdated={ecashUpdatedInSettings}
+      />
+    {/if}
 
   {:else if screen === "checking"}
     <div class="hero">
@@ -662,7 +714,12 @@
     </div>
 
   {:else if screen === "stack"}
-    {#if stack?.found}
+    {#if foundDue && own}
+      <div class="hero left">
+        <h2>Update needed</h2>
+        <p class="lede" data-testid="found-stack-update"><EcashUpdateText {own} /></p>
+      </div>
+    {:else if stack?.found}
       <div class="hero left">
         <h2>eCash node</h2>
         <p class="lede">
@@ -705,8 +762,10 @@
       <div class="setup-cards">
       {#if $network.stack && !$network.closed}
         <div class="card steps" data-testid="own-stack">
-          <h3>{bigChain ? `Let FreeBank run an eCash node` : "Let FreeBank set it up"}</h3>
-          {#if bigChain}
+          <h3>{ownUpdateWaits ? "Update needed" : bigChain ? `Let FreeBank run an eCash node` : "Let FreeBank set it up"}</h3>
+          {#if ownUpdateWaits}
+            <!-- The update's own words below say what it does. -->
+          {:else if bigChain}
             <p>
               FreeBank downloads an eCash node and its enforcer (about 105 MB), checks them against the hashes it
               knows, and runs them for you. The whole chain comes to about {own?.full_gb} GB.
@@ -748,8 +807,9 @@
               <button on:click={() => installOwn(true)} disabled={checking} data-testid="own-stack-continue">Continue</button>
               <button class="secondary danger-text" on:click={removeOwn} disabled={removing || checking}>{removing ? "Stopping…" : "Stop and delete"}</button>
             </div>
-          {:else if own?.installed && own.update && !own.node_up}
-            <!-- A newer release pinned (v0.6.7): this one doesn't start, so Update is the way on. -->
+          {:else if ownUpdateWaits && own}
+            <!-- A newer release pinned (v0.6.7): this one doesn't start, so Update is the way on. Its old node still
+                 running (left from before) doesn't change that: its enforcer is refused until the update. -->
             <p data-testid="own-stack-update"><EcashUpdateText {own} /></p>
             <div class="row-actions">
               <button on:click={() => installOwn(true)} disabled={checking} data-testid="own-stack-update-go">Update to {own.update}</button>
@@ -935,7 +995,18 @@
         </div>
       </div>
     {/if}
-    {#if stack?.found}
+    {#if foundDue && own}
+      <!-- Continue would only be refused: the Update is the way on, then setup carries on (watchOwn). -->
+      {#if ownProg?.running}
+        <p class="hint" data-testid="found-stack-progress">{stackStepWords(ownProg)}</p>
+      {:else}
+        <div class="row-actions">
+          <button on:click={() => installOwn(true)} disabled={checking} data-testid="found-stack-update-go">Update to {own.update}</button>
+        </div>
+      {/if}
+      {#if ownProg?.error}<p class="soft-error">{ownProg.error}</p>{/if}
+      {#if ownError}<p class="soft-error">{ownError}</p>{/if}
+    {:else if stack?.found}
       <div class="row-actions">
         <button on:click={() => goOn(proceed)} disabled={checking}>
           {checking ? "One moment…" : "Continue"}
@@ -1175,7 +1246,7 @@
       <p class={shownError(chainUpdError) ? "soft-error" : "hint"} data-testid="box-update-progress">
         {shownError(chainUpdError) || ($ecashUpdating ? `Updating the eCash node to ${$ecashUpdating}…` : `Updating the FreeBank node${$update?.latest ? ` to ${$update.latest}` : ""}…`)}
       </p>
-      {#if $ecashUpdating && ownProg?.running}<p class="hint">{stackStepWords(ownProg)}</p>{/if}
+      <!-- The eCash node's step shows in the red box above (v0.7.24), on this screen and the eCash node screen alike. -->
     {/if}
 
     {#if startError && startShows === "starting"}
@@ -1204,6 +1275,11 @@
 </div>
 
 <style>
+  /* Setup's Settings: three parts, one row. */
+  nav.settings-index.three {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
   /* v0.5.1: beta's own node and another computer's. */
   .start-from {
     border: 0;

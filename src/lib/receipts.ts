@@ -14,6 +14,45 @@ import { network } from "./network";
 /** A transaction counts as Confirmed at this many confirmations, on Home and on receipts. */
 export const CONFIRMED_AT = 3;
 
+/** Whether a transaction counts as Confirmed: CONFIRMED_AT confirmations, and for coins a block pays that can't be
+ *  spent yet (a deposit, a refund or a won block's fees, still immature) not before they can; until then the count
+ *  shows beside "Spendable after N more blocks". */
+export function isConfirmed(confirmations: number, immature: boolean): boolean {
+  return confirmations >= CONFIRMED_AT && !immature;
+}
+
+/** What a wallet transaction is, as Home's and History's rows name it: FreeBank credits a deposit from eCash and a
+ *  cancelled withdrawal's refund in a block's coinbase, told apart from a won block's fees by the address's label. */
+export type CoinKind = "sent" | "received" | "deposit" | "refund" | "won";
+
+export function coinKind(category: string | undefined, amount: number, label?: string): CoinKind {
+  const coinbase = category === "generate" || category === "immature" || category === "orphan";
+  if (coinbase && amount > 0 && label === "sidechain") return "deposit";
+  if (coinbase && amount > 0 && label === "withdrawal refund") return "refund";
+  if (coinbase) return "won";
+  return category === "receive" ? "received" : "sent";
+}
+
+/** Which way a receipt's coins went. Every receipt this app makes itself is "sent" (a move to this wallet's own
+ *  addresses too: this wallet sent it and paid its fee); History's details open received ones and won blocks. */
+export type ReceiptWay = "sent" | "received" | "won";
+
+export function receiptWay(kind: CoinKind): ReceiptWay {
+  return kind === "sent" ? "sent" : kind === "won" ? "won" : "received";
+}
+
+/** The receipt's mark: ✓ once confirmed, ! when replaced or not in this wallet, else the row's own (↑, ↓ or ★). */
+export function receiptMark(way: ReceiptWay, confirmed: boolean, trouble: boolean): string {
+  if (confirmed) return "✓";
+  if (trouble) return "!";
+  return way === "sent" ? "↑" : way === "won" ? "★" : "↓";
+}
+
+/** The verb of the receipt's first step and of "… 5 min ago". */
+export function receiptVerb(way: ReceiptWay): "sent" | "received" {
+  return way === "sent" ? "sent" : "received";
+}
+
 /** The transaction on this network's FreeBank explorer; null on a network without one (easynet, v0.5.0). */
 export function explorerTxUrl(txid: string): string | null {
   const e = get(network).explorer;
@@ -44,7 +83,7 @@ export interface TxStatus {
   txid: string;
   /** 0 while unconfirmed (and when replaced) */
   confirmations: number;
-  /** confirmations >= CONFIRMED_AT */
+  /** isConfirmed: CONFIRMED_AT confirmations, and spendable if a block paid it */
   confirmed: boolean;
   /** A conflicting transaction confirmed instead (gettransaction's confirmations < 0). */
   replaced: boolean;

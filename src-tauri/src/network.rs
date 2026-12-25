@@ -115,6 +115,9 @@ pub struct Network {
     /// How long 6 FreeBank blocks take, in words: a deposit's wait before it can be spent, from node v1.2.11 (ux's note
     /// on v0.7.22 candidate 6: a newcomer can't turn 6 blocks into a wait).
     pub six_blocks_wait: &'static str,
+    /// The same pace as minutes a FreeBank block takes, least to most (equal: about that long): Home's countdown to a
+    /// deposit's spendable block turns N blocks into words from it, so that 6 reads as six_blocks_wait.
+    pub block_minutes: (u32, u32),
     /// Offered by the network switch (mainnet: from fork day).
     pub ready: bool,
     /// FreeBank's own chain runs on this network. False: only the eCash wallet works (v0.7.5, eCash's mainnet while FreeBank
@@ -206,6 +209,7 @@ pub static BETA: Network = Network {
     l1: "eCash beta",
     block_wait: "about ten minutes",
     six_blocks_wait: "about an hour",
+    block_minutes: (10, 10),
     ready: true,
     freebank_on: true,
     closed: Some("26 October 2026"),
@@ -350,6 +354,7 @@ pub static EASYNET: Network = Network {
     l1: "easynet",
     block_wait: "usually 10 to 40 minutes",
     six_blocks_wait: "usually 1 to 4 hours",
+    block_minutes: (10, 40),
     ready: true,
     freebank_on: true,
     closed: None,
@@ -394,6 +399,7 @@ pub static MAINNET: Network = Network {
     l1: "eCash",
     block_wait: "about ten minutes",
     six_blocks_wait: "about an hour",
+    block_minutes: (10, 10),
     // v0.7.5: offered, with only the eCash wallet working while FreeBank isn't open on eCash's mainnet.
     ready: true,
     freebank_on: false,
@@ -778,6 +784,8 @@ pub struct Info {
     pub block_wait: &'static str,
     /// How long 6 FreeBank blocks take, in words (a deposit's wait from node v1.2.11).
     pub six_blocks_wait: &'static str,
+    /// Minutes a FreeBank block takes, least to most: `[10, 40]` on easynet, `[10, 10]` where it is about ten.
+    pub block_minutes: (u32, u32),
     pub explorer: Option<&'static str>,
     /// The network has a faucet (`faucet_ask`).
     pub faucet: bool,
@@ -804,6 +812,7 @@ fn info_for(n: &'static Network) -> Info {
         l1: n.l1,
         block_wait: n.block_wait,
         six_blocks_wait: n.six_blocks_wait,
+        block_minutes: n.block_minutes,
         explorer: n.explorer,
         faucet: n.faucet.is_some(),
         stack: n.stack.is_some(),

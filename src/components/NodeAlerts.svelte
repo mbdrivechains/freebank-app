@@ -8,7 +8,7 @@
   import { appUpdate } from "../lib/appUpdate";
   import { network, stack } from "../lib/network";
   import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
-  import { ecashDue, ecashUpdating } from "../lib/ecashFirst";
+  import { ecashDue, ecashProgress, ecashUpdating, stackStepWords } from "../lib/ecashFirst";
 
   /** On the setup screen, whose own card offers the eCash node's update with its button (v0.7.19). */
   export let onSetup = false;
@@ -59,6 +59,9 @@
     ecashTag = ecashDue(own) ? own.update : null;
   }
   $: both = behind && !!ecashTag;
+  /** While the eCash node's update runs as the first of both: the step it's on, and the block count while it catches up
+   *  (v0.7.24, ux's walk of v0.7.23: the set-up card that lists the steps can be below the fold). */
+  $: ecashStep = $ecashUpdating ? stackStepWords($ecashProgress) : "";
   // Its own quiet or stalled alert would only repeat the left-behind words (and "no peers to hear of newer ones").
   // On the setup screen its card offers the eCash node's update itself, and with both due the box's Update does it.
   $: shownAlerts = (behind
@@ -91,6 +94,7 @@
       {#if $update?.available}
         <p><button on:click={() => dispatch("open", "node-update")} disabled={$nodeUpdating || !!$ecashUpdating} data-testid="node-left-behind-update">{$ecashUpdating ? "Updating the eCash node…" : $nodeUpdating ? "Updating the FreeBank node…" : both ? "Update both nodes" : `Update the FreeBank node to ${$update.latest}`}</button></p>
       {/if}
+      {#if ecashStep}<p class="hint" data-testid="node-left-behind-step">{ecashStep}</p>{/if}
     {/if}
     {#each shownAlerts as a}
       <p class="alert-title"><strong>{title(a)}</strong></p>

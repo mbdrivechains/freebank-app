@@ -264,7 +264,9 @@ fn now() -> u64 {
 }
 
 /// The old chain's data into a folder beside the data folder (`<folder>.old-<time>`), or inside it (`old-chain-<time>`)
-/// when the data folder is a disk of its own: a move is a rename, which can't cross disks.
+/// when the data folder is a disk of its own, so that each move is a rename. Where one can't be (another device), it
+/// is a copy, then the original's removal. All of it moves or none: on a failure what moved comes back, and the folder
+/// made for it goes.
 fn move_aside(datadir: &Path) -> Result<PathBuf, String> {
     let real = datadir.canonicalize().map_err(|e| format!("{}: {}", datadir.display(), e))?;
     let away = if same_disk_as_parent(&real) {
@@ -273,11 +275,15 @@ fn move_aside(datadir: &Path) -> Result<PathBuf, String> {
         real.join(format!("old-chain-{}", now()))
     };
     std::fs::create_dir(&away).map_err(|e| format!("{}: {}", away.display(), e))?;
-    for name in CHAIN_DATA.iter().chain(OLD_CHAIN_TOO) {
-        let from = real.join(name);
-        if std::fs::symlink_metadata(&from).is_ok() {
-            std::fs::rename(&from, away.join(name)).map_err(|e| format!("{}: {}", from.display(), e))?;
-        }
+    let moves: Vec<(PathBuf, PathBuf)> = CHAIN_DATA
+        .iter()
+        .chain(OLD_CHAIN_TOO)
+        .map(|name| (real.join(name), away.join(name)))
+        .filter(|(from, _)| std::fs::symlink_metadata(from).is_ok())
+        .collect();
+    if let Err(e) = crate::fsmove::move_all(&moves) {
+        let _ = std::fs::remove_dir(&away);
+        return Err(e.to_string());
     }
     Ok(away)
 }

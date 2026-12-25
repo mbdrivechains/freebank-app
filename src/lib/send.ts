@@ -17,7 +17,7 @@ import { writable } from "svelte/store";
 import { api, tauriInvoke, type Transaction, type WalletTx } from "./api";
 import { fmtEcx, SATS_PER_ECX } from "./amount";
 import { BASE_TICKER } from "./brand";
-import type { ReceiptRow } from "./receipts";
+import { coinKind, receiptWay, type ReceiptRow, type ReceiptWay } from "./receipts";
 
 export type Speed = "next" | "hour" | "cheap";
 
@@ -312,12 +312,15 @@ export interface TxView {
   rows: ReceiptRow[];
   /** Why an unconfirmed send made elsewhere can't be sped up ("" when it can, or isn't a send). */
   note: string;
+  /** Its receipt's mark and verb: as the row's (↑ sent, ↓ received, ★ a won block). */
+  way: ReceiptWay;
 }
 
 interface TxDetail {
   category?: string;
   address?: string;
   amount?: number;
+  label?: string;
 }
 
 const sats = (ecx: unknown): number => Math.round(Number(ecx) * SATS_PER_ECX);
@@ -329,6 +332,7 @@ export function describeTx(t: WalletTx, log: SendLogEntry[]): TxView {
   const rows: ReceiptRow[] = [];
   let what: string;
   let note = "";
+  let way: ReceiptWay = "sent";
   if (sent || Number(t.amount) < 0) {
     const amount = entry ? entry.amount : Math.abs(sats(sent?.amount ?? t.amount));
     const to = entry?.address ?? sent?.address ?? "";
@@ -346,6 +350,8 @@ export function describeTx(t: WalletTx, log: SendLogEntry[]): TxView {
   } else {
     const got = details.find((d) => d.category === "receive" || d.category === "generate" || d.category === "immature");
     const amount = sats(got?.amount ?? t.amount);
+    const kind = got ?? details.find((d) => d.category === "orphan");
+    way = receiptWay(coinKind(kind?.category ?? "receive", Number(kind?.amount ?? t.amount), kind?.label));
     what = `Received ${ecxText(amount)}`;
     rows.push({ label: "Amount", value: ecxText(amount) });
     if (got?.address) rows.push({ label: "At", value: got.address, mono: true });
@@ -355,5 +361,5 @@ export function describeTx(t: WalletTx, log: SendLogEntry[]): TxView {
   if (replaces) rows.push({ label: "Replaced", value: replaces, mono: true });
   if (replacedBy) rows.push({ label: "Replaced by", value: replacedBy, mono: true });
   const time = Number(t.time) || Number(t.timereceived) || 0;
-  return { txid: t.txid, what, sentAt: time ? time * 1000 : Date.now(), rows, note };
+  return { txid: t.txid, what, sentAt: time ? time * 1000 : Date.now(), rows, note, way };
 }

@@ -3,10 +3,14 @@
   import { BASE_TICKER } from "../lib/brand";
   import { network } from "../lib/network";
   import { fmtEcx } from "../lib/amount";
-  import { getPending, maturity, type Pending } from "../lib/deposit";
+  import { api, type Transaction } from "../lib/api";
+  import { depositArrivingLine, depositsOnWay, getPending, maturity, onWayLine, type Pending } from "../lib/deposit";
+  import { depositList, depositRecords } from "../lib/inout";
 
   export let balance: number;
   export let onRefresh: () => Promise<void>;
+  /** Home's newest transactions (App.svelte's list): they tell whether the coins arriving are all deposits. */
+  export let transactions: Transaction[] = [];
 
   let refreshing = false;
 
@@ -31,7 +35,18 @@
     } catch {
       // A busy or restarting node: keep the last answer.
     }
+    // The deposits made in this app (desktop only): one FreeBank hasn't credited yet shows from the moment it is made.
+    if (!api.isPWA()) {
+      try {
+        depositRecords.set(await depositList());
+      } catch {
+        // as above
+      }
+    }
   }
+  $: onWay = depositsOnWay($depositRecords);
+  // All deposits: a countdown to the last; anything else arriving keeps the line's own words.
+  $: depositsArriving = depositArrivingLine(transactions, pending.immature, $maturity, $network.block_minutes);
   $: balance, loadPending();
   const timer = setInterval(loadPending, 15000);
   onDestroy(() => clearInterval(timer));
@@ -45,17 +60,20 @@
   <div class="balance-amount" title="{full} {BASE_TICKER}">
     <span class="value">{main}<span class="rest">{rest}</span></span><span class="unit">{BASE_TICKER}</span>
   </div>
-  {#if pending.unconfirmed > 0 || pending.immature > 0}
+  {#if onWay.length || pending.unconfirmed > 0 || pending.immature > 0}
     <div class="pending">
+      {#each onWay as d (d.txid)}
+        <div data-testid="deposit-on-way"><span class="mono">+{fmtEcx(d.sats)} {BASE_TICKER}</span> {onWayLine(d, $network.block_wait)}</div>
+      {/each}
       {#if pending.unconfirmed > 0}
         <div><span class="mono">+{fmtEcx(pending.unconfirmed)} {BASE_TICKER}</span> on its way: waiting for a FreeBank block ({$network.block_wait})</div>
       {/if}
       {#if pending.immature > 0}
-        <div><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> arriving: a deposit or new coins, {$maturity === 1
+        <div data-testid="arriving"><span class="mono">+{fmtEcx(pending.immature)} {BASE_TICKER}</span> {depositsArriving ?? `arriving: a deposit or new coins, ${$maturity === 1
           ? "spendable after the next block"
           : $maturity
             ? `spendable within ${$maturity} FreeBank blocks${$maturity === 6 ? ` (${$network.six_blocks_wait})` : ""}`
-            : "not spendable yet"}</div>
+            : "not spendable yet"}`}</div>
       {/if}
     </div>
   {/if}

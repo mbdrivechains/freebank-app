@@ -4,6 +4,7 @@
 
 import { writable } from "svelte/store";
 import { fbCall } from "./api";
+import { FREEBANK_DEPOSIT_FEE, type Deposit } from "./inout";
 import { sha256Hex } from "./sha256";
 
 /** FreeBank's sidechain slot (freebankd's THIS_SIDECHAIN). */
@@ -101,4 +102,67 @@ export function blocksToSpend(confirmations: number, m: number): number {
 /** "after the next block", "after 6 more blocks". */
 export function afterBlocks(n: number): string {
   return n <= 1 ? "after the next block" : `after ${n} more blocks`;
+}
+
+/** Under coins a block paid that can't be spent yet, on their row and their receipt: "Spendable after 4 more blocks",
+ *  or "Not spendable yet" while the node's maturity is unknown (m null). */
+export function spendableLine(confirmations: number, m: number | null): string {
+  return m ? `Spendable ${afterBlocks(blocksToSpend(confirmations, m))}` : "Not spendable yet";
+}
+
+/** A deposit made in this app that FreeBank hasn't credited yet, as Home's balance card shows it: what FreeBank will
+ *  credit (the deposit less its fee, so the figure is the one "arriving" shows next), and whether it is in an eCash
+ *  block yet. */
+export interface DepositOnWay {
+  txid: string;
+  sats: number;
+  inBlock: boolean;
+}
+
+export function depositsOnWay(list: Deposit[]): DepositOnWay[] {
+  return list
+    .filter((d) => d.state === "signed" || d.state === "sent" || d.state === "confirmed")
+    .map((d) => ({ txid: d.txid, sats: Math.max(0, d.sats - FREEBANK_DEPOSIT_FEE), inBlock: d.state === "confirmed" }));
+}
+
+/** The balance card's words after a deposit's amount. `blockWait`: the network's wait for a FreeBank block. */
+export function onWayLine(d: DepositOnWay, blockWait: string): string {
+  return d.inBlock
+    ? `deposit on its way: in an eCash block, waiting for a FreeBank block (${blockWait})`
+    : "deposit on its way: waiting for an eCash block, then a FreeBank block";
+}
+
+/** How long `n` FreeBank blocks take, in words, from the network's minutes a block (`pace`, least to most). A range is
+ *  "usually" and its ends: in hours when both are whole hours ("usually 1 to 4 hours"), minutes to hours when only the
+ *  top is, from 2 ("usually 30 minutes to 2 hours"), else minutes ("usually 20 to 80 minutes"). Equal ends are "about":
+ *  "about an hour", "about 2 hours", "about 20 minutes". So 6 blocks read as the network's six_blocks_wait. */
+export function blocksWait(n: number, pace: [number, number]): string {
+  const lo = n * pace[0];
+  const hi = n * pace[1];
+  const hours = (m: number) => m % 60 === 0;
+  if (lo === hi) return lo === 60 ? "about an hour" : hours(lo) ? `about ${lo / 60} hours` : `about ${lo} minutes`;
+  if (hours(lo) && hours(hi)) return `usually ${lo / 60} to ${hi / 60} hours`;
+  if (hours(hi) && hi >= 120) return `usually ${lo} minutes to ${hi / 60} hours`;
+  return `usually ${lo} to ${hi} minutes`;
+}
+
+/** The balance card's words after the arriving amount when Home's rows show that every immature coin with an amount is
+ *  a deposit (an address labelled "sidechain") and together they make the wallet's immature balance: a countdown to the
+ *  last of them, N = maturity + 1 - depth (the wallet spends a coinbase output at depth maturity + 1). Null otherwise
+ *  (a refund, a won block's fees, or a row outside Home's list): the line keeps its own words. */
+export function depositArrivingLine(
+  rows: { category: string; amount: number; label?: string | null; confirmations: number }[],
+  immatureSats: number,
+  maturity: number | null,
+  pace: [number, number],
+): string | null {
+  const young = rows.filter((t) => t.category === "immature" && t.amount > 0);
+  const deposits = young.filter((t) => t.label === "sidechain");
+  const sum = deposits.reduce((s, t) => s + Math.round(t.amount * 1e8), 0);
+  if (deposits.length === 0 || deposits.length !== young.length || sum !== immatureSats) return null;
+  const one = deposits.length === 1;
+  const noun = one ? "a deposit" : "deposits";
+  if (!maturity) return `arriving: ${noun}, not spendable yet`;
+  const n = Math.max(...deposits.map((t) => blocksToSpend(t.confirmations, maturity)));
+  return `arriving: ${noun}, ${one ? "" : "all "}spendable in ${n} more FreeBank block${n === 1 ? "" : "s"} (${blocksWait(n, pace)})`;
 }

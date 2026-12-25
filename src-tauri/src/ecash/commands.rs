@@ -1017,7 +1017,6 @@ pub struct DepositView {
 /// How long a "failed" deposit is still looked for among FreeBank's credits: its txid can be changed by anyone who
 /// relays it (the treasury input carries no signature), so a deposit seen as conflicted may still be credited
 /// (security review L3).
-const FAILED_WATCH_SECS: u64 = 3 * 86_400;
 
 /// The deposits FreeBank made, newest first, each followed: sent again if it may not have gone out, failed when it
 /// can't confirm, its eCash confirmations, and whether FreeBank has credited it.
@@ -1028,18 +1027,21 @@ pub async fn deposit_list(
 ) -> Result<Vec<DepositView>, String> {
     let _g = DEPOSIT_FILE.lock().await;
     let mut all = deposit::load(&mgr.app_dir)?;
-    let ready = ready(&mgr).await.ok();
+    // The eCash wallet is asked only while a deposit waits for it: Home's balance card reads this list every 15 s.
+    let ready = if all.iter().any(|r| r.state == "signed" || r.state == "sent") { ready(&mgr).await.ok() } else { None };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut changed = false;
     let mut views = Vec::new();
     for rec in all.iter_mut() {
         let mut confirmations = 0;
+        let mut answered = false;
         if let Some((c, r)) = &ready {
             if rec.state == "signed" || rec.state == "sent" {
                 let t = c.wallet(&r.main_name).call_typed("gettransaction", vec![serde_json::json!(rec.txid), serde_json::json!(true)]).await;
                 match t {
                     Ok(t) => {
                         confirmations = t["confirmations"].as_i64().unwrap_or(0);
+                        answered = true;
                         if rec.state == "signed" {
                             rec.state = "sent".into();
                             changed = true;
@@ -1074,8 +1076,7 @@ pub async fn deposit_list(
                 }
             }
         }
-        let watch = rec.state == "sent" && confirmations > 0 || rec.state == "failed" && now.saturating_sub(rec.time) < FAILED_WATCH_SECS;
-        if watch {
+        if deposit::watch_for_credit(&rec.state, confirmations, answered, now.saturating_sub(rec.time)) {
             let mut fb = client.lock().await;
             let args = vec![serde_json::json!("*"), serde_json::json!(1000)];
             let got = match &rec.fb_wallet {

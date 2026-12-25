@@ -29,6 +29,8 @@
   /** Which part Settings shows (v0.2.6, its index): "connection" (when FreeBank closes, and the connection),
    *  "startover" (Delete chain data, Remove, Obliterate), or both (setup's gear). */
   export let part: "all" | "connection" | "startover" = "all";
+  /** Setup's gear (it has no Node tab, and an eCash update there lets setup carry on). */
+  export let onSetup = false;
 
   let info: SetupInfo | null = null;
   let st: NodeStatus | null = null;
@@ -223,7 +225,7 @@
 
 {#if info && st}
   {#if part !== "startover"}
-  <NetworkCard on:stackRemoved />
+  <NetworkCard {onSetup} on:stackRemoved on:stackUpdated />
   <KeepRunning keepRunning={info.settings.keep_running} />
 
   <div class="card">

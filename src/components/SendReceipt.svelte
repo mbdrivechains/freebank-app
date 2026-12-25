@@ -7,7 +7,7 @@
   // details (TxDetails) use it too.
   import { createEventDispatcher } from "svelte";
   import TxReceipt from "./TxReceipt.svelte";
-  import { receipts, type ReceiptRow, type TxStatus } from "../lib/receipts";
+  import { receipts, type ReceiptRow, type ReceiptWay, type TxStatus } from "../lib/receipts";
   import { withUnlock } from "../lib/wallet";
   import { nice } from "../lib/errors";
   import { bumpedRows, ecxText, loadSendLog, rateText, sendLog, sends, type BumpQuote, type Bumped, type Speed } from "../lib/send";
@@ -22,6 +22,8 @@
   export let receiptId: number | null = null;
   /** Said while it is unconfirmed and can't be sped up, for a send the log doesn't know (TxDetails). */
   export let note = "";
+  /** Which way its coins went (TxReceipt's `way`): History's details give it; the app's own receipts are sent. */
+  export let way: ReceiptWay = "sent";
 
   const dispatch = createEventDispatcher<{ close: void; status: TxStatus; bumped: Bumped }>();
 
@@ -86,7 +88,7 @@
   }
 </script>
 
-<TxReceipt {txid} {what} {sentAt} {rows} {dismissible} {collapsed} on:close on:status>
+<TxReceipt {txid} {what} {sentAt} {rows} {dismissible} {collapsed} {way} on:close on:status>
   <svelte:fragment slot="actions" let:confirmations let:replaced>
     {#if confirmations === 0 && !replaced}
       {#if quote}

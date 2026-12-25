@@ -10,6 +10,7 @@ mod ecash;
 mod faucet;
 mod feedback;
 mod front;
+mod fsmove;
 mod given;
 mod house;
 mod house_watch;

@@ -2,7 +2,9 @@
   // The receipt for a transaction the app just made, in the page (alert() does nothing on macOS):
   // what was done, the txid with Copy, "View on explorer" in the system browser, and a live status,
   // Unconfirmed, then 1, 2 and 3 confirmations (Confirmed), each with its block's height and the time
-  // since sending. It asks gettransaction on each new block ($tip) and stops once confirmed.
+  // since sending; coins a block paid that can't be spent yet keep their count until they can. It asks
+  // gettransaction on each new block ($tip) and stops once confirmed. History's details open one for
+  // coins that came in too (`way`): its mark and verb are then the row's, ↓ or ★ and "received".
   //
   //   <TxReceipt {txid} what="Sent 1.5 sECX to X…" rows={[{ label: "Fee", value: "0.00000226 sECX" }]}
   //       on:close={…} on:status={(e) => …}>
@@ -20,7 +22,18 @@
   import { api, type WalletTx } from "../lib/api";
   import { RPC, rpcCode } from "../lib/errors";
   import { openUrl } from "../lib/node";
-  import { CONFIRMED_AT, explorerTxUrl, tip, type ReceiptRow, type TxStatus } from "../lib/receipts";
+  import { maturity, spendableLine } from "../lib/deposit";
+  import {
+    CONFIRMED_AT,
+    explorerTxUrl,
+    isConfirmed,
+    receiptMark,
+    receiptVerb,
+    tip,
+    type ReceiptRow,
+    type ReceiptWay,
+    type TxStatus,
+  } from "../lib/receipts";
 
   /** The transaction to follow. */
   export let txid: string;
@@ -34,11 +47,19 @@
   export let dismissible = true;
   /** Only the headline (what, status, time); the chevron shows the rest. */
   export let collapsed = false;
+  /** Which way its coins went: sent (every receipt the app makes), or received or won (History's details). */
+  export let way: ReceiptWay = "sent";
+  $: verb = receiptVerb(way);
 
   const dispatch = createEventDispatcher<{ close: void; status: TxStatus }>();
   const STEPS = Array.from({ length: CONFIRMED_AT }, (_, i) => i + 1);
 
   let confirmations = 0;
+  // Coins a block paid this wallet that can't be spent yet (a deposit, a refund): the count stays until they can, with
+  // the row's "Spendable after N more blocks" under the steps, and a last step, Spendable, open until then.
+  let immature = false;
+  // Coins a block paid this wallet, spendable or not yet: their steps end with Spendable.
+  let blockPaid = false;
   let replaced = false;
   let missing = false;
   let baseHeight: number | null = null; // the block the transaction went into
@@ -56,7 +77,7 @@
   $: if (tipAtStart === null && $tip !== null) tipAtStart = $tip;
   $: missedTo = live && confirmations === 0 && tipAtStart !== null && $tip !== null && $tip >= tipAtStart + 2 ? $tip : null;
 
-  $: confirmed = confirmations >= CONFIRMED_AT;
+  $: confirmed = isConfirmed(confirmations, immature);
   $: live = !confirmed && !replaced && !missing;
   $: status = missing
     ? "Not in this wallet"
@@ -74,6 +95,8 @@
   function start(id: string) {
     following = id;
     confirmations = 0;
+    immature = false;
+    blockPaid = false;
     replaced = false;
     missing = false;
     baseHeight = null;
@@ -169,13 +192,16 @@
     firstLook = false;
     replaced = c < 0;
     missing = false;
+    const details: { category?: string; amount?: number }[] = Array.isArray(t.details) ? t.details : [];
+    immature = details.some((d) => d?.category === "immature" && Number(d.amount) > 0);
+    blockPaid = immature || details.some((d) => d?.category === "generate" && Number(d.amount) > 0);
     confirmations = Math.max(0, c);
     emit();
   }
 
   let emitted = "";
   function emit() {
-    const st: TxStatus = { txid, confirmations, confirmed: confirmations >= CONFIRMED_AT, replaced, missing };
+    const st: TxStatus = { txid, confirmations, confirmed: isConfirmed(confirmations, immature), replaced, missing };
     const key = JSON.stringify(st);
     if (key === emitted) return;
     emitted = key;
@@ -224,12 +250,12 @@
 <section class="card receipt" aria-label="Receipt">
   <div class="rc-head">
     <span class="rc-mark" class:ok={confirmed} class:bad={replaced || missing} aria-hidden="true">
-      {confirmed ? "✓" : replaced || missing ? "!" : "↑"}
+      {receiptMark(way, confirmed, replaced || missing)}
     </span>
     <div class="rc-title">
       <div class="rc-what">{what}</div>
       <div class="rc-status" aria-live="polite">
-        <strong>{status}</strong> · sent {span(now - sentAt)} ago
+        <strong>{status}</strong> · {verb} {span(now - sentAt)} ago
       </div>
     </div>
     <button
@@ -250,10 +276,10 @@
     {:else if missing}
       <p class="hint rc-note">This wallet doesn't know this transaction. The explorer may still show it.</p>
     {:else}
-      <ol class="rc-steps" aria-label="Confirmations" style="--cols: {STEPS.length + 1}">
+      <ol class="rc-steps" aria-label="Confirmations" style="--cols: {STEPS.length + 1 + (blockPaid ? 1 : 0)}">
         <li class="done">
           <span class="rc-dot" aria-hidden="true"></span>
-          <span class="rc-lbl">Sent</span>
+          <span class="rc-lbl">{verb === "sent" ? "Sent" : "Received"}</span>
         </li>
         {#each STEPS as k}
           <li class:done={confirmations >= k} class:next={confirmations === k - 1}>
@@ -265,7 +291,16 @@
             {/if}
           </li>
         {/each}
+        {#if blockPaid}
+          <li class:done={!immature} class:next={immature && confirmations >= CONFIRMED_AT} data-testid="receipt-spendable-step">
+            <span class="rc-dot" aria-hidden="true"></span>
+            <span class="rc-lbl">Spendable</span>
+          </li>
+        {/if}
       </ol>
+      {#if immature}
+        <p class="hint rc-note" data-testid="receipt-spendable">{spendableLine(confirmations, $maturity)}</p>
+      {/if}
       {#if missedTo !== null && tipAtStart !== null}
         <p class="hint rc-note" data-testid="receipt-missed">
           Not in blocks {(tipAtStart + 1).toLocaleString()} to {missedTo.toLocaleString()}.

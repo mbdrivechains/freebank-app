@@ -153,4 +153,9 @@ check("the goal menu draws once the node's unit is known or a short wait is over
   assert.ok(gate > 0 && gate < list && list < other, "the goals and the link under them are drawn only when ready");
 });
 
+check("the notes guide's cost line says the rate in the note card's words, pays and asks (legal)", () => {
+  assert.equal(wayById("notes").cost, "Network fees. A house pays a demand at the rate it pays a gram, which can be below the rate it asks.");
+  assert.ok(!/\b(bid|ask)\b/.test(JSON.stringify(wayById("notes"))), "no bid or ask in the notes guide");
+});
+
 console.log(`all ${n} checks passed`);

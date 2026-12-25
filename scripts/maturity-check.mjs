@@ -4,9 +4,13 @@
 //   npm run check:maturity
 //
 // Fails if a node before v1.2.11 isn't read as 1 block, v1.2.11 or later (or a later major or minor) as 6, a string
-// with no FreeBank version as unknown, or if the blocks left or their words are off.
+// with no FreeBank version as unknown, or if the blocks left or their words are off. Also the wait before the credit
+// and after it: Home's line for a deposit made in the app (each state, the amount less FreeBank's fee), the countdown
+// when every coin arriving is a deposit (N, block or blocks, a deposit or deposits, how long N blocks take at each
+// network's pace), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed).
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +23,15 @@ const out = buildSync({
   logLevel: "error",
 });
 const m = await import("data:text/javascript," + encodeURIComponent(out.outputFiles[0].text));
+const rOut = buildSync({
+  entryPoints: [path.resolve(here, "..", "src/lib/receipts.ts")],
+  bundle: true,
+  format: "esm",
+  write: false,
+  logLevel: "error",
+  nodePaths: [path.resolve(here, "..", "node_modules")],
+});
+const r = await import("data:text/javascript," + encodeURIComponent(rOut.outputFiles[0].text));
 
 let n = 0;
 const check = (name, f) => {
@@ -42,5 +55,88 @@ check("maturity 6, 7 deep (spendable, list not yet refreshed): still says 1", ()
 check("no confirmations read as in no block", () => assert.equal(m.blocksToSpend(0, 6), 7));
 check("words: the next block", () => assert.equal(m.afterBlocks(1), "after the next block"));
 check("words: more blocks", () => assert.equal(m.afterBlocks(6), "after 6 more blocks"));
+
+// Before the credit: Home's balance card, for a deposit made in the app.
+const dep = (state, sats = 100_000_000, txid = "aa") => ({ txid, sats, fee: 500, address: "X", time: 0, state, confirmations: 0 });
+check("a deposit not yet credited is on its way, less FreeBank's fee; credited or failed is not", () => {
+  const w = m.depositsOnWay([dep("signed", 1e8, "a"), dep("sent", 1e8, "b"), dep("confirmed", 2e8, "c"), dep("credited", 1e8, "d"), dep("failed", 1e8, "e")]);
+  assert.deepEqual(w, [
+    { txid: "a", sats: 99_999_000, inBlock: false },
+    { txid: "b", sats: 99_999_000, inBlock: false },
+    { txid: "c", sats: 199_999_000, inBlock: true },
+  ]);
+  assert.deepEqual(m.depositsOnWay([dep("sent", 500)]), [{ txid: "aa", sats: 0, inBlock: false }]);
+});
+check("words: a deposit on its way, before and in an eCash block", () => {
+  assert.equal(m.onWayLine({ txid: "a", sats: 1, inBlock: false }, "x"), "deposit on its way: waiting for an eCash block, then a FreeBank block");
+  assert.equal(
+    m.onWayLine({ txid: "a", sats: 1, inBlock: true }, "usually 10 to 40 minutes"),
+    "deposit on its way: in an eCash block, waiting for a FreeBank block (usually 10 to 40 minutes)",
+  );
+});
+// After it: when every coin arriving is a deposit, a countdown to the last of them (N = maturity + 1 - depth).
+const row = (amount, label, confirmations = 1, category = "immature") => ({ category, amount, label, confirmations });
+const EASY = [10, 40];
+const TEN = [10, 10];
+check("how long N blocks take on easynet (10 to 40 minutes a block)", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => m.blocksWait(n, EASY)), [
+    "usually 10 to 40 minutes",
+    "usually 20 to 80 minutes",
+    "usually 30 minutes to 2 hours",
+    "usually 40 to 160 minutes",
+    "usually 50 to 200 minutes",
+    "usually 1 to 4 hours",
+  ]);
+});
+check("how long N blocks take on mainnet (about ten minutes a block)", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 12].map((n) => m.blocksWait(n, TEN)), [
+    "about 10 minutes",
+    "about 20 minutes",
+    "about 30 minutes",
+    "about 40 minutes",
+    "about 50 minutes",
+    "about an hour",
+    "about 2 hours",
+  ]);
+});
+check("each network's 6 blocks read as its own six_blocks_wait (src-tauri/src/network.rs)", () => {
+  const rs = readFileSync(path.resolve(here, "..", "src-tauri/src/network.rs"), "utf8");
+  const nets = [...rs.matchAll(/pub static (\w+): Network = Network \{([\s\S]*?)\n\};/g)];
+  assert.ok(nets.length >= 3, `networks found: ${nets.length}`);
+  for (const [, name, body] of nets) {
+    const pace = /block_minutes: \((\d+), (\d+)\)/.exec(body);
+    const six = /six_blocks_wait: "([^"]*)"/.exec(body);
+    assert.ok(pace && six, `${name}: block_minutes and six_blocks_wait`);
+    assert.equal(m.blocksWait(6, [Number(pace[1]), Number(pace[2])]), six[1], name);
+  }
+});
+check("one deposit counts down: N = maturity + 1 - depth, and 'block' at 1", () => {
+  const one = (c, mat = 6, pace = EASY) => m.depositArrivingLine([row(0.99999, "sidechain", c), row(5, "", 9, "receive")], 99_999_000, mat, pace);
+  assert.equal(one(1), "arriving: a deposit, spendable in 6 more FreeBank blocks (usually 1 to 4 hours)");
+  assert.equal(one(5), "arriving: a deposit, spendable in 2 more FreeBank blocks (usually 20 to 80 minutes)");
+  assert.equal(one(6), "arriving: a deposit, spendable in 1 more FreeBank block (usually 10 to 40 minutes)");
+  assert.equal(one(1, 1), "arriving: a deposit, spendable in 1 more FreeBank block (usually 10 to 40 minutes)", "a node before v1.2.11");
+  assert.equal(one(1, null), "arriving: a deposit, not spendable yet", "maturity unknown");
+  assert.equal(one(1, 6, TEN), "arriving: a deposit, spendable in 6 more FreeBank blocks (about an hour)", "mainnet");
+  assert.equal(one(5, 6, TEN), "arriving: a deposit, spendable in 2 more FreeBank blocks (about 20 minutes)", "mainnet");
+});
+check("more than one deposit: all spendable in the largest N", () => {
+  const rows = [row(0.5, "sidechain", 5), row(0.25, "sidechain", 2)];
+  assert.equal(m.depositArrivingLine(rows, 75_000_000, 6, EASY), "arriving: deposits, all spendable in 5 more FreeBank blocks (usually 50 to 200 minutes)");
+});
+check("anything else arriving keeps the line's own words", () => {
+  assert.equal(m.depositArrivingLine([row(0.5, "sidechain"), row(0.1, "withdrawal refund")], 60_000_000, 6, EASY), null);
+  assert.equal(m.depositArrivingLine([row(0.5, "sidechain"), row(0, "")], 50_000_000, 6, EASY) !== null, true, "a won block with no fees adds nothing");
+  assert.equal(m.depositArrivingLine([row(0.5, "sidechain")], 80_000_000, 6, EASY), null, "more arriving than Home's rows show");
+  assert.equal(m.depositArrivingLine([row(0.5, "sidechain", 7, "generate")], 50_000_000, 6, EASY), null, "spendable already");
+  assert.equal(m.depositArrivingLine([], 50_000_000, 6, EASY), null);
+});
+check("Confirmed at 3, but coins a block paid only once they can be spent", () => {
+  assert.equal(r.isConfirmed(2, false), false);
+  assert.equal(r.isConfirmed(3, false), true);
+  assert.equal(r.isConfirmed(3, true), false);
+  assert.equal(r.isConfirmed(6, true), false);
+  assert.equal(r.isConfirmed(7, false), true);
+});
 
 console.log(`maturity: ${n} checks passed`);

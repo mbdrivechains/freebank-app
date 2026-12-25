@@ -141,7 +141,7 @@ export const WAYS: Way[] = [
       "A house's notes are its promise to pay sECX on demand, at the rate it sets, while it is open. You can hold them, send them to another FreeBank address (one starting with X), or demand payment.",
     lends: "You lend to the house for as long as you hold its notes.",
     risk: `You carry the house's risk. ${HOUSE_RISK} Look at a house's status and attested till before taking its notes.`,
-    cost: "Network fees. A house pays a demand at its bid, which can be below its ask.",
+    cost: "Network fees. A house pays a demand at the rate it pays a gram, which can be below the rate it asks.",
     inApp: "yes",
     inAppNote: "Holding, sending and demanding notes are all in the app.",
     steps: [

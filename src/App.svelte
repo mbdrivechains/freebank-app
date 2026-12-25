@@ -59,6 +59,8 @@
   import WaysGuide from "./components/WaysGuide.svelte";
   import NoticeGate from "./components/NoticeGate.svelte";
   import { goTo, waysOpen } from "./lib/ways";
+  import { depositsOnWay } from "./lib/deposit";
+  import { depositRecords } from "./lib/inout";
   import { openReport, reportDraft } from "./lib/report";
   import SecurityAlerts from "./components/SecurityAlerts.svelte";
   import StackAlert from "./components/StackAlert.svelte";
@@ -186,6 +188,7 @@
   let localNode = false;
   // The gear works during setup too: Settings (and Obliterate) for someone stuck there.
   let setupSettings = false;
+  let setupSettingsPart: "connection" | "about" | "startover" = "connection";
   $: onSetup = !connected && !isPWA && !manualConnect && !gone && !removed && !stackGone;
 
   async function onSetupReady() {
@@ -254,10 +257,13 @@
 
   const NEED_COINS = "You need FreeBank coins first: Deposit, above, brings them in from eCash.";
   let asking = false; // the header's Ask FreeBank (v0.4.6)
-  // A network with a faucet (easynet, v0.6.1): Receive has its button too.
-  $: needCoins = $network.faucet
-    ? `You need FreeBank coins first: Receive, above, has Get ${$network.name} coins, and Deposit brings them in from eCash.`
-    : NEED_COINS;
+  // A network with a faucet (easynet, v0.6.1): Receive has its button too. Nothing while a deposit made here is on its
+  // way: the balance card shows it.
+  $: needCoins = depositsOnWay($depositRecords).length
+    ? ""
+    : $network.faucet
+      ? `You need FreeBank coins first: Receive, above, has Get ${$network.name} coins, and Deposit brings them in from eCash.`
+      : NEED_COINS;
 
   // Connection form (Model A: remote-control your own custodial node)
   let connMode: ConnMode = "local";
@@ -477,7 +483,7 @@
 
   {#if !isPWA && !gone}<AppUpdate notice />{#if connected}<AptOffer ask />{/if}{/if}
   <!-- On the start screen there is no Node tab: the box's Update runs the start screen's own (ux's candidate walk, A). -->
-  {#if !isPWA && !gone}<NodeAlerts {onSetup} on:open={(e) => { if (e.detail === "node-update" && onSetup && setupRef) { setupRef.updateForNewChain(); } else if (e.detail === "node" || e.detail === "node-update") { currentView = "node"; nodeFocus = e.detail === "node" ? "update" : "update-now"; } else if (e.detail === "network") { openStackUpdate(); } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
+  {#if !isPWA && !gone}<NodeAlerts {onSetup} on:open={(e) => { if (e.detail === "node-update" && onSetup && setupRef) { setupRef.updateForNewChain(); } else if (e.detail === "node" || e.detail === "node-update") { currentView = "node"; nodeFocus = e.detail === "node" ? "update" : "update-now"; } else if (e.detail === "network") { openStackUpdate(); } else if (e.detail === "about" && onSetup) { setupSettings = true; setupSettingsPart = "about"; } else { currentView = "settings"; settingsPart = e.detail; } }} />{/if}
 
   {#if gone}
     <div class="card removed">
@@ -559,6 +565,7 @@
     <Setup
       bind:this={setupRef}
       bind:settingsOpen={setupSettings}
+      bind:settingsPart={setupSettingsPart}
       on:ready={onSetupReady}
       on:manual={() => (manualConnect = true)}
       on:removed={onRemoved}
@@ -673,7 +680,7 @@
       {#if localNode && !isPWA}<StackAlert />{/if}
       <SecurityAlerts on:open={() => { currentView = "settings"; settingsPart = "security"; }} />
       {#if localNode && !isPWA}<ChainMoved {balance} on:receive={() => openHome("receive", '[data-testid="faucet"]')} />{/if}
-      <BalanceCard {balance} onRefresh={refresh} />
+      <BalanceCard {balance} {transactions} onRefresh={refresh} />
       <div class="home-actions">
         <button class:active={homeAction === "send"} on:click={() => openHome("send")} data-testid="home-send">Send</button>
         <button class:active={homeAction === "receive"} on:click={() => openHome("receive")} data-testid="home-receive">Receive</button>

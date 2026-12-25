@@ -9,6 +9,9 @@ import { NEWER_NODE_START, stack, stackStages, type StackProgress, type StackSta
 
 /** While the eCash node's update runs as the first of both (the red box's or the Node tab's Update): its new tag. */
 export const ecashUpdating = writable<string | null>(null);
+/** Its progress while it runs (v0.7.24, ux's walk of v0.7.23): the red box says the step it's on, since the set-up card
+ *  that lists them can be below the fold. Null when no such update runs. */
+export const ecashProgress = writable<StackProgress | null>(null);
 
 /** A newer eCash node waits in place of the installed one the app uses: until it's updated, nothing starts. */
 export function ecashDue(own: StackStatus | null | undefined): own is StackStatus & { update: string } {
@@ -61,7 +64,10 @@ export function stackStepWords(p: StackProgress | null | undefined): string {
   if (!p?.running) return "";
   const label = stackStages(p.snapshot).find(([id]) => id === p.stage)?.[1];
   if (!label) return "";
-  return p.stage.startsWith("download") ? `${label}: ${megabytes(p.bytes, p.total)}` : `${label}…`;
+  if (p.stage.startsWith("download")) return `${label}: ${megabytes(p.bytes, p.total)}`;
+  // Catching up, as the set-up card counts it (v0.7.24).
+  if (p.stage === "sync" && p.headers) return `${label}: block ${(p.blocks ?? 0).toLocaleString()} of ${p.headers.toLocaleString()}`;
+  return `${label}…`;
 }
 
 /** The eCash node's update, to its end (an update already under way, from Settings, is followed instead). Leaves a user
@@ -73,13 +79,18 @@ export async function updateEcash(
 ): Promise<void> {
   const now = await api.progress().catch(() => null);
   if (!now?.running) await api.install();
-  for (;;) {
-    await new Promise((r) => setTimeout(r, waitMs));
-    const p = await api.progress().catch(() => null);
-    if (!p) continue;
-    seen(p);
-    if (p.running) continue;
-    if (p.done) return;
-    throw p.error || "The eCash node's update didn't finish.";
+  try {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, waitMs));
+      const p = await api.progress().catch(() => null);
+      if (!p) continue;
+      ecashProgress.set(p);
+      seen(p);
+      if (p.running) continue;
+      if (p.done) return;
+      throw p.error || "The eCash node's update didn't finish.";
+    }
+  } finally {
+    ecashProgress.set(null);
   }
 }

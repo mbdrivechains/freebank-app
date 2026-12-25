@@ -14,6 +14,9 @@ export interface NetworkInfo {
   /** How long 6 FreeBank blocks take, in words (a deposit's wait from node v1.2.11): "about an hour", easynet's
    *  "usually 1 to 4 hours". */
   six_blocks_wait: string;
+  /** Minutes a FreeBank block takes, least to most: [10, 40] on easynet, [10, 10] where it is about ten (Home's
+   *  countdown to a deposit's spendable block: lib/deposit.ts blocksWait). */
+  block_minutes: [number, number];
   /** FreeBank's explorer on this network (tx links), or none. */
   explorer: string | null;
   /** The network has a faucet (v0.6.1: easynet's). */
@@ -37,6 +40,7 @@ export const BETA: NetworkInfo = {
   l1: "eCash beta",
   block_wait: "about ten minutes",
   six_blocks_wait: "about an hour",
+  block_minutes: [10, 10],
   explorer: "https://explorer.ecxfreebank.com",
   faucet: false,
   stack: false,

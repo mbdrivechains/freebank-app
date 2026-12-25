@@ -9,6 +9,11 @@
   import { megabytes } from "../lib/node";
   import { gigabytes, network, stack, stackStages, startWords, stoppedOwnWords, switchNetwork, type Removed, type StackProgress, type StackStatus } from "../lib/network";
 
+  /** Setup's Settings (v0.7.24): no Node tab there, and an update here lets setup carry on at once. */
+  export let onSetup = false;
+  const NEEDS_BOTH = "The FreeBank node needs both: stop it first (Node tab), or it stops when they do.";
+  const NEEDS_BOTH_SETUP = "The FreeBank node needs both, so it stops when they do.";
+
   let asking: string | null = null;
   let busy = false;
   let ownCard: HTMLElement | undefined;
@@ -32,10 +37,15 @@
       if (prog && !prog.running) {
         installing = false;
         if (prog.error) error = prog.error;
-        // The red box's "Your eCash node has an update" (v0.7.19) goes at once, not at its next minute's check.
-        // Awaited: the box sits above this card, and going while the scroll runs would leave the page a box's
-        // height too far down.
-        else await checkNodeAlerts();
+        else {
+          // The red box's "Your eCash node has an update" (v0.7.19) goes at once, not at its next minute's check.
+          // Awaited: the box sits above this card, and going while the scroll runs would leave the page a box's
+          // height too far down.
+          await checkNodeAlerts();
+          // Setup, when this is its Settings, carries on at once, as after its own card's Update: FreeBank's node
+          // starts without waiting for "Back to setup" (v0.7.24, ux's walk of v0.7.23).
+          if (prog.done) dispatch("stackUpdated");
+        }
         // The Update row goes, and the page would land further down (ux, v0.7.19 walk): back to this node's card.
         await tick();
         ownCard?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -79,7 +89,7 @@
 
   // Stop and delete (v0.5.1): asked once, then the node and the install stop at once and the chain goes. When it was
   // the eCash node the app used, the app goes back to setup to choose another (App.svelte).
-  const dispatch = createEventDispatcher<{ stackRemoved: Removed }>();
+  const dispatch = createEventDispatcher<{ stackRemoved: Removed; stackUpdated: null }>();
   let deleting = false;
   let removed: Removed | null = null;
   async function removeIt() {
@@ -206,7 +216,10 @@
         </div>
       </div>
     {/if}
-    {#if !installing}<p class="hint">The FreeBank node needs both: stop it first (Node tab), or it stops when they do.</p>{/if}
+    <!-- Only beside Stop them, which it is about (v0.7.24). Setup has no Node tab, so there it says only what follows. -->
+    {#if !installing && (own.node_up || own.enforcer_up)}
+      <p class="hint" data-testid="stack-needs-both">{onSetup ? NEEDS_BOTH_SETUP : NEEDS_BOTH}</p>
+    {/if}
   {/if}
   {#if removed}
     <p class="small" data-testid="stack-removed">

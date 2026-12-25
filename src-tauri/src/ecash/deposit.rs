@@ -341,6 +341,21 @@ pub fn credited_in(list: &Value, address: &str, sats: u64) -> bool {
     })
 }
 
+/// How long a failed deposit is still looked for among FreeBank's credits, in case FreeBank credits it after all.
+pub const FAILED_WATCH_SECS: u64 = 3 * 86_400;
+
+/// Whether `deposit_list` asks the FreeBank wallet if a deposit is credited: a sent one once it is in an eCash block,
+/// or whenever the eCash wallet couldn't say (its node down, or the transaction unknown to it), so that a credit is
+/// never missed for want of an eCash answer; a failed one for FAILED_WATCH_SECS. `ecash_answered`: the eCash wallet
+/// gave the deposit's confirmations this time.
+pub fn watch_for_credit(state: &str, confirmations: i64, ecash_answered: bool, age_secs: u64) -> bool {
+    match state {
+        "sent" => confirmations > 0 || !ecash_answered,
+        "failed" => age_secs < FAILED_WATCH_SECS,
+        _ => false,
+    }
+}
+
 /// The deposits on record; none when there's no file. A file that can't be read is an error, never an empty list:
 /// writing over it would lose a deposit waiting to be sent again (security review L4).
 pub fn load(app_dir: &Path) -> Result<Vec<Record>, String> {
@@ -469,6 +484,17 @@ mod tests {
         assert!(credited_in(&list, ADDR, 150_000_000));
         let list = json!([{"category": "generate", "amount": 1.49998, "address": ADDR}]);
         assert!(!credited_in(&list, ADDR, 150_000_000), "less than the deposit less the fee");
+    }
+
+    #[test]
+    fn a_credit_is_looked_for_once_on_ecash_or_whenever_the_ecash_wallet_cant_say() {
+        assert!(!watch_for_credit("sent", 0, true, 0), "not in an eCash block yet: FreeBank can't have credited it");
+        assert!(watch_for_credit("sent", 1, true, 0));
+        assert!(watch_for_credit("sent", 0, false, 0), "the eCash node is down: look for the credit anyway");
+        assert!(!watch_for_credit("signed", 0, false, 0), "not sent: nothing to credit");
+        assert!(!watch_for_credit("credited", 7, true, 0));
+        assert!(watch_for_credit("failed", 0, true, 3_600));
+        assert!(!watch_for_credit("failed", 0, true, FAILED_WATCH_SECS));
     }
 
     #[test]

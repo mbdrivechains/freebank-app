@@ -56,6 +56,7 @@
         sentAt={view.sentAt}
         rows={view.rows}
         note={view.note}
+        way={view.way}
         on:close={() => dispatch("close")}
         on:bumped={bumped}
       />

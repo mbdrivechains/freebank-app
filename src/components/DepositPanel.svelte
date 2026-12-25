@@ -34,6 +34,7 @@
     depositLine,
     depositList,
     depositPrepare,
+    depositRecords,
     type Deposit,
     type DepositQuote,
   } from "../lib/inout";
@@ -79,6 +80,7 @@
   async function loadDeposits() {
     try {
       deposits = await depositList();
+      depositRecords.set(deposits); // Home's balance card shows a new one at once
       // Notes about the last deposit go once it's settled; "already waiting" once nothing waits.
       const waiting = deposits.some((d) => d.state === "signed" || d.state === "sent");
       if (sentNote && deposits.length && ["credited", "failed"].includes(deposits[0].state)) sentNote = "";

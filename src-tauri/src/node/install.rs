@@ -316,7 +316,7 @@ pub fn keep_chain(app_dir: &Path, f: &ChainFiles) -> Result<(), String> {
         std::fs::write(new.join(name), bytes).map_err(|e| e.to_string())?;
     }
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&new, &dir).map_err(|e| e.to_string())
+    crate::fsmove::move_path(&new, &dir).map_err(|e| e.to_string())
 }
 
 /// The chain kept from a release, checked again exactly as when it was taken. None: none kept. Err: a kept copy that
@@ -666,7 +666,8 @@ fn settle_datadir(
         return Ok(None);
     }
     let away = seen.away.clone().unwrap_or_default();
-    std::fs::rename(datadir, &away).map_err(|e| format!("Couldn't move {} aside: {}", datadir.display(), e))?;
+    crate::fsmove::move_path(datadir, Path::new(&away))
+        .map_err(|e| format!("Couldn't move {} aside: {}", datadir.display(), e))?;
     Ok(Some(away))
 }
 
