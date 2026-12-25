@@ -147,9 +147,10 @@ pub async fn get_transactions(
         .call_ui("listtransactions", vec![serde_json::json!("*"), serde_json::json!(count)])
         .await?;
 
-    let txs: Vec<Transaction> = result
-        .as_array()
-        .unwrap_or(&vec![])
+    let mut rows = result.as_array().cloned().unwrap_or_default();
+    // A wallet restored from its words has no labels: its deposits are told from the coinbase (deposit_mark).
+    crate::deposit_mark::mark_list(&mut *c, &mut rows).await;
+    let txs: Vec<Transaction> = rows
         .iter()
         .filter(|tx| !crate::node::restart::from_old_chain(tx))
         .map(|tx| Transaction {
@@ -166,6 +167,16 @@ pub async fn get_transactions(
         .collect();
 
     Ok(txs)
+}
+
+/// One of the wallet's transactions (gettransaction), its coinbase deposits labelled as in the lists (deposit_mark), so
+/// a receipt says what its row says.
+#[tauri::command]
+pub async fn get_transaction(client: State<'_, ClientState>, txid: String) -> Result<serde_json::Value, String> {
+    let mut c = client.lock().await;
+    let mut t = c.call_ui("gettransaction", vec![serde_json::json!(txid)]).await?;
+    crate::deposit_mark::mark_tx(&mut *c, &mut t).await;
+    Ok(t)
 }
 
 /// Generic JSON-RPC passthrough for FreeBank-specific methods (notes / houses /

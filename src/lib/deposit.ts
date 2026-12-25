@@ -56,6 +56,17 @@ export interface Pending {
   immature: number;
 }
 
+/** Home's card reads the amounts on their way every 15 seconds and the list is read every 20: when they moved since the
+ *  last read (`last`, pendingKey's; null: none yet), the card has the list read again straight away, so the list
+ *  shows what the card says is arriving. */
+export function pendingKey(p: Pending): string {
+  return `${p.unconfirmed} ${p.immature}`;
+}
+
+export function pendingMoved(last: string | null, p: Pending): boolean {
+  return last !== null && pendingKey(p) !== last;
+}
+
 const toSats = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v * 1e8) : 0);
 
 export async function getPending(): Promise<Pending> {

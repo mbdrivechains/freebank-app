@@ -6,6 +6,7 @@ mod app_update;
 mod changer;
 mod clipboard;
 mod commands;
+mod deposit_mark;
 mod ecash;
 mod faucet;
 mod feedback;
@@ -279,6 +280,7 @@ pub fn run() {
             commands::get_balance,
             commands::get_new_address,
             commands::get_transactions,
+            commands::get_transaction,
             commands::connect_node,
             commands::get_connection_status,
             commands::get_blockchain_info,

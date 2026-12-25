@@ -2,6 +2,10 @@
 //! mounts (another disk, a bind mount of the same one, or a folder that Docker's overlay storage keeps in an image's
 //! read-only layer) a rename fails with "Invalid cross-device link" (EXDEV), and the move becomes a copy, then the
 //! original's removal. A copy that fails leaves the original as it was and nothing under the new name.
+//!
+//! A folder that is itself a mount point (a disk, or a bind mount, of its own) can't be renamed: the rename refuses it
+//! with "Device or resource busy" (EBUSY), and `busy_mount` names it, so the caller can say so. A copy would leave the
+//! mount behind, so none is made. A move that may become a long copy runs through `off_runtime`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,22 +21,60 @@ pub fn move_all(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     move_all_with(pairs, &|a, b| std::fs::rename(a, b))
 }
 
+/// A move of `move_all` that failed: which one, and why. Its text is "<from>: <why>".
+#[derive(Debug)]
+struct Failed {
+    from: PathBuf,
+    why: io::Error,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.from.display(), self.why)
+    }
+}
+
+impl std::error::Error for Failed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.why)
+    }
+}
+
+/// The folder a failed `move_all` couldn't move because it is a mount point: the rename refused it as busy.
+pub fn busy_mount(e: &io::Error) -> Option<&Path> {
+    let f = e.get_ref()?.downcast_ref::<Failed>()?;
+    mount_refused(&f.from, &f.why).then_some(f.from.as_path())
+}
+
+/// Whether a `move_path` of the folder `from` failed because it is a mount point: the rename refused it as busy.
+pub fn mount_refused(from: &Path, e: &io::Error) -> bool {
+    let busy = e.kind() == io::ErrorKind::ResourceBusy || (cfg!(unix) && e.raw_os_error() == Some(16));
+    busy && std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir())
+}
+
+/// Run `f`, a move that may be a long copy, on a thread kept for blocking work, so that it holds none of the async
+/// runtime's workers meanwhile.
+pub async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
+}
+
 /// Whether a rename failed only because the two names are on different devices.
 pub fn crosses_devices(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices || (cfg!(unix) && e.raw_os_error() == Some(18))
 }
 
-type Rename = dyn Fn(&Path, &Path) -> io::Result<()>;
+pub(crate) type Rename = dyn Fn(&Path, &Path) -> io::Result<()>;
 
-/// `move_path` with the first rename given, so that a test can make it cross devices.
-fn move_with(from: &Path, to: &Path, rename: &Rename) -> io::Result<()> {
+/// `move_path` with the first rename given, so that a test can make it cross devices or fail.
+pub(crate) fn move_with(from: &Path, to: &Path, rename: &Rename) -> io::Result<()> {
     match rename(from, to) {
         Err(e) if crosses_devices(&e) => copy_then_remove(from, to),
         r => r,
     }
 }
 
-fn move_all_with(pairs: &[(PathBuf, PathBuf)], rename: &Rename) -> io::Result<()> {
+/// `move_all` with the first renames given, so that a test can make them fail.
+pub(crate) fn move_all_with(pairs: &[(PathBuf, PathBuf)], rename: &Rename) -> io::Result<()> {
     for (i, (from, to)) in pairs.iter().enumerate() {
         if let Err(e) = move_with(from, to, rename) {
             for (f, t) in pairs[..i].iter().rev() {
@@ -40,7 +82,7 @@ fn move_all_with(pairs: &[(PathBuf, PathBuf)], rename: &Rename) -> io::Result<()
                     crate::activity::note(&format!("move: {} stayed at {}: {back}", f.display(), t.display()));
                 }
             }
-            return Err(io::Error::new(e.kind(), format!("{}: {e}", from.display())));
+            return Err(io::Error::new(e.kind(), Failed { from: from.clone(), why: e }));
         }
     }
     Ok(())
@@ -295,5 +337,57 @@ mod tests {
         assert!(root.join("away/blocks/blk00000.dat").exists() && root.join("away/chainstate/CURRENT").exists());
         assert!(!blocks.exists() && !root.join("chainstate").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_that_is_a_mount_point_is_named_and_nothing_moves() {
+        let root = crate::node::testnode::temp("fsmove-m");
+        let blocks = tree(&root);
+        std::fs::write(root.join("bmm.dat"), b"bmm").unwrap();
+        std::fs::create_dir(root.join("away")).unwrap();
+        let pairs = vec![(root.join("bmm.dat"), root.join("away/bmm.dat")), (blocks.clone(), root.join("away/blocks"))];
+        // The rename's answer for a mount point (EBUSY); the file before it moves for real, then comes back.
+        let mounted = |a: &Path, b: &Path| -> io::Result<()> {
+            if a.ends_with("blocks") {
+                Err(io::Error::from_raw_os_error(16))
+            } else {
+                std::fs::rename(a, b)
+            }
+        };
+        let e = move_all_with(&pairs, &mounted).unwrap_err();
+        assert_eq!(busy_mount(&e), Some(blocks.as_path()));
+        assert_eq!(e.to_string(), format!("{}: {}", blocks.display(), io::Error::from_raw_os_error(16)), "its text as before");
+        assert!(root.join("bmm.dat").is_file() && blocks.join("blk00000.dat").is_file(), "nothing moved");
+        assert_eq!(std::fs::read_dir(root.join("away")).unwrap().count(), 0, "and nothing copied");
+
+        // Not a mount point: another error, or a file that was busy.
+        let denied = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from(io::ErrorKind::PermissionDenied)) };
+        assert_eq!(busy_mount(&move_all_with(&pairs, &denied).unwrap_err()), None);
+        let busy = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(16)) };
+        assert_eq!(busy_mount(&move_all_with(&pairs[..1], &busy).unwrap_err()), None, "a file");
+        assert_eq!(busy_mount(&io::Error::from_raw_os_error(16)), None, "not move_all's");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_long_move_leaves_the_runtime_free() {
+        // One worker: a move run on it would stop the ticker until it ended.
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                t.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let done = off_runtime(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            7
+        })
+        .await;
+        ticker.abort();
+        assert_eq!(done, Ok(7));
+        let n = ticks.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(n >= 10, "the runtime ran on during the move ({n} ticks)");
     }
 }

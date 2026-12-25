@@ -230,6 +230,8 @@ pub(crate) async fn add_words(
     let info = w.call_fresh_typed("getwalletinfo", vec![]).await.map_err(say)?;
     if info.get("unlocked_until").is_none() {
         let ours = crate::node::process::child_alive(mgr).await;
+        // The app's own node stops to finish encrypting, and starts again: its status says so meanwhile.
+        let _busy = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
         crate::recovery::job::encrypt(&mut w, &pass).await?;
         crate::recovery::job::restart_after_encrypt(mgr, &s, ours, &Default::default()).await?;
         w = client_for(mgr, &s, Some(&name), Duration::from_secs(600))?;
@@ -426,6 +428,8 @@ impl crate::phone::hosted::Maker for HostedMaker {
             if info.get("unlocked_until").is_none() {
                 let ours = crate::node::process::child_alive(mgr).await;
                 let pass = Zeroizing::new(pass.to_string());
+                // The app's own node stops to finish encrypting, and starts again: its status says so meanwhile.
+                let _busy = if ours { Some(mgr.busy("Restarting FreeBank…")?) } else { None };
                 crate::recovery::job::encrypt(&mut w, &pass).await?;
                 crate::recovery::job::restart_after_encrypt(mgr, &s, ours, &Default::default()).await?;
             }

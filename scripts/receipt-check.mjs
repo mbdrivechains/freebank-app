@@ -8,7 +8,9 @@
 // confirmed, replaced or missing marks change; if Home's row and the receipt stop going by the same coinKind; or if
 // the receipts the app makes itself stop being "sent". Also coins a block paid that can't be spent yet: their receipt
 // shows the row's own "Spendable after N more blocks" under the steps (src/lib/deposit.ts: spendableLine) and ends its
-// steps with Spendable, open until they can be spent; the line goes then.
+// steps with Spendable, open until they can be spent; the line goes then. And the receipt's headline names it as the
+// row does (kindName): "Deposit from eCash · 1.99999000 sECX", "Won FreeBank block · no fees", not "Received …"; the
+// desktop's receipt reads its transaction through the app's own command, which labels a restored wallet's deposits.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -100,6 +102,33 @@ check("History's details: a send, and a move to this wallet's own address, are s
     [],
   );
   assert.equal(self.way, "sent", "this wallet sent it and paid its fee");
+});
+
+check("the receipt's headline names it as its row does", () => {
+  assert.equal(r.kindName("deposit", "immature"), "Deposit from eCash");
+  assert.equal(r.kindName("refund", "generate"), "Withdrawal cancelled: refund");
+  assert.equal(r.kindName("won", "generate", 812), "Won FreeBank block 812");
+  assert.equal(r.kindName("won", "generate"), "Won FreeBank block", "no number from the node");
+  assert.equal(r.kindName("won", "orphan", 812), "Won block, not kept");
+  assert.equal(r.kindName("received", "receive"), "Received");
+  assert.equal(r.kindName("sent", "send"), "Sent");
+  const what = (details, amount = 0) => s.describeTx(tx(amount, details), []).what;
+  const T = "sECX";
+  assert.equal(what([{ category: "immature", amount: 1.99999, label: "sidechain" }]), `Deposit from eCash · 1.99999000 ${T}`,
+    "gettransaction's own amount is 0 until spendable: the detail's");
+  assert.equal(what([{ category: "generate", amount: 1.99999, label: "sidechain" }], 1.99999), `Deposit from eCash · 1.99999000 ${T}`);
+  assert.equal(what([{ category: "immature", amount: 3, label: "withdrawal refund" }]), `Withdrawal cancelled: refund · 3.00000000 ${T}`);
+  assert.equal(what([{ category: "generate", amount: 0 }]), "Won FreeBank block · no fees");
+  assert.equal(what([{ category: "immature", amount: 0.0002 }]), `Won FreeBank block · 0.00020000 ${T}`);
+  assert.equal(what([{ category: "orphan", amount: 0.0002 }]), `Won block, not kept · 0.00020000 ${T}`);
+  assert.equal(what([{ category: "orphan", amount: 0 }]), "Won block, not kept · no fees");
+  assert.equal(what([{ category: "receive", amount: 0.5, address: "XA" }], 0.5), `Received 0.50000000 ${T}`, "a payment: as before");
+  const item = src("src/components/TransactionItem.svelte");
+  assert.match(item, /\$: kind = kindName\(k, tx\.category, tx\.blockheight\);/, "the row's name is the same function's");
+  assert.match(item, /<div class="tx-type">\{kind\}<\/div>/);
+  const api = src("src/lib/api.ts");
+  const get = api.slice(api.indexOf("async getTransaction("), api.indexOf("async getTransaction(") + 300);
+  assert.match(get, /if \(isTauri\) return tauriInvoke\('get_transaction', \{ txid \}\)/, "a restored wallet's deposits labelled");
 });
 
 check("the receipt, the row and the details go by the same names", () => {

@@ -117,6 +117,24 @@ pub trait Rpc: Send + Sync {
     }
 }
 
+/// A phone's door to the node, for what deposit_mark asks: the owner's wallet, or a hosted one.
+pub struct Door<'r> {
+    pub rpc: &'r dyn Rpc,
+    pub wallet: Option<&'r str>,
+}
+
+impl crate::deposit_mark::Ask for Door<'_> {
+    fn ask<'a>(&'a mut self, method: &'a str, params: Vec<Value>) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            match self.wallet {
+                Some(w) => self.rpc.call_in(w, method, params).await,
+                None => self.rpc.call(method, params).await,
+            }
+            .map_err(String::from)
+        })
+    }
+}
+
 /// The screen: "Allow this phone?", held sends, the send log.
 pub trait Events: Send + Sync {
     fn emit(&self, name: &str, payload: Value);
@@ -1774,7 +1792,11 @@ impl Phone {
             }
             "history" => {
                 let count = a["count"].as_u64().unwrap_or(20).clamp(1, HISTORY_MAX);
-                let r = self.rpc.call("listtransactions", vec![json!("*"), json!(count)]).await?;
+                let mut r = self.rpc.call("listtransactions", vec![json!("*"), json!(count)]).await?;
+                // A wallet restored from its words: its deposits told from the coinbase, as on the desktop.
+                if let Some(rows) = r.as_array_mut() {
+                    crate::deposit_mark::mark_list(&mut Door { rpc: &*self.rpc, wallet: None }, rows).await;
+                }
                 let mut list = history_view(&r);
                 // Note payments by name (ux, 12-02): only with the unit known, or grams could read as sats.
                 if let Ok(grams) = self.grams().await {

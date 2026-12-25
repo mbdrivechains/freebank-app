@@ -13,8 +13,9 @@
   import HelpSettings from "./HelpSettings.svelte";
   import NodeSettings from "./NodeSettings.svelte";
   import PathText from "./PathText.svelte";
+  import StackStages from "./StackStages.svelte";
   import { addSample, sayLeft, secondsLeft, type SyncSample } from "../lib/syncEta";
-  import { ecashDue, ecashInPlace, ecashRefused, ecashUpdating, shownError, stackStepWords, startView, updateEcash } from "../lib/ecashFirst";
+  import { blockOf, canStartThem, ecashDue, ecashInPlace, ecashRefused, ecashUpdating, shownError, stackStepWords, startView, updateEcash } from "../lib/ecashFirst";
   import { checkNodeAlerts } from "../lib/alerts";
   import {
     friendlyLog,
@@ -35,11 +36,11 @@
     type StackCheck,
   } from "../lib/node";
   import {
+    aOrAn,
     gigabytes,
     network,
     snapshotWords,
     stack as ownStack,
-    stackStages,
     switchNetwork,
     SNAPSHOT_PENDING_START,
     NEWER_NODE_START,
@@ -259,17 +260,37 @@
   // which other programs hold the defaults) and the install's progress.
   let own: StackStatus | null = null;
   let ownProg: StackProgress | null = null;
+  /** The eCash node's install or update has just ended and setup looks again (check): its steps stay in sight, all done,
+   *  until setup moves on, in place of the card from before it ran, with its greyed Update. */
+  let ownFinishing = false;
+  $: ownStepsShow = !!ownProg && (ownProg.running || (ownFinishing && ownProg.done));
   /** The eCash node found running is the app's own, and a newer release of it waits (v0.7.24): its Update, not Continue. */
   $: foundDue = !!stack?.found && ecashDue(own);
   /** The app's own eCash node has a newer release waiting, whether its old node still runs or not: the enforcer won't
    *  start until it's in place, so the set-up card says an update is needed and offers it, never that setup goes on by
    *  itself. (A snapshot still to load is offered its Continue first.) */
   $: ownUpdateWaits = !!own?.installed && !!own.update && !own.snapshot_pending;
+  /** The app's own eCash node is in place, with no update or snapshot waiting (v0.7.25): the set-up card is about it as
+   *  it is, running or stopped, no longer about what setting it up does. */
+  $: ownSetUp = !!own?.installed && !own.update && !own.snapshot_pending;
+  /** What the app's own eCash node and enforcer are doing while setup doesn't find them, for the screen's first words
+   *  (v0.7.25). Null when its node isn't running: then "This computer doesn't have them running yet". "node" when its
+   *  node runs and its enforcer doesn't (refused while a newer release waits, or not started). "both" when both run and
+   *  the stack check has the enforcer answering and the node answering with fewer blocks than the chain's check block
+   *  (not merely off it, as a node on another chain is). "up" when both run without that proof (easynet's check block
+   *  is its first, and a check can be from before they started): the screen then claims neither. While an install or
+   *  update runs or has just ended, it says none of these: it stops the old ones first, the status read before it no
+   *  longer holds, and its steps say where it is. */
+  $: ownRunning = !(own?.in_use && own.node_up)
+    ? null
+    : !own.enforcer_up
+      ? "node"
+      : stack?.enforcer_ok && stack.l1_behind
+        ? "both"
+        : "up";
   // On beta, easynet is offered (beta has closed, v0.6.8; before, as the way that needs no BitWindow). Easynet's own
   // offer of beta went with it.
   $: easynetOffered = $network.id === "beta" && $network.all.some(([id, , offered]) => id === "easynet" && offered);
-  $: ownStages = stackStages(ownProg?.snapshot);
-  $: ownStage = ownProg ? ownStages.findIndex(([id]) => id === ownProg!.stage) : -1;
   // Beta's (v0.5.1): the whole chain (about 890 GB), from a snapshot when one answers (looked for first),
   // its blocks on a disk of their own if the person likes.
   $: bigChain = (own?.full_gb ?? 0) >= 100;
@@ -321,7 +342,8 @@
           // The alerts read before the install still hold "Your eCash node has an update": read them again now, or the
           // box shows it once setup is past, until the next minute's check.
           checkNodeAlerts();
-          check();
+          ownFinishing = true;
+          check().finally(() => (ownFinishing = false));
         } else own = await ownStack.status(true).catch(() => own);
       }
     }, 700);
@@ -333,6 +355,9 @@
       if (c?.found) {
         stopPolling();
         check();
+      } else if (c) {
+        // The screen's first words follow it (ownRunning): the check from before it started says nothing ran.
+        stack = c;
       }
     }, 10000);
   }
@@ -753,8 +778,16 @@
         {:else}
           <h2>FreeBank needs {$network.l1}</h2>
           <p class="lede">
-            FreeBank runs alongside a <strong>{$network.l1} full node</strong> and its <strong>enforcer</strong>.
-            This computer doesn't have them running yet.
+            FreeBank runs alongside {aOrAn($network.l1)} <strong>{$network.l1} full node</strong> and its <strong>enforcer</strong>.
+            {#if ownStepsShow || ownRunning === "up"}
+              <!-- Its steps, in the card below, say where it is; or both run, and nothing proves where the node is. -->
+            {:else if ownRunning === "node"}
+              Your eCash node is running on this computer, but its enforcer isn't.
+            {:else if ownRunning === "both"}
+              Both are running on this computer, but the eCash node hasn't caught up yet.
+            {:else}
+              This computer doesn't have them running yet.
+            {/if}
           </p>
         {/if}
       </div>
@@ -762,9 +795,11 @@
       <div class="setup-cards">
       {#if $network.stack && !$network.closed}
         <div class="card steps" data-testid="own-stack">
-          <h3>{ownUpdateWaits ? "Update needed" : bigChain ? `Let FreeBank run an eCash node` : "Let FreeBank set it up"}</h3>
+          <h3>{ownUpdateWaits ? "Update needed" : ownSetUp ? "Your eCash node" : bigChain ? `Let FreeBank run an eCash node` : "Let FreeBank set it up"}</h3>
           {#if ownUpdateWaits}
             <!-- The update's own words below say what it does. -->
+          {:else if ownSetUp}
+            <!-- Its own paragraph below says how it is. -->
           {:else if bigChain}
             <p>
               FreeBank downloads an eCash node and its enforcer (about 105 MB), checks them against the hashes it
@@ -782,15 +817,9 @@
               instead, and leaves those programs alone.
             </p>
           {/if}
-          {#if ownProg?.running}
-            <ol class="stack-stages">
-              {#each ownStages as [id, label], i}
-                <li class:done={i < ownStage} class:now={i === ownStage}>
-                  {label}{#if i === ownStage && id === "download-snapshot"}: {gigabytes(ownProg.bytes)} of {gigabytes(ownProg.total)}{#if ownProg.headers}; headers {ownProg.headers.toLocaleString()}{/if}{:else if i === ownStage && id.startsWith("download")}: {megabytes(ownProg.bytes, ownProg.total)}{:else if i === ownStage && id === "sync" && ownProg.headers}: block {(ownProg.blocks ?? 0).toLocaleString()} of {ownProg.headers.toLocaleString()}{/if}
-                </li>
-              {/each}
-            </ol>
-            {#if bigChain}
+          {#if ownStepsShow && ownProg}
+            <StackStages prog={ownProg} />
+            {#if bigChain && ownProg.running}
               <div class="row-actions">
                 <button class="secondary danger-text" on:click={removeOwn} disabled={removing} data-testid="own-stack-remove">
                   {removing ? "Stopping…" : "Stop and delete"}
@@ -818,8 +847,12 @@
           {:else if own?.installed}
             {#if own.stopped_low}<p class="soft-error">{own.stopped_low}</p>{/if}
             <p data-testid="own-stack-syncing">
-              {#if own.node_up}
-                Your eCash node is catching up: block {(own.blocks ?? 0).toLocaleString()}{own.headers ? ` of ${own.headers.toLocaleString()}` : ""}.
+              {#if own.node_up && !own.enforcer_up}
+                <!-- Nothing promises its enforcer back: the watch starts it again once an hour at most, and only one the
+                     app started. Start it does. -->
+                Your eCash node is catching up: {blockOf(own.blocks, own.headers)}. Its enforcer isn't running.
+              {:else if own.node_up}
+                Your eCash node is catching up: {blockOf(own.blocks, own.headers)}.
                 FreeBank goes on by itself once it is far enough.
               {:else}
                 Your eCash node is stopped.
@@ -827,7 +860,7 @@
               {#if own.used != null}It takes {gigabytes(own.used)}{own.blocks_free != null ? `, with ${gigabytes(own.blocks_free)} free there` : ""}.{/if}
             </p>
             <div class="row-actions">
-              {#if !own.node_up}<button on:click={startOwn} disabled={checking}>Start it</button>{/if}
+              {#if canStartThem(own)}<button on:click={startOwn} disabled={checking}>Start it</button>{/if}
               <button class="secondary danger-text" on:click={removeOwn} disabled={removing || checking}>{removing ? "Stopping…" : "Stop and delete"}</button>
             </div>
           {:else}
@@ -977,7 +1010,11 @@
       </div>
     {/if}
 
-    {#if stack}
+    {#if foundDue && own && ownStepsShow && ownProg}
+      <!-- The eCash node's update, step by step, in place of the checklist, whose dots would stay green while it
+           stops the old node and enforcer (v0.7.25). -->
+      <StackStages prog={ownProg} testid="found-stack-stages" />
+    {:else if stack}
       {#if advEdited}
         <p class="hint">This list checks the saved addresses. To use the ones typed under Advanced, test them there, then
           press <em>Use these addresses</em>.</p>
@@ -997,9 +1034,7 @@
     {/if}
     {#if foundDue && own}
       <!-- Continue would only be refused: the Update is the way on, then setup carries on (watchOwn). -->
-      {#if ownProg?.running}
-        <p class="hint" data-testid="found-stack-progress">{stackStepWords(ownProg)}</p>
-      {:else}
+      {#if !ownStepsShow}
         <div class="row-actions">
           <button on:click={() => installOwn(true)} disabled={checking} data-testid="found-stack-update-go">Update to {own.update}</button>
         </div>
@@ -1331,19 +1366,6 @@
   }
   .hint.warn {
     color: var(--warn-color, #b7791f);
-  }
-  .stack-stages {
-    margin: 0.25rem 0 0;
-    padding-left: 1.2rem;
-    color: var(--muted, #8b93a1);
-  }
-  .stack-stages li.done {
-    color: inherit;
-    opacity: 0.7;
-  }
-  .stack-stages li.now {
-    color: var(--text, inherit);
-    font-weight: 600;
   }
   .earlier-choice {
     display: flex;

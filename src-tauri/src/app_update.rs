@@ -17,7 +17,8 @@
 //!   then installed through the computer's password prompt (pkexec; `admin::deb_install_script` takes the checked file
 //!   on its stdin, writes it where only root can change it, checks it again and hands it to apt); the app then restarts
 //!   from /usr/bin/freebank, now the new version. Software Updater still updates it too, when FreeBank's apt repository is set up. Without pkexec: Software
-//!   Updater or the release page.
+//!   Updater or the release page. When apt or Software Updater installs a newer package while the app runs, the app
+//!   says it is in place, as after an automatic round, and Restart now opens it (`deb_waiting`, from dpkg's record).
 //! - **Anything else** (a developer's build, a Mac app run from the disk image or from where macOS put a download
 //!   aside, a folder this user can't change or others could): the release page.
 //!
@@ -921,6 +922,46 @@ fn pending_in(app_dir: &Path, running: &str, in_place: Option<&str>) -> Option<S
     }
 }
 
+/// dpkg's record of what is installed: every user can read it, so no password is needed.
+const DPKG_STATUS: &str = "/var/lib/dpkg/status";
+
+/// For the Debian package: a newer version that apt or Software Updater installed while this copy runs, which Restart
+/// now opens (the restart starts /usr/bin/freebank again, and that is now the new version). Linux names a running
+/// program that has been replaced "… (deleted)", so dpkg's record is read only once that has happened.
+async fn deb_waiting() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    tokio::task::spawn_blocking(move || deb_waiting_in(&exe, Path::new(DPKG_STATUS), VERSION)).await.ok().flatten()
+}
+
+fn deb_waiting_in(exe: &Path, status: &Path, running: &str) -> Option<String> {
+    if running_path(exe.to_path_buf()) == exe {
+        return None;
+    }
+    let v = deb_version(&std::fs::read_to_string(status).ok()?)?;
+    newer(&v, running).then_some(v)
+}
+
+/// The version of the "freebank" package in dpkg's status file, once it is fully installed (not while apt is part way
+/// through unpacking or setting it up). An epoch or a Debian revision around it is left off.
+fn deb_version(status: &str) -> Option<String> {
+    for entry in status.split("\n\n") {
+        let field = |name: &str| {
+            entry.lines().find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(':')).map(str::trim))
+        };
+        if field("Package") != Some("freebank") {
+            continue;
+        }
+        if field("Status").and_then(|s| s.split_whitespace().nth(2)) != Some("installed") {
+            return None;
+        }
+        let v = field("Version")?;
+        let v = v.split_once(':').map_or(v, |(_, v)| v);
+        let v = v.split_once('-').map_or(v, |(v, _)| v);
+        return parse_version(v).map(|_| v.to_string());
+    }
+    None
+}
+
 #[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct AutoFailed {
     pub version: String,
@@ -1006,7 +1047,8 @@ pub async fn auto_round(
 #[derive(Serialize)]
 pub struct AutoInfo {
     pub on: bool,
-    /// Put in place by an automatic round, not running yet.
+    /// Put in place by an automatic round (or, for the Debian package, installed by apt or Software Updater), not
+    /// running yet.
     pub installed: Option<String>,
     /// This copy can update itself (an AppImage or the Mac app in Applications); otherwise the switch has no effect.
     pub can: bool,
@@ -1019,7 +1061,10 @@ pub async fn app_auto_update_get(mgr: State<'_, Arc<NodeManager>>) -> Result<Aut
     let on = mgr.settings.lock().await.auto_update;
     let how = install_kind().await;
     let can = matches!(how, Install::AppImage(_) | Install::Bundle(_));
-    let installed = pending_in(&mgr.app_dir, VERSION, version_in_place(&how).as_deref());
+    let installed = match how {
+        Install::Deb { .. } => deb_waiting().await,
+        _ => pending_in(&mgr.app_dir, VERSION, version_in_place(&how).as_deref()),
+    };
     let failed = auto_failed(&mgr.app_dir).filter(|f| newer(&f.version, VERSION));
     Ok(AutoInfo { on, installed, can, failed })
 }
@@ -1032,15 +1077,20 @@ pub async fn app_auto_update_set(mgr: State<'_, Arc<NodeManager>>, on: bool) -> 
     mgr.save_settings(s).await
 }
 
-/// "Restart now" after an automatic round: the usual restart, once nothing holds the node, with its progress on screen.
+/// "Restart now" after an automatic round, or after apt or Software Updater installed a newer Debian package: the usual
+/// restart, once nothing holds the node, with its progress on screen.
 #[tauri::command]
-pub fn app_update_restart(
+pub async fn app_update_restart(
     app: AppHandle,
     upd: State<'_, Arc<AppUpdater>>,
     mgr: State<'_, Arc<NodeManager>>,
 ) -> Result<(), String> {
     mgr.still_here()?;
-    if installed_pending(&mgr.app_dir, VERSION).is_none() {
+    let waiting = match install_kind().await {
+        Install::Deb { .. } => deb_waiting().await,
+        _ => installed_pending(&mgr.app_dir, VERSION),
+    };
+    if waiting.is_none() {
         return Err("There's no new version waiting to start.".into());
     }
     {
@@ -1127,6 +1177,63 @@ mod tests {
         assert_eq!(auto_failed(d.as_path()), Some(f));
         forget_failure(d.as_path());
         assert_eq!(auto_failed(d.as_path()), None);
+    }
+
+    /// dpkg's status file as it reads mid-list: other packages around ours, a description with continuation lines.
+    fn status_with(entry: &str) -> String {
+        format!(
+            "Package: freebank-extra\nStatus: install ok installed\nVersion: 9.9.9\n\n\
+             Package: freebanker\nStatus: install ok installed\nVersion: 8.8.8\n\n\
+             {entry}\n\n\
+             Package: zlib1g\nStatus: install ok installed\nPriority: optional\nVersion: 1:1.3.dfsg-3.1ubuntu2.1\n\
+             Description: compression library - runtime\n zlib is a library implementing the deflate method\n"
+        )
+    }
+
+    #[test]
+    fn the_debian_packages_version_is_read_from_dpkgs_record() {
+        let ours = |status: &str, version: &str| {
+            format!(
+                "Package: freebank\nStatus: {status}\nPriority: optional\nSection: utils\nInstalled-Size: 31000\n\
+                 Maintainer: FreeBank\nArchitecture: amd64\nVersion: {version}\nDepends: libwebkit2gtk-4.1-0, \
+                 libgtk-3-0\nDescription: FreeBank\n A free-banking drivechain."
+            )
+        };
+        assert_eq!(deb_version(&status_with(&ours("install ok installed", "0.7.24"))).as_deref(), Some("0.7.24"));
+        assert_eq!(deb_version(&status_with(&ours("hold ok installed", "0.7.24"))).as_deref(), Some("0.7.24"), "held");
+        assert_eq!(deb_version(&status_with(&ours("install ok installed", "1:0.7.24-2"))).as_deref(), Some("0.7.24"));
+        for part_way in ["install ok unpacked", "install ok half-installed", "install ok half-configured"] {
+            assert_eq!(deb_version(&status_with(&ours(part_way, "0.7.24"))), None, "{part_way}: apt isn't done yet");
+        }
+        assert_eq!(deb_version(&status_with(&ours("deinstall ok config-files", "0.7.24"))), None, "removed");
+        assert_eq!(deb_version(&status_with(&ours("install ok installed", "0.7"))), None, "not three numbers");
+        assert_eq!(deb_version(&status_with("Package: other\nStatus: install ok installed\nVersion: 1.0.0")), None);
+        assert_eq!(deb_version(""), None);
+    }
+
+    #[test]
+    fn a_newer_package_installed_under_the_running_app_waits_for_restart_now() {
+        let d = auto_dir("deb");
+        let status = d.as_path().join("status");
+        let installed = |v: &str| {
+            let entry = format!("Package: freebank\nStatus: install ok installed\nArchitecture: amd64\nVersion: {v}");
+            std::fs::write(&status, status_with(&entry)).unwrap();
+        };
+        let replaced = Path::new("/usr/bin/freebank (deleted)");
+        installed("0.7.24");
+        assert_eq!(deb_waiting_in(replaced, &status, "0.7.23").as_deref(), Some("0.7.24"));
+        assert_eq!(
+            deb_waiting_in(Path::new("/usr/bin/freebank"), &status, "0.7.23"),
+            None,
+            "the running program is still the one installed: nothing was put in its place"
+        );
+        assert_eq!(deb_waiting_in(replaced, &status, "0.7.24"), None, "the same version again");
+        assert_eq!(deb_waiting_in(replaced, &status, "0.7.25"), None, "an older package put back");
+        installed("0.7.26");
+        assert_eq!(deb_waiting_in(replaced, &status, "0.7.24").as_deref(), Some("0.7.26"), "the newest one installed");
+        std::fs::remove_file(&status).unwrap();
+        assert_eq!(deb_waiting_in(replaced, &status, "0.7.23"), None, "no record to read");
+        std::fs::remove_dir_all(d.as_path()).unwrap();
     }
 
     #[test]

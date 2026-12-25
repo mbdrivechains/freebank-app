@@ -259,7 +259,7 @@ async fn start_opts(mgr: &NodeManager, reindex: bool) -> Result<(), String> {
         ));
     }
     // The eCash chain started again (an easynet reset): the old chain's data moves aside first (restart.rs, v0.6.9).
-    if let Some(away) = restart::settle(mgr, Path::new(&s.datadir))? {
+    if let Some(away) = restart::settle_off_runtime(mgr, Path::new(&s.datadir)).await? {
         // Recorded, so Start over calls it "moved aside by FreeBank" and deletes it too.
         let mut now = mgr.settings.lock().await.clone();
         now.moved_aside.push(away);

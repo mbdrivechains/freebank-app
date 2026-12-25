@@ -24,7 +24,16 @@
 //      says FreeBank is warming up, with no step line and no Back; or Back pressed then doesn't follow the update
 //      (also while the old pair still stops and is found);
 //  12. the set-up card, with the app's own old eCash node still running and its enforcer refused while a newer release
-//      waits, says the node is catching up and setup goes on by itself (it never does), in place of the Update.
+//      waits, says the node is catching up and setup goes on by itself (it never does), in place of the Update;
+//  13. the eCash node screen's checklist keeps its green dots while the node's update stops them, in place of the
+//      update's steps (as the set-up card lists them);
+//  14. a catch-up count says "block 6,430 of 6,430" before the node knows of any newer block (it reads as caught up);
+//  15. once the eCash node's update ends, the screen shows the card from before it ran (its greyed Update) while setup
+//      looks again, in place of the finished steps;
+//  16. the eCash node screen says "This computer doesn't have them running yet" while the app's own eCash node runs, or
+//      puts "a" before a network's name that wants "an" ("a easynet").
+//  17. the set-up card of an installed eCash node heads "Let FreeBank set it up" and says what setting it up downloads,
+//      or says "FreeBank goes on by itself" while its enforcer isn't running, with no Start.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -42,6 +51,15 @@ const out = buildSync({
   nodePaths: [path.resolve(root, "node_modules")],
 });
 const m = await import("data:text/javascript," + encodeURIComponent(out.outputFiles[0].text));
+const netOut = buildSync({
+  entryPoints: [path.resolve(root, "src/lib/network.ts")],
+  bundle: true,
+  format: "esm",
+  write: false,
+  logLevel: "error",
+  nodePaths: [path.resolve(root, "node_modules")],
+});
+const net = await import("data:text/javascript," + encodeURIComponent(netOut.outputFiles[0].text));
 const src = (f) => readFileSync(path.resolve(root, f), "utf8");
 
 let n = 0;
@@ -208,7 +226,7 @@ await check("5. the box's update reads the alerts again once the eCash node's up
 });
 await check("5. the set-up card's update reads the alerts again when it's done", () => {
   const f = body(setup, "function watchOwn()");
-  assert.match(f, /if \(ownProg\.done\) \{[^}]*checkNodeAlerts\(\);[^}]*check\(\);/);
+  assert.match(f, /if \(ownProg\.done\) \{[^}]*checkNodeAlerts\(\);[^}]*check\(\)[.;]/);
 });
 
 // ---- 6. The box's update ends only once the update check has the new release.
@@ -292,12 +310,12 @@ await check("10. that screen says the update is needed and offers it; Continue o
   const j = setup.indexOf("{#if foundDue && own}", i + hero.length);
   assert.ok(j > 0, "the actions' own branch");
   const acts = setup.slice(j, setup.indexOf("{:else if stack?.found}", j));
-  assert.match(acts, /\{#if ownProg\?\.running\}\s*<p class="hint" data-testid="found-stack-progress">\{stackStepWords\(ownProg\)\}<\/p>/);
+  assert.match(acts, /^\{#if foundDue && own\}\s*<!--[^>]*-->\s*\{#if !ownStepsShow\}\s*<div class="row-actions">/, "the Update only while no update runs");
   assert.match(acts, /on:click=\{\(\) => installOwn\(true\)\}[^>]*data-testid="found-stack-update-go">Update to \{own\.update\}<\/button>/);
   assert.ok(!acts.includes("goOn(proceed)") && !acts.includes('"Continue"'), "no Continue while the start would be refused");
   assert.match(setup.slice(j + acts.length), /^\{:else if stack\?\.found\}\s*<div class="row-actions">\s*<button on:click=\{\(\) => goOn\(proceed\)\}/);
   // The update's end carries on by itself: watchOwn's check() goes on to the start.
-  assert.match(body(setup, "function watchOwn()"), /if \(ownProg\.done\) \{[^}]*check\(\);/);
+  assert.match(body(setup, "function watchOwn()"), /if \(ownProg\.done\) \{[^}]*check\(\)[.;]/);
 });
 
 // ---- 11. The refused start's own Update: its step line and Back stay while it runs.
@@ -350,6 +368,111 @@ await check("12. the set-up card offers the waiting update whether the old node 
   assert.ok(!/\{:else if [^}]*own\.update[^}]*!own\.node_up\}/.test(card), "not only while the old node is stopped");
   before(card, "{:else if ownUpdateWaits && own}", "FreeBank goes on by itself", "the update before the catching-up words");
   before(card, "{:else if ownUpdateWaits && own}", "{:else if own?.installed}", "the update branch first");
+});
+
+// ---- 13. The eCash node screen while its update runs: the steps, not the checklist's green dots.
+const stages = src("src/components/StackStages.svelte");
+await check("13. the found node's screen shows the update's steps in place of the checklist while it runs", () => {
+  assert.match(
+    setup,
+    /\{#if foundDue && own && ownStepsShow && ownProg\}\s*<!--[\s\S]*?-->\s*<StackStages prog=\{ownProg\} testid="found-stack-stages" \/>\s*\{:else if stack\}\s*\{#if advEdited\}/,
+  );
+  assert.ok(!setup.includes('data-testid="found-stack-progress"'), "not a one-line step beside green dots");
+  assert.match(setup, /\$: ownStepsShow = !!ownProg && \(ownProg\.running \|\| \(ownFinishing && ownProg\.done\)\);/);
+});
+await check("13. the set-up card and that screen share one list of steps", () => {
+  assert.match(setup, /\{#if ownStepsShow && ownProg\}\s*<StackStages prog=\{ownProg\} \/>\s*\{#if bigChain && ownProg\.running\}/);
+  assert.ok(!setup.includes('<ol class="stack-stages">'), "no second copy");
+  assert.match(stages, /\$: now = prog\.done \? stages\.length : stages\.findIndex\(\(\[id\]\) => id === prog\.stage\);/, "all done once it has ended");
+  assert.match(stages, /<li class:done=\{i < now\} class:now=\{i === now\}>/);
+});
+
+// ---- 14. A catch-up count names the tip only once the node knows of a higher one.
+await check("14. the block count leaves out \"of N\" until the node knows of more blocks than it has", () => {
+  const n = (x) => x.toLocaleString();
+  assert.equal(m.blockOf(6430, 6430), `block ${n(6430)}`, "just started: no newer block known");
+  assert.equal(m.blockOf(6430, 8244), `block ${n(6430)} of ${n(8244)}`);
+  assert.equal(m.blockOf(8244, 8244), `block ${n(8244)}`, "caught up");
+  assert.equal(m.blockOf(null, null), "block 0");
+  assert.equal(m.blockOf(5, null), "block 5");
+  assert.equal(m.stackStepWords(prog({ running: true, stage: "sync", blocks: 6430, headers: 6430 })), `Catch up with the chain: block ${n(6430)}`);
+  assert.equal(m.stackStepWords(prog({ running: true, stage: "sync", blocks: 6430, headers: 8244 })), `Catch up with the chain: block ${n(6430)} of ${n(8244)}`);
+});
+await check("14. every catch-up count goes through it", () => {
+  assert.match(stages, /id === "sync" && prog\.headers\}: \{blockOf\(prog\.blocks, prog\.headers\)\}/, "the steps");
+  assert.match(setup, /Your eCash node is catching up: \{blockOf\(own\.blocks, own\.headers\)\}\./, "the set-up card");
+  assert.match(src("src/lib/ecashFirst.ts"), /if \(p\.stage === "sync" && p\.headers\) return `\$\{label\}: \$\{blockOf\(p\.blocks, p\.headers\)\}`;/, "the step line");
+  // No count of its own left: the old forms put "of" and the tip after the blocks, in markup or a template.
+  for (const [f, t] of [["Setup", setup], ["StackStages", stages]]) {
+    assert.ok(!/blocks \?\? 0\)\.toLocaleString\(\)/.test(t), `${f}: a block count of its own`);
+    assert.ok(!/ of \{[\w.?]*headers\.toLocaleString\(\)\}/.test(t) && !/ of \$\{[\w.?]*headers\.toLocaleString\(\)\}/.test(t), `${f}: a tip of its own`);
+  }
+  const ef = src("src/lib/ecashFirst.ts");
+  assert.equal((ef.match(/ of \$\{headers\.toLocaleString\(\)\}/g) ?? []).length, 1, "ecashFirst: only blockOf names the tip");
+});
+
+// ---- 15. The update's end: its finished steps, not the card from before it ran.
+await check("15. once the eCash node's update ends, its finished steps stay while setup looks again", () => {
+  const f = body(setup, "function watchOwn()");
+  assert.match(f, /if \(ownProg\.done\) \{\s*(?:\/\/[^\n]*\s*)*checkNodeAlerts\(\);\s*ownFinishing = true;\s*check\(\)\.finally\(\(\) => \(ownFinishing = false\)\);/);
+  assert.match(setup, /let ownFinishing = false;/);
+  assert.equal((setup.match(/ownFinishing = true/g) ?? []).length, 1, "set only there");
+});
+
+// ---- 16. The eCash node screen's first words: what runs, and the right article.
+await check("16. the article before a network's name", () => {
+  for (const [name, a] of [["eCash", "an"], ["easynet", "an"], ["eCash beta", "an"], ["beta", "a"], ["Bitcoin", "a"], ["Easynet", "an"]]) {
+    assert.equal(net.aOrAn(name), a, name);
+  }
+  assert.match(setup, /FreeBank runs alongside \{aOrAn\(\$network\.l1\)\} <strong>\{\$network\.l1\} full node<\/strong>/);
+  assert.ok(!/alongside a <strong>/.test(setup), "no fixed \"a\"");
+});
+await check("16. the screen says what of the app's own eCash side runs", () => {
+  // "Hasn't caught up" only for a node proven behind the check block, never for one that is merely off it.
+  assert.match(src("src-tauri/src/node/detect.rs"), /l1_behind: rest_ok_blocks\.is_some_and\(\|b\| b < pin_height\(\)\),/);
+  assert.match(src("src/lib/node.ts"), /\n  l1_behind: boolean;\n/);
+  assert.ok(!/ownRunning =[^;]*on_beta/.test(setup), "not from on_beta");
+  // The check it reads follows the node while it syncs, and stays from before only when that check is found.
+  assert.match(
+    setup,
+    /function watchSyncingOwn\(\) \{[\s\S]*?if \(c\?\.found\) \{\s*stopPolling\(\);\s*check\(\);\s*\} else if \(c\) \{\s*(?:\/\/[^\n]*\s*)*stack = c;\s*\}/,
+  );
+  const wso = setup.slice(setup.indexOf("function watchSyncingOwn() {"), setup.indexOf("}, 10000);", setup.indexOf("function watchSyncingOwn() {")));
+  assert.equal((wso.match(/stack = /g) ?? []).length, 1, "kept only when it isn't found: check() reads a found one itself");
+  assert.match(
+    setup,
+    /\$: ownRunning = !\(own\?\.in_use && own\.node_up\)\s*\? null\s*: !own\.enforcer_up\s*\? "node"\s*: stack\?\.enforcer_ok && stack\.l1_behind\s*\? "both"\s*: "up";/,
+  );
+  const i = setup.indexOf("FreeBank runs alongside {aOrAn(");
+  const lede = setup.slice(i, setup.indexOf("</p>", i));
+  assert.match(
+    lede,
+    /\{#if ownStepsShow \|\| ownRunning === "up"\}\s*<!--[^>]*-->\s*\{:else if ownRunning === "node"\}\s*Your eCash node is running on this computer, but its enforcer isn't\.\s*\{:else if ownRunning === "both"\}\s*Both are running on this computer, but the eCash node hasn't caught up yet\.\s*\{:else\}\s*This computer doesn't have them running yet\.\s*\{\/if\}/,
+  );
+});
+
+// ---- 17. The set-up card of an installed eCash node.
+await check("17. an installed eCash node's card is about it as it is", () => {
+  assert.match(setup, /\$: ownSetUp = !!own\?\.installed && !own\.update && !own\.snapshot_pending;/);
+  assert.match(
+    setup,
+    /<h3>\{ownUpdateWaits \? "Update needed" : ownSetUp \? "Your eCash node" : bigChain \? `Let FreeBank run an eCash node` : "Let FreeBank set it up"\}<\/h3>\s*\{#if ownUpdateWaits\}\s*<!--[^>]*-->\s*\{:else if ownSetUp\}\s*<!--[^>]*-->\s*\{:else if bigChain\}/,
+  );
+});
+await check("17. its enforcer down: said, with Start, and no promise", () => {
+  const i = setup.indexOf('data-testid="own-stack-syncing"');
+  const para = setup.slice(i, setup.indexOf("</p>", i));
+  assert.match(
+    para,
+    /\{#if own\.node_up && !own\.enforcer_up\}\s*<!--[^>]*-->\s*Your eCash node is catching up: \{blockOf\(own\.blocks, own\.headers\)\}\. Its enforcer isn't running\.\s*\{:else if own\.node_up\}\s*Your eCash node is catching up: \{blockOf\(own\.blocks, own\.headers\)\}\.\s*FreeBank goes on by itself once it is far enough\.\s*\{:else\}\s*Your eCash node is stopped\./,
+  );
+  assert.equal((para.match(/goes on by itself/g) ?? []).length, 1, "only while both run");
+  const acts = setup.slice(setup.indexOf("</p>", i), setup.indexOf("</div>", setup.indexOf("</p>", i)));
+  assert.match(acts, /\{#if canStartThem\(own\)\}<button on:click=\{startOwn\} disabled=\{checking\}>Start it<\/button>\{\/if\}/);
+  // Start whenever one of them is down: in this branch no update or snapshot waits, so that is all canStartThem asks.
+  assert.ok(m.canStartThem({ node_up: true, enforcer_up: false, snapshot_pending: null, update: null }), "node up, enforcer down");
+  assert.ok(m.canStartThem({ node_up: false, enforcer_up: false, snapshot_pending: null, update: null }), "both down");
+  assert.ok(!m.canStartThem({ node_up: true, enforcer_up: true, snapshot_pending: null, update: null }), "both up");
 });
 
 await check("the eCash install's stage in words", () => {

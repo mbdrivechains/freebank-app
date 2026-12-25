@@ -156,10 +156,43 @@ pub fn remember(datadir: &Path) {
 
 /// Before a start, with nothing using the folder: an old chain's data moves aside. The folder it went to, if it did.
 pub fn settle(mgr: &NodeManager, datadir: &Path) -> Result<Option<String>, String> {
+    Ok(settled(mgr, datadir, settle_files(datadir)?))
+}
+
+/// `settle` for a start: the work on the files runs off the async runtime (a move to another disk copies the chain,
+/// and old chains are deleted), so it holds none of the runtime's workers meanwhile.
+pub async fn settle_off_runtime(mgr: &NodeManager, datadir: &Path) -> Result<Option<String>, String> {
+    let d = datadir.to_path_buf();
+    let s = crate::fsmove::off_runtime(move || settle_files(&d)).await??;
+    Ok(settled(mgr, datadir, s))
+}
+
+/// What `settle_files` did: nothing to move, or the old chain's data moved aside, with what the Node tab says.
+#[derive(Debug, PartialEq)]
+enum Settled {
+    Kept,
+    Moved { away: String, said: String },
+}
+
+/// `settle_files`' outcome, on the node manager: the folder it moved to, if it did.
+fn settled(mgr: &NodeManager, datadir: &Path, s: Settled) -> Option<String> {
+    match s {
+        Settled::Kept => {
+            say_mismatch(mgr, datadir);
+            None
+        }
+        Settled::Moved { away, said } => {
+            *mgr.restarted.lock().unwrap() = Some(said);
+            Some(away)
+        }
+    }
+}
+
+/// `settle`'s work on the files alone.
+fn settle_files(datadir: &Path) -> Result<Settled, String> {
     if old_chain(datadir).is_none() {
-        say_mismatch(mgr, datadir);
         tidy(datadir);
-        return Ok(None);
+        return Ok(Settled::Kept);
     }
     let n = crate::network::current();
     let magic = old_magic(datadir, checked_magic(n));
@@ -195,8 +228,7 @@ pub fn settle(mgr: &NodeManager, datadir: &Path) -> Result<Option<String>, Strin
     );
     let which = if freebank_only { "FreeBank's chain" } else { "the eCash chain" };
     crate::activity::note(&format!("node: {which} started again; the old chain's data moved to {}", away.display()));
-    *mgr.restarted.lock().unwrap() = Some(said);
-    Ok(Some(away.to_string_lossy().into_owned()))
+    Ok(Settled::Moved { away: away.to_string_lossy().into_owned(), said })
 }
 
 /// How many earlier chains' data stay set aside beside a data folder; older ones are deleted at the next start, so
@@ -268,6 +300,13 @@ fn now() -> u64 {
 /// is a copy, then the original's removal. All of it moves or none: on a failure what moved comes back, and the folder
 /// made for it goes.
 fn move_aside(datadir: &Path) -> Result<PathBuf, String> {
+    move_aside_with(datadir, &crate::fsmove::move_all)
+}
+
+type MoveAll = dyn Fn(&[(PathBuf, PathBuf)]) -> std::io::Result<()>;
+
+/// `move_aside` with the moves given, so that a test can make them fail.
+fn move_aside_with(datadir: &Path, move_all: &MoveAll) -> Result<PathBuf, String> {
     let real = datadir.canonicalize().map_err(|e| format!("{}: {}", datadir.display(), e))?;
     let away = if same_disk_as_parent(&real) {
         PathBuf::from(detect::away_path(&real))
@@ -281,9 +320,16 @@ fn move_aside(datadir: &Path) -> Result<PathBuf, String> {
         .map(|name| (real.join(name), away.join(name)))
         .filter(|(from, _)| std::fs::symlink_metadata(from).is_ok())
         .collect();
-    if let Err(e) = crate::fsmove::move_all(&moves) {
+    if let Err(e) = move_all(&moves) {
         let _ = std::fs::remove_dir(&away);
-        return Err(e.to_string());
+        return Err(match crate::fsmove::busy_mount(&e) {
+            Some(p) => format!(
+                "{} is a disk or mount of its own, so FreeBank can't move the old chain's data aside. Move what's in \
+                 it somewhere else, then start the FreeBank node again.",
+                p.display()
+            ),
+            None => e.to_string(),
+        });
     }
     Ok(away)
 }
@@ -346,6 +392,11 @@ pub async fn restart_old(mgr: &NodeManager) {
     }
     let Some(why) = old_chain(Path::new(&s.datadir)) else {
         say_mismatch(mgr, Path::new(&s.datadir));
+        return;
+    };
+    // Claimed for the stop and the start, as Restart is: meanwhile its status says so, never that it has stopped. Not in
+    // the middle of something else: that one decides, and this looks again next time.
+    let Ok(_busy) = mgr.busy("Restarting FreeBank…") else {
         return;
     };
     crate::activity::note(&format!("node: it runs on an old chain ({why}); starting it again"));
@@ -416,6 +467,54 @@ mod tests {
         assert_eq!(settle(&mgr, &d).unwrap(), None);
         assert!(mgr.restarted.lock().unwrap().is_none());
         assert_eq!(std::fs::read_to_string(d.join(MOVED_RECORD)).unwrap(), moved.to_string());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_start_moves_the_old_chain_aside_off_the_runtime() {
+        let d = folder("00000001a4105dc30c636e71ac2d844caa32d6fa2e9aacc5b2225ea772dd9490");
+        let mgr = NodeManager::new(d.join("app"));
+        let away = settle_off_runtime(&mgr, &d).await.unwrap().expect("moved");
+        assert!(!d.join("blocks").exists() && d.join("wallet.dat").is_file());
+        assert!(Path::new(&away).join("blocks/index").is_dir());
+        let said = mgr.restarted.lock().unwrap().clone().unwrap();
+        assert!(said.ends_with(&format!(" is in {}.", away)), "{said}");
+        assert_eq!(settle_off_runtime(&mgr, &d).await, Ok(None), "nothing more the next time");
+    }
+
+    #[test]
+    fn a_chain_folder_that_is_a_mount_point_is_said_plainly_and_nothing_moves() {
+        let d = folder("00000001a4105dc30c636e71ac2d844caa32d6fa2e9aacc5b2225ea772dd9490");
+        let real = d.canonicalize().unwrap();
+        // A rename of a mount point is refused as busy (EBUSY); the rest move for real, then come back.
+        let mounted = |pairs: &[(PathBuf, PathBuf)]| {
+            crate::fsmove::move_all_with(pairs, &|a, b| {
+                if a.ends_with("blocks") {
+                    Err(std::io::Error::from_raw_os_error(16))
+                } else {
+                    std::fs::rename(a, b)
+                }
+            })
+        };
+        let said = move_aside_with(&d, &mounted).unwrap_err();
+        assert_eq!(
+            said,
+            format!(
+                "{} is a disk or mount of its own, so FreeBank can't move the old chain's data aside. Move what's in \
+                 it somewhere else, then start the FreeBank node again.",
+                real.join("blocks").display()
+            )
+        );
+        for kept in ["blocks/index", "chainstate", "bmm.dat", "mainblockhash.dat", "wallet.dat"] {
+            assert!(d.join(kept).exists(), "{kept} stays");
+        }
+        let aside = format!("{}.old-", real.file_name().unwrap().to_string_lossy());
+        let beside = std::fs::read_dir(real.parent().unwrap()).unwrap().flatten();
+        assert!(!beside.into_iter().any(|e| e.file_name().to_string_lossy().starts_with(&aside)), "no folder left aside");
+        // Any other failure keeps its own text.
+        let denied = |pairs: &[(PathBuf, PathBuf)]| {
+            crate::fsmove::move_all_with(pairs, &|_, _| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)))
+        };
+        assert!(!move_aside_with(&d, &denied).unwrap_err().contains("of its own"));
     }
 
     #[test]

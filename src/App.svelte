@@ -32,7 +32,7 @@
   import WalletBanner from "./components/WalletBanner.svelte";
   import WalletSettings from "./components/WalletSettings.svelte";
   import { holdAddresses } from "./lib/walletSeed";
-  import { checkForUpdate, node, update, versions, type Obliterated, type Removed } from "./lib/node";
+  import { checkForUpdate, downStatus, node, update, versions, type NodeStatus, type Obliterated, type Removed } from "./lib/node";
   import { appUpdate, loadAptOffer, startAppUpdateChecks } from "./lib/appUpdate";
   import AppUpdate from "./components/AppUpdate.svelte";
   import NodeAlerts from "./components/NodeAlerts.svelte";
@@ -64,6 +64,7 @@
   import { openReport, reportDraft } from "./lib/report";
   import SecurityAlerts from "./components/SecurityAlerts.svelte";
   import StackAlert from "./components/StackAlert.svelte";
+  import NodeStopped from "./components/NodeStopped.svelte";
   import NetworkClosed from "./components/NetworkClosed.svelte";
   import GivenAddresses from "./components/GivenAddresses.svelte";
   import DepositPanel from "./components/DepositPanel.svelte";
@@ -91,6 +92,14 @@
   let blockchainInfo: BlockchainInfo | null = null;
   // Back on setup (Stop and delete, Remove FreeBank), the header's block would be the stopped node's last one.
   $: if (!connected) blockchainInfo = null;
+  /** The app's own FreeBank node, down (v0.7.25): its RPC failing can't say it has stopped, so a failed refresh reads its
+   *  status (which notes the stop). While it is down, every tab but Node says so, and the header shows no block. */
+  let nodeDown: NodeStatus | null = null;
+  $: if (!connected) nodeDown = null;
+  /** A connection the app doesn't manage (Connection settings pointing at another node, or the phone's app) failed its
+   *  last refresh: the header shows no block until one works. Its status isn't the app's to read, so no notice. */
+  let otherFailed = false;
+  $: if (!connected) otherFailed = false;
   // v0.2.6 (the UX walk-through): four tabs, Home · Credit · eCash · Node, and Settings behind the gear. Send, Receive
   // and Deposit open in place on Home, as on the phone page.
   let currentView: "home" | "credit" | "ecash" | "node" | "settings" = "home";
@@ -325,10 +334,14 @@
         api.getTransactions(20),
         api.getBlockchainInfo(),
       ]);
+      nodeDown = null;
+      otherFailed = false;
       // What the wallet held, for Home's card if the node later moves to a new chain (v0.7.11, lib/moved.ts).
       if (localNode && !isPWA) rememberBalance($network.id, balance, Math.floor(Date.now() / 1000));
     } catch (e) {
       if (!quiet) error = nice(e);
+      if (localNode && !isPWA) nodeDown = downStatus(await node.status().catch(() => null));
+      else otherFailed = true;
     }
   }
 
@@ -453,7 +466,7 @@
             {/each}
           </select>
         {/if}
-        {#if blockchainInfo}
+        {#if blockchainInfo && !nodeDown && !otherFailed}
           <span class="network">{networkName(blockchainInfo)} · block {blockchainInfo.blocks.toLocaleString()}</span>
         {/if}
         {#if connected && localNode && !isPWA}
@@ -643,6 +656,12 @@
         </button>
       {/if}
     </nav>
+
+    {#if nodeDown && currentView !== "node"}
+      <!-- The Node tab says it itself. -->
+      <!-- After its Start, the next refresh decides: a node starting isn't down, and the block comes back once it answers. -->
+      <NodeStopped st={nodeDown} afterStart={() => refresh(true)} />
+    {/if}
 
     {#if error}
       <Notice kind="error" message={error} on:dismiss={() => (error = "")} />

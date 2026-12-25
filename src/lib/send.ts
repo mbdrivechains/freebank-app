@@ -17,7 +17,7 @@ import { writable } from "svelte/store";
 import { api, tauriInvoke, type Transaction, type WalletTx } from "./api";
 import { fmtEcx, SATS_PER_ECX } from "./amount";
 import { BASE_TICKER } from "./brand";
-import { coinKind, receiptWay, type ReceiptRow, type ReceiptWay } from "./receipts";
+import { coinKind, kindName, receiptWay, type ReceiptRow, type ReceiptWay } from "./receipts";
 
 export type Speed = "next" | "hour" | "cheap";
 
@@ -349,10 +349,16 @@ export function describeTx(t: WalletTx, log: SendLogEntry[]): TxView {
     }
   } else {
     const got = details.find((d) => d.category === "receive" || d.category === "generate" || d.category === "immature");
-    const amount = sats(got?.amount ?? t.amount);
     const kind = got ?? details.find((d) => d.category === "orphan");
-    way = receiptWay(coinKind(kind?.category ?? "receive", Number(kind?.amount ?? t.amount), kind?.label));
-    what = `Received ${ecxText(amount)}`;
+    // The detail's amount: gettransaction's own counts nothing for a block's coins until they can be spent.
+    const amount = sats(kind?.amount ?? t.amount);
+    const k = coinKind(kind?.category ?? "receive", Number(kind?.amount ?? t.amount), kind?.label);
+    way = receiptWay(k);
+    // As its row names it (TransactionItem): a deposit, a refund or a won block, with its amount ("no fees": nothing).
+    what =
+      k === "received"
+        ? `Received ${ecxText(amount)}`
+        : `${kindName(k, kind?.category)} · ${k === "won" && amount === 0 ? "no fees" : ecxText(amount)}`;
     rows.push({ label: "Amount", value: ecxText(amount) });
     if (got?.address) rows.push({ label: "At", value: got.address, mono: true });
   }

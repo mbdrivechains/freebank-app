@@ -381,8 +381,10 @@ export const api = {
     return fbCall('getblockcount') as Promise<number>;
   },
 
-  /** A wallet transaction; "RPC error -5: …" when this wallet doesn't know it */
+  /** A wallet transaction; "RPC error -5: …" when this wallet doesn't know it. On the desktop its coinbase deposits
+   *  carry the deposit label even in a wallet restored from its words (Rust deposit_mark), as the lists' do. */
   async getTransaction(txid: string): Promise<WalletTx> {
+    if (isTauri) return tauriInvoke('get_transaction', { txid }) as Promise<WalletTx>;
     return fbCall('gettransaction', [txid]) as Promise<WalletTx>;
   },
 

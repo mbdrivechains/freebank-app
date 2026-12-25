@@ -431,7 +431,28 @@ pub async fn caught_up(mgr: &NodeManager) -> Option<bool> {
     Some(wait_synced(&st, s, 0, false, false).await)
 }
 
-fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+/// A program the app started in a session of its own (`spawn_detached`): its process id, and how it ended once it has.
+struct Detached {
+    pid: u32,
+    ended: Arc<Mutex<Option<std::process::ExitStatus>>>,
+}
+
+impl Detached {
+    fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// How it ended, once it has (and has been waited on).
+    fn ended(&self) -> Option<std::process::ExitStatus> {
+        *self.ended.lock().unwrap()
+    }
+}
+
+/// Start `cmd` in a session of its own, so it outlives the app (the eCash node and the enforcer stay up when "Keep
+/// running" keeps the FreeBank node). A thread waits on it, so when it ends while the app runs (stopped, crashed, or
+/// stopped by the watch and started again) it leaves no zombie under the app, and how it ended is kept. The thread
+/// holds nothing else: when the app exits, it goes and the program runs on.
+fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<Detached> {
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     unsafe {
@@ -441,7 +462,20 @@ fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::proce
             Ok(())
         });
     }
-    cmd.spawn()
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let ended = Arc::new(Mutex::new(None));
+    let to = ended.clone();
+    let waiter = std::thread::Builder::new().name(format!("wait-{pid}")).spawn(move || {
+        if let Ok(status) = child.wait() {
+            *to.lock().unwrap() = Some(status);
+        }
+    });
+    if let Err(e) = waiter {
+        // It runs all the same; it only lingers as a zombie once it ends, until the app exits.
+        crate::activity::note(&format!("stack: nothing waits on process {pid}: {e}"));
+    }
+    Ok(Detached { pid, ended })
 }
 
 /// What a plain start says while a chosen snapshot isn't loaded yet; the screens offer Continue on it.
@@ -558,7 +592,7 @@ async fn start_inner(mgr: &NodeManager, why: Why) -> Result<(), String> {
             mgr.save_settings(settings).await?;
         }
     }
-    let mut node_child: Option<std::process::Child> = None;
+    let mut node_child: Option<Detached> = None;
     if !node_up {
         for port in [st.ports.p2p, st.ports.rpc, st.ports.zmq] {
             if let Some(h) = holder(port) {
@@ -590,18 +624,17 @@ async fn start_inner(mgr: &NodeManager, why: Why) -> Result<(), String> {
         if let Err(e) = check_watch(why) {
             // The node it just started may not have written its pid file yet, so the stop could miss it: it goes here
             // (v0.6.1 re-review 2).
-            if let Some(mut c) = node_child.take() {
+            if let Some(c) = node_child.take() {
                 #[cfg(unix)]
                 unsafe {
                     libc::kill(c.id() as libc::pid_t, libc::SIGTERM);
                 }
                 wait_gone(c.id(), &node_bin, 180).await;
-                let _ = c.try_wait();
             }
             return Err(e);
         }
         // One that ends at its start (bad data, a bad config) says so now, not after five minutes (v0.6.1 review 2).
-        if let Some(Ok(Some(status))) = node_child.as_mut().map(|c| c.try_wait()) {
+        if let Some(status) = node_child.as_ref().and_then(|c| c.ended()) {
             let words = last_words(&st.node_files(s).join("debug.log")).map(|w| format!(" {}", w)).unwrap_or_default();
             return Err(format!("The eCash node stopped as it started ({}).{}", status, words));
         }
@@ -1475,6 +1508,8 @@ pub async fn remove(mgr: &Arc<NodeManager>) -> Result<Removed, String> {
         return Err("FreeBank hasn't set up an eCash node of its own here.".into());
     };
     let settings = mgr.settings.lock().await.clone();
+    // Claimed until the stack is gone: the FreeBank node's status says it is stopping, not that it stopped by itself.
+    let _busy = if st.in_use(&settings) { Some(mgr.busy("Stopping FreeBank…")?) } else { None };
     if st.in_use(&settings) {
         crate::node::process::stop(mgr).await.map_err(|e| format!("The FreeBank node didn't stop, so nothing was deleted: {}", e))?;
     }
@@ -2169,6 +2204,29 @@ mod tests {
 
     fn easy() -> &'static Stack {
         network::EASYNET.stack.unwrap()
+    }
+
+    /// A detached program that ends while the app runs is waited on: how it ended is kept, and it isn't left as a
+    /// zombie under the app (each of the watch's restarts left one).
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_program_is_waited_on() {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", "exit 3"]);
+        let d = spawn_detached(&mut c).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while d.ended().is_none() {
+            assert!(Instant::now() < until, "nothing waited on it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(d.ended().unwrap().code(), Some(3));
+        // Waited on is reaped: no zombie of ours under its id (by now another process may have the id, never as ours).
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", d.id())) {
+            let mut f = stat[stat.rfind(')').unwrap() + 2..].split(' ');
+            let (state, ppid) = (f.next().unwrap(), f.next().unwrap().parse::<u32>().unwrap());
+            assert!(!(state == "Z" && ppid == std::process::id()), "a zombie of ours: {stat}");
+        }
     }
 
     #[test]

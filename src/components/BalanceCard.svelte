@@ -4,11 +4,12 @@
   import { network } from "../lib/network";
   import { fmtEcx } from "../lib/amount";
   import { api, type Transaction } from "../lib/api";
-  import { depositArrivingLine, depositsOnWay, getPending, maturity, onWayLine, type Pending } from "../lib/deposit";
+  import { depositArrivingLine, depositsOnWay, getPending, maturity, onWayLine, pendingKey, pendingMoved, type Pending } from "../lib/deposit";
   import { depositList, depositRecords } from "../lib/inout";
 
   export let balance: number;
-  export let onRefresh: () => Promise<void>;
+  /** Reads the balance and the list again; quietly: a failure says nothing (App.svelte refresh). */
+  export let onRefresh: (quiet?: boolean) => Promise<void>;
   /** Home's newest transactions (App.svelte's list): they tell whether the coins arriving are all deposits. */
   export let transactions: Transaction[] = [];
 
@@ -29,9 +30,15 @@
   // The pending line (v0.2.0): getbalance counts spendable coins only, so a payment on its way in, or a
   // deposit in its first FreeBank block, shows here (getwalletinfo). Read with each balance, and every 15 s.
   let pending: Pending = { unconfirmed: 0, immature: 0 };
+  // When the amounts on their way change (a payment, or a block's coins, arriving or done), the list is read again
+  // straight away, quietly (v0.7.25, pendingMoved). Before, Home could say a deposit was arriving while its list still
+  // said "No transactions yet", with the hint to get coins first.
+  let lastPending: string | null = null;
   async function loadPending() {
     try {
       pending = await getPending();
+      if (pendingMoved(lastPending, pending)) void onRefresh(true);
+      lastPending = pendingKey(pending);
     } catch {
       // A busy or restarting node: keep the last answer.
     }
@@ -47,7 +54,9 @@
   $: onWay = depositsOnWay($depositRecords);
   // All deposits: a countdown to the last; anything else arriving keeps the line's own words.
   $: depositsArriving = depositArrivingLine(transactions, pending.immature, $maturity, $network.block_minutes);
-  $: balance, loadPending();
+  // Read again with each new balance or list too, so the card follows a list that moved first (the deposit's row in
+  // the list while the card still said it was on its way).
+  $: balance, transactions, loadPending();
   const timer = setInterval(loadPending, 15000);
   onDestroy(() => clearInterval(timer));
 </script>

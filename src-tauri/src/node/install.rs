@@ -536,17 +536,16 @@ async fn update(mgr: &Arc<NodeManager>) -> Result<(), String> {
         s.stage = "stop".into();
         s.note = None;
     });
-    let running = {
-        let _busy = mgr.busy(&format!("Updating to {}…", tag))?;
-        let running = super::process::child_alive(mgr).await;
-        if running {
-            super::process::stop(mgr).await?;
-        }
-        let mut s = mgr.settings.lock().await.clone();
-        s.installed_tag = Some(tag.clone());
-        mgr.save_settings(s).await?;
-        running
-    };
+    // Held through the start too: between the stop and the start the node's status says "Updating to …", never that it
+    // has stopped (the screens show a stopped node as one to start).
+    let _busy = mgr.busy(&format!("Updating to {}…", tag))?;
+    let running = super::process::child_alive(mgr).await;
+    if running {
+        super::process::stop(mgr).await?;
+    }
+    let mut s = mgr.settings.lock().await.clone();
+    s.installed_tag = Some(tag.clone());
+    mgr.save_settings(s).await?;
 
     set(&p, |s| s.stage = "start".into());
     // From a release the chain no longer runs on (it was refused at its start): the new one starts at once.
@@ -649,6 +648,17 @@ fn settle_datadir(
     created: &[String],
     move_aside: bool,
 ) -> Result<Option<String>, String> {
+    settle_datadir_with(datadir, seen, created, move_aside, &|a, b| std::fs::rename(a, b))
+}
+
+/// `settle_datadir` with the move's rename given, so that a test can make it fail.
+fn settle_datadir_with(
+    datadir: &Path,
+    seen: &detect::DatadirCheck,
+    created: &[String],
+    move_aside: bool,
+    rename: &crate::fsmove::Rename,
+) -> Result<Option<String>, String> {
     if let Some(u) = super::lock::in_use(datadir, &[]) {
         return Err(format!(
             "{} Nothing was changed. Stop it first, or choose another data folder under Advanced.",
@@ -666,8 +676,18 @@ fn settle_datadir(
         return Ok(None);
     }
     let away = seen.away.clone().unwrap_or_default();
-    crate::fsmove::move_path(datadir, Path::new(&away))
-        .map_err(|e| format!("Couldn't move {} aside: {}", datadir.display(), e))?;
+    crate::fsmove::move_with(datadir, Path::new(&away), rename).map_err(|e| {
+        if crate::fsmove::mount_refused(datadir, &e) {
+            // Shown on the install screen, whose button is "Try again".
+            format!(
+                "{} is a disk or mount of its own, so FreeBank can't move it aside. Move what's in it somewhere \
+                 else, then press Try again.",
+                datadir.display()
+            )
+        } else {
+            format!("Couldn't move {} aside: {}", datadir.display(), e)
+        }
+    })?;
     Ok(Some(away))
 }
 
@@ -735,7 +755,11 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool) -> Re
         s.stage = "config".into();
         s.note = None;
     });
-    let moved = settle_datadir(&datadir, &dd, &settings.created(), move_aside)?;
+    // Off the async runtime: a move to another disk copies the whole folder (fsmove).
+    let moved = {
+        let (d, created) = (datadir.clone(), settings.created());
+        crate::fsmove::off_runtime(move || settle_datadir(&d, &dd, &created, move_aside)).await??
+    };
     std::fs::create_dir_all(&datadir).map_err(|e| e.to_string())?;
     std::fs::write(datadir.join(DATADIR_MARK), b"").map_err(|e| e.to_string())?;
     write_conf(&datadir, tag_name)?;
@@ -1028,6 +1052,43 @@ mod tests {
         assert_eq!(c, "rpcuser=u\nrpcpassword=not-a-real-one\ncoinbasetag=third\n");
         assert!(!d.join("freebank.conf.new").exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A data folder that is a mount point can't be moved aside: said plainly, and nothing moves.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_is_a_mount_point_is_said_plainly_and_stays() {
+        let d = super::super::testnode::temp("settle-mount");
+        let datadir = d.join(".freebank");
+        std::fs::create_dir_all(datadir.join("blocks")).unwrap();
+        std::fs::write(datadir.join("wallet.dat"), b"theirs").unwrap();
+        let seen = detect::check_datadir(&datadir);
+        assert_eq!(seen.kind, "other");
+        // A rename of a mount point is refused as busy (EBUSY).
+        let mounted = |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::Error::from_raw_os_error(16)) };
+        let err = settle_datadir_with(&datadir, &seen, &[], true, &mounted).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is a disk or mount of its own, so FreeBank can't move it aside. Move what's in it somewhere \
+                 else, then press Try again.",
+                datadir.display()
+            )
+        );
+        assert!(datadir.join("wallet.dat").is_file() && datadir.join("blocks").is_dir(), "nothing moved");
+        assert!(!Path::new(seen.away.as_deref().unwrap()).exists(), "nothing aside");
+        // Any other failure keeps its own text.
+        let denied = |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) };
+        let err = settle_datadir_with(&datadir, &seen, &[], true, &denied).unwrap_err();
+        assert!(err.starts_with(&format!("Couldn't move {} aside: ", datadir.display())), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+        // The words name the install screen's button: it must stay "Try again".
+        let setup = include_str!("../../../src/components/Setup.svelte");
+        let shown = setup.find("{#if install?.error}").expect("the install screen shows its error");
+        assert!(
+            setup[shown..].split("{:else").next().unwrap().contains("<button on:click={startInstall}>Try again</button>"),
+            "the install error's button"
+        );
     }
 
     /// Finding 7: the folder is acted on only as the user saw it before the download.

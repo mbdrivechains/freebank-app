@@ -134,7 +134,7 @@ export function stageText(p: AppUpdateProgress): string {
 // checked and put in place without asking; it runs from the next start (`installed` until then).
 export interface AutoUpdate {
   on: boolean;
-  /** Put in place by itself, not running yet. */
+  /** Put in place by itself (or, for the .deb, by apt or Software Updater), not running yet. */
   installed: string | null;
   /** This copy can update itself (an AppImage, or the Mac app in Applications). */
   can: boolean;
@@ -159,7 +159,7 @@ export async function setAutoUpdate(on: boolean): Promise<void> {
   await loadAutoUpdate();
 }
 
-/** "Restart now": open the version an automatic update put in place. */
+/** "Restart now": open the version an automatic update (or apt, for the .deb) put in place. */
 export async function restartForUpdate(): Promise<void> {
   await tauriInvoke("app_update_restart");
   await watch();
@@ -173,4 +173,11 @@ export function startAppUpdateChecks(): void {
   loadAutoUpdate();
   timer = setInterval(() => checkAppUpdate(), 12 * 3600_000);
   setInterval(() => loadAutoUpdate(), 3600_000);
+  // Also when the window comes back: a .deb that Software Updater or apt installed while FreeBank was open then shows
+  // as in place at once, not up to an hour later.
+  const back = () => {
+    if (!document.hidden) loadAutoUpdate();
+  };
+  window.addEventListener("focus", back);
+  document.addEventListener("visibilitychange", back);
 }

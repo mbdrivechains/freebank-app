@@ -1188,6 +1188,7 @@ pub async fn history_page(c: &mut FreeBankClient, log: &[LogEntry], page: u32) -
     if more {
         rows.drain(..rows.len() - PER_PAGE);
     }
+    crate::deposit_mark::mark_list(c, &mut rows).await;
     let log = by_txid(log);
     let items = rows.iter().rev().filter_map(|e| history_item(e, &log)).collect();
     Ok(HistoryPage { items, page, per_page: PER_PAGE, more })

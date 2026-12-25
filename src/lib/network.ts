@@ -211,6 +211,11 @@ export const NEWER_NODE_START = "FreeBank has a newer ";
  *  new chain on FreeBank v1.1.0): the start screen then offers the update. */
 export const NEW_CHAIN_NODE = " started a new chain on ";
 
+/** The article before a network's name in a sentence: "an eCash", "an easynet", "a beta". */
+export function aOrAn(name: string): string {
+  return /^[aeiou]/i.test(name) ? "an" : "a";
+}
+
 /** "830 GB", "9.4 GB", "327 MB". */
 export function gigabytes(n: number | null | undefined): string {
   if (n == null) return "…";

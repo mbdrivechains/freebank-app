@@ -59,6 +59,14 @@ export function canStartThem(own: StackStatus): boolean {
   return !(own.node_up && own.enforcer_up) && !own.snapshot_pending && !own.update;
 }
 
+/** An eCash node's block count while it catches up, with the tip it heads for only once it knows of more blocks than it
+ *  has (as Settings › Network says it). A node just started has heard of no newer blocks yet, and "block 6,430 of
+ *  6,430" read as caught up. */
+export function blockOf(blocks: number | null | undefined, headers: number | null | undefined): string {
+  const b = blocks ?? 0;
+  return headers != null && headers > b ? `block ${b.toLocaleString()} of ${headers.toLocaleString()}` : `block ${b.toLocaleString()}`;
+}
+
 /** The eCash install's stage in words, as Settings shows it: "Download the eCash node: 12 of 50 MB", "Unpack…". */
 export function stackStepWords(p: StackProgress | null | undefined): string {
   if (!p?.running) return "";
@@ -66,7 +74,7 @@ export function stackStepWords(p: StackProgress | null | undefined): string {
   if (!label) return "";
   if (p.stage.startsWith("download")) return `${label}: ${megabytes(p.bytes, p.total)}`;
   // Catching up, as the set-up card counts it (v0.7.24).
-  if (p.stage === "sync" && p.headers) return `${label}: block ${(p.blocks ?? 0).toLocaleString()} of ${p.headers.toLocaleString()}`;
+  if (p.stage === "sync" && p.headers) return `${label}: ${blockOf(p.blocks, p.headers)}`;
   return `${label}…`;
 }
 

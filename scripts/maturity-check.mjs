@@ -7,7 +7,9 @@
 // with no FreeBank version as unknown, or if the blocks left or their words are off. Also the wait before the credit
 // and after it: Home's line for a deposit made in the app (each state, the amount less FreeBank's fee), the countdown
 // when every coin arriving is a deposit (N, block or blocks, a deposit or deposits, how long N blocks take at each
-// network's pace), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed).
+// network's pace), and that coins not yet spendable aren't Confirmed (src/lib/receipts.ts: isConfirmed). And that when
+// the amounts on their way move, Home's card has the list read again at once, quietly (pendingMoved), so the list
+// doesn't say "No transactions yet" under a deposit arriving; and that a new list has the card read them again.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -137,6 +139,21 @@ check("Confirmed at 3, but coins a block paid only once they can be spent", () =
   assert.equal(r.isConfirmed(3, true), false);
   assert.equal(r.isConfirmed(6, true), false);
   assert.equal(r.isConfirmed(7, false), true);
+});
+check("the amounts on their way move: the list is read again at once, quietly", () => {
+  const p = (unconfirmed, immature) => ({ unconfirmed, immature });
+  assert.equal(m.pendingMoved(null, p(0, 199_999_000)), false, "the first read: the list is read with it anyway");
+  const k = m.pendingKey(p(0, 0));
+  assert.equal(m.pendingMoved(k, p(0, 0)), false);
+  assert.equal(m.pendingMoved(k, p(0, 199_999_000)), true, "a deposit's coins arrive");
+  assert.equal(m.pendingMoved(k, p(50_000_000, 0)), true, "a payment on its way in");
+  assert.equal(m.pendingMoved(m.pendingKey(p(0, 199_999_000)), p(0, 0)), true, "spendable now");
+  const card = readFileSync(path.resolve(here, "..", "src/components/BalanceCard.svelte"), "utf8");
+  assert.match(card, /pending = await getPending\(\);\s*if \(pendingMoved\(lastPending, pending\)\) void onRefresh\(true\);\s*lastPending = pendingKey\(pending\);/);
+  assert.match(card, /\$: balance, transactions, loadPending\(\);/, "and the card follows a list that moved first");
+  const app = readFileSync(path.resolve(here, "..", "src/App.svelte"), "utf8");
+  assert.match(app, /<BalanceCard [^>]*onRefresh=\{refresh\}/);
+  assert.match(app, /async function refresh\(quiet = false\) \{/, "refresh(true) says nothing on a failure");
 });
 
 console.log(`maturity: ${n} checks passed`);

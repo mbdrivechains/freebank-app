@@ -26,6 +26,9 @@ pub struct StackCheck {
     pub on_beta: bool,
     pub enforcer_ok: bool,
     pub l1_blocks: Option<u64>,
+    /// The eCash node answers with fewer blocks than the chain's check block: it is still catching up to it, not on
+    /// another chain (`on_beta` is false for both).
+    pub l1_behind: bool,
     /// What is missing, in plain words (empty when found).
     pub detail: String,
 }
@@ -89,6 +92,7 @@ pub async fn check_stack(http: &reqwest::Client, rest: &str, enforcer: &str) -> 
         on_beta,
         enforcer_ok,
         l1_blocks: rest_ok_blocks,
+        l1_behind: rest_ok_blocks.is_some_and(|b| b < pin_height()),
         detail,
     }
 }

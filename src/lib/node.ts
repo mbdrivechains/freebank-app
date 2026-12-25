@@ -42,6 +42,9 @@ export interface StackCheck {
   on_beta: boolean;
   enforcer_ok: boolean;
   l1_blocks: number | null;
+  /** The eCash node answers with fewer blocks than the chain's check block: still catching up to it, not on another
+   *  chain (on_beta is false for both). */
+  l1_behind: boolean;
   detail: string;
 }
 
@@ -322,6 +325,13 @@ export async function openUrl(url: string): Promise<void> {
   } catch {
     window.open(url, "_blank", "noopener");
   }
+}
+
+/** The app's own FreeBank node as a failed refresh finds it (v0.7.25): its status while that says it is down (stopped,
+ *  crashed, or stopped on the Node tab), else null. Starting, busy or answering again is not down, and a status that
+ *  can't be read proves nothing either way. */
+export function downStatus(st: NodeStatus | null | undefined): NodeStatus | null {
+  return st?.state === "down" ? st : null;
 }
 
 export const node = {

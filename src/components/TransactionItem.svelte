@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Transaction } from "../lib/api";
   import { BASE_TICKER } from "../lib/brand";
-  import { coinKind, isConfirmed } from "../lib/receipts";
+  import { coinKind, isConfirmed, kindName } from "../lib/receipts";
   import { maturity, spendableLine } from "../lib/deposit";
 
   export let tx: Transaction;
@@ -12,13 +12,10 @@
   // FreeBank credits them in the coinbase, a deposit from eCash or a cancelled withdrawal's refund (v0.3.0), told
   // apart by the address's label (coinKind, which the receipt in History's details goes by too).
   $: k = coinKind(tx.category, tx.amount, tx.label);
-  $: deposit = k === "deposit";
-  $: refund = k === "refund";
   $: won = k === "won";
   $: isReceive = k === "received" || k === "deposit" || k === "refund" || (won && tx.amount > 0);
-  $: wonLabel =
-    tx.category === "orphan" ? "Won block, not kept" : `Won FreeBank block${tx.blockheight ? ` ${tx.blockheight}` : ""}`;
-  $: kind = deposit ? "Deposit from eCash" : refund ? "Withdrawal cancelled: refund" : won ? wonLabel : isReceive ? "Received" : "Sent";
+  // Its name, which its receipt's headline starts with too (kindName).
+  $: kind = kindName(k, tx.category, tx.blockheight);
   $: formattedAmount = won && tx.amount === 0 ? "no fees" : (isReceive ? "+" : "") + tx.amount.toFixed(8);
   $: feeText = tx.category === "send" && tx.fee ? `fee ${(tx.fee / 1e8).toFixed(8)}` : "";
   $: formattedDate = new Date(tx.time * 1000).toLocaleDateString();

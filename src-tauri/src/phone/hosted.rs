@@ -1352,7 +1352,10 @@ impl Phone {
             }
             "history" => {
                 let count = a["count"].as_u64().unwrap_or(20).clamp(1, HISTORY_MAX);
-                let r = self.rpc.call_in(w, "listtransactions", vec![json!("*"), json!(count)]).await?;
+                let mut r = self.rpc.call_in(w, "listtransactions", vec![json!("*"), json!(count)]).await?;
+                if let Some(rows) = r.as_array_mut() {
+                    crate::deposit_mark::mark_list(&mut super::Door { rpc: &*self.rpc, wallet: Some(w) }, rows).await;
+                }
                 let mut list = history_view(&r);
                 // Note payments by name (ux, 12-02), as for an owner's phone.
                 if let Ok(grams) = self.grams().await {

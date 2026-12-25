@@ -33,6 +33,15 @@ export function coinKind(category: string | undefined, amount: number, label?: s
   return category === "receive" ? "received" : "sent";
 }
 
+/** A row's name for what it is, which its receipt's headline starts with too: a won block's number when the node gives
+ *  one (an orphaned block's coinbase: not kept). */
+export function kindName(kind: CoinKind, category: string | undefined, blockheight?: number | null): string {
+  if (kind === "deposit") return "Deposit from eCash";
+  if (kind === "refund") return "Withdrawal cancelled: refund";
+  if (kind === "won") return category === "orphan" ? "Won block, not kept" : `Won FreeBank block${blockheight ? ` ${blockheight}` : ""}`;
+  return kind === "received" ? "Received" : "Sent";
+}
+
 /** Which way a receipt's coins went. Every receipt this app makes itself is "sent" (a move to this wallet's own
  *  addresses too: this wallet sent it and paid its fee); History's details open received ones and won blocks. */
 export type ReceiptWay = "sent" | "received" | "won";

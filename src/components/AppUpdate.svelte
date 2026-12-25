@@ -10,6 +10,7 @@
     appUpdateProgress,
     autoUpdate,
     checkAppUpdate,
+    loadAutoUpdate,
     restartForUpdate,
     setAutoUpdate,
     stageText,
@@ -28,7 +29,8 @@
   $: updating = !!p?.running;
   $: failed = p && !p.running ? p.error : null;
   $: a = $autoUpdate;
-  // Put in place by an automatic update and waiting for the next start: said instead of "is out".
+  // Put in place by an automatic update (or the .deb, installed by apt or Software Updater while FreeBank runs) and
+  // waiting for the next start: said instead of "is out".
   $: waiting = a?.installed ?? null;
   $: show = notice ? (!!c?.available || !!waiting) && (!$appUpdateLater || updating) : true;
   let autoError = "";
@@ -51,13 +53,16 @@
 
   async function check() {
     checking = true;
-    await checkAppUpdate(true);
+    await Promise.all([checkAppUpdate(true), loadAutoUpdate()]);
     checking = false;
     checked = true;
   }
 
   async function update() {
     startError = "";
+    // A newer version already in place (the .deb, installed meanwhile by apt or Software Updater): its box shows
+    // instead, and Restart now opens it, rather than installing it again.
+    if ((await loadAutoUpdate())?.installed) return;
     try {
       await startAppUpdate();
     } catch (e) {
@@ -135,7 +140,7 @@
       {#if startError}<p class="soft-error">{startError}</p>{/if}
       {#if failed}
         <!-- v0.7.11 (ux's FRICTION 39): a way on when the install itself fails, as well as the reason. -->
-        <p class="soft-error" data-testid="app-update-failed">The update didn't finish: {failed}</p>
+        <p class="soft-error" data-testid="app-update-failed">The update didn't finish. {failed}</p>
         {#if c.page}
           <p class="hint">You can download FreeBank {c.latest} from its release page and install it yourself.</p>
           <div class="row-actions"><button class="secondary" on:click={() => openUrl(c?.page ?? "")}>The release page</button></div>
