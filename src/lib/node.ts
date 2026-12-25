@@ -186,6 +186,8 @@ export interface NodeStatus {
   /** v0.6.8: blocks the node marked invalid while its eCash view was behind, checked again, in words. */
   rechecked?: string | null;
   restarted?: string | null;
+  /** The folder FreeBank last moved this data folder aside into (setup, a reset or a restore), while it is still there (v0.7.28). */
+  moved_aside?: string | null;
   versions: Versions;
 }
 

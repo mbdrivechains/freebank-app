@@ -228,21 +228,22 @@ pub fn check_datadir(datadir: &Path) -> DatadirCheck {
     if !datadir.join(DATADIR_MARK).exists() && nearly_empty(datadir) {
         return mk(
             "new",
-            "This folder holds only leftovers from an earlier start (no blocks, no wallet). \
-             FreeBank will use it as it is."
-                .into(),
+            format!(
+                "{} holds only leftovers from an earlier start (no blocks, no wallet). FreeBank will use it as it is.",
+                datadir.display()
+            ),
             None,
         );
     }
     if datadir.join(DATADIR_MARK).exists() {
-        return mk("ours", "FreeBank will keep using the data already in this folder.".into(), None);
+        return mk("ours", format!("FreeBank will keep using the data already in {}.", datadir.display()), None);
     }
     if datadir.join("blocks").is_dir()
         && pin_entry(&datadir.join("mainblockhash.dat")).as_deref() == Some(pin_hash())
     {
         return mk(
             "ours",
-            "This folder already holds a FreeBank beta node's data; FreeBank will use it.".into(),
+            format!("{} already holds a FreeBank beta node's data; FreeBank will use it.", datadir.display()),
             None,
         );
     }
@@ -677,6 +678,35 @@ mod tests {
         std::fs::write(d.join("freebank.conf"), b"coinbasetag=old\n").unwrap();
         assert_eq!(check_datadir(&d).message, older(&d));
         assert!(older(&d).starts_with(&format!("{}/fbdd-older-", std::env::temp_dir().display())), "the folder's whole path");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The folders FreeBank uses as they are are named too, as the ones it moves aside or won't touch are.
+    #[test]
+    fn a_folder_freebank_uses_is_named() {
+        let d = dir("usedasis");
+        std::fs::write(d.join("debug.log"), b"old log").unwrap();
+        let c = check_datadir(&d);
+        let leftovers = format!(
+            "{} holds only leftovers from an earlier start (no blocks, no wallet). FreeBank will use it as it is.",
+            d.display()
+        );
+        assert_eq!((c.kind, c.message), ("new", leftovers));
+        std::fs::write(d.join(DATADIR_MARK), b"").unwrap();
+        let c = check_datadir(&d);
+        assert_eq!((c.kind, c.message), ("ours", format!("FreeBank will keep using the data already in {}.", d.display())));
+        std::fs::remove_file(d.join(DATADIR_MARK)).unwrap();
+        // A beta node's folder without the mark: its block-hash cache has the pin.
+        std::fs::create_dir_all(d.join("blocks")).unwrap();
+        let mut pin = hex::decode(pin_hash()).unwrap();
+        pin.reverse();
+        let mut f = std::fs::File::create(d.join("mainblockhash.dat")).unwrap();
+        f.seek(SeekFrom::Start(12 + pin_height() * 32)).unwrap();
+        std::io::Write::write_all(&mut f, &pin).unwrap();
+        drop(f);
+        let c = check_datadir(&d);
+        let beta = format!("{} already holds a FreeBank beta node's data; FreeBank will use it.", d.display());
+        assert_eq!((c.kind, c.message), ("ours", beta));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

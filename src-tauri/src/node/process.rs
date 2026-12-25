@@ -658,6 +658,10 @@ pub struct NodeStatus {
     pub rechecked: Option<String>,
     /// The eCash chain started again, and the old chain's data moved aside at this launch (v0.6.9, `restart`).
     pub restarted: Option<String>,
+    /// The folder FreeBank last moved this data folder's contents aside into (Settings::moved_aside: setup, a reset
+    /// or a restore), while it is still there. "Moved to …" passes in seconds during setup; the Node tab keeps saying
+    /// where. A folder moved aside from another data folder (one tried under Advanced, say) isn't this one's.
+    pub moved_aside: Option<String>,
 }
 
 /// "FreeBank app 0.1.0 · node v0.2.15 (843ccae)"
@@ -733,6 +737,29 @@ fn last_version_in_log(datadir: &Path) -> Option<(String, Option<String>)> {
         .and_then(super::parse_version_line)
 }
 
+/// The last folder FreeBank moved aside, if it is still there (a reset's are deleted after a while, and Obliterate
+/// removes them all): nothing once it has gone, never an older one in its place.
+fn last_moved_aside(s: &super::Settings) -> Option<String> {
+    let datadir = Path::new(&s.datadir);
+    let real = datadir.canonicalize().ok();
+    let from_here = |p: &Path| [Some(datadir), real.as_deref()].into_iter().flatten().any(|d| moved_from(d, p));
+    s.moved_aside
+        .iter()
+        .rev()
+        .find(|p| from_here(Path::new(p)))
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .cloned()
+}
+
+/// `aside` is where FreeBank moves `datadir`'s contents: `<folder>.old-<time>` beside it (setup, a restore, a reset)
+/// or `old-chain-<time>` inside it (a reset on a data folder that is a disk of its own).
+fn moved_from(datadir: &Path, aside: &Path) -> bool {
+    let (Some(name), Some(n)) = (datadir.file_name(), aside.file_name()) else { return false };
+    let n = n.to_string_lossy();
+    (aside.parent() == datadir.parent() && n.starts_with(&format!("{}.old-", name.to_string_lossy())))
+        || (aside.parent() == Some(datadir) && n.starts_with("old-chain-"))
+}
+
 pub async fn status(mgr: &NodeManager) -> Result<NodeStatus, String> {
     let s = mgr.settings.lock().await.clone();
     let datadir = PathBuf::from(&s.datadir);
@@ -780,6 +807,7 @@ pub async fn status(mgr: &NodeManager) -> Result<NodeStatus, String> {
         own_stack: s.stack.as_ref().is_some_and(|st| st.in_use(&s)),
         rechecked: mgr.recheck.lock().unwrap().said.clone(),
         restarted: mgr.restarted.lock().unwrap().clone(),
+        moved_aside: last_moved_aside(&s),
     };
     // Mid-operation the node may not answer for a while; say what is happening instead. A start waiting for the eCash
     // node after an unclean stop says so too (v0.6.8).
@@ -1178,6 +1206,36 @@ mod tests {
         assert!(err.contains("another program"), "{}", err);
         drop(node);
         assert!(!someone_elses_node(&mgr).await);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Setup's "Moved to …" passes in seconds: the Node tab names the folder FreeBank last moved aside while it is
+    /// still there, and nothing once it has gone (never an older one in its place).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_node_tab_names_the_last_folder_moved_aside_while_it_is_there() {
+        let (d, mgr) = super::super::testnode::manager("movedaside", false).await;
+        assert_eq!(status(&mgr).await.unwrap().moved_aside, None);
+        let (older, last) = (d.join("node.old-20261225-154630"), d.join("node.old-20261226-090000"));
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&last).unwrap();
+        {
+            let mut s = mgr.settings.lock().await;
+            s.moved_aside = vec![older.to_string_lossy().into_owned(), last.to_string_lossy().into_owned()];
+        }
+        assert_eq!(status(&mgr).await.unwrap().moved_aside.as_deref(), Some(&*last.to_string_lossy()));
+        // Moved aside from another data folder (one tried under Advanced, then back): not this one's (ux 126).
+        let elsewhere = d.join("tried").join("easynet.old-20261226-100000");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        mgr.settings.lock().await.moved_aside.push(elsewhere.to_string_lossy().into_owned());
+        assert_eq!(status(&mgr).await.unwrap().moved_aside.as_deref(), Some(&*last.to_string_lossy()));
+        std::fs::remove_dir_all(&last).unwrap();
+        assert_eq!(status(&mgr).await.unwrap().moved_aside, None);
+        // A reset on a data folder that is a disk of its own moves the old chain inside it.
+        let inside = d.join("node").join("old-chain-20261226-110000");
+        std::fs::create_dir_all(&inside).unwrap();
+        mgr.settings.lock().await.moved_aside.push(inside.to_string_lossy().into_owned());
+        assert_eq!(status(&mgr).await.unwrap().moved_aside.as_deref(), Some(&*inside.to_string_lossy()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

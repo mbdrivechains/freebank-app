@@ -199,5 +199,7 @@ jobs:
             done
             if [ -n "$missing" ]; then gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" $missing; fi
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "FreeBank app $TAG" --notes-file "$notes" $files
+            # Not latest yet: release-app.sh's after step marks it latest once its SHA256SUMS is signed, so until then
+            # the apps' updater and the site keep the last signed release.
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "FreeBank app $TAG" --notes-file "$notes" --latest=false $files
           fi

@@ -384,7 +384,8 @@ fn cache_label(id: &str) -> &'static str {
 }
 
 /// What of FreeBank's own is in its folder, as the list says it: "Settings, the node program and
-/// logs". grpcurl counts only when it is FreeBank's own copy (tools/), not one found elsewhere.
+/// logs". grpcurl, the helper that came with the node program, is said as part of it, once; it counts only when it
+/// is FreeBank's own copy (tools/), not one found elsewhere.
 fn app_contents(app_dir: &Path) -> String {
     let damaged_log = app_files(app_dir)
         .iter()
@@ -392,7 +393,7 @@ fn app_contents(app_dir: &Path) -> String {
     let parts: Vec<&str> = [
         ("settings.json", "settings"),
         ("releases", "the FreeBank node program"),
-        ("tools/grpcurl", "grpcurl"),
+        ("tools/grpcurl", "the FreeBank node program"),
         ("wallet", "your recovery words (encrypted)"),
         ("sends.json", "the record of your sends"),
         ("phone", "the phone link (this computer's key, your paired phones, held sends and the phone's send log)"),
@@ -405,7 +406,12 @@ fn app_contents(app_dir: &Path) -> String {
     .iter()
     .filter(|(name, _)| exists(&app_dir.join(name)) || (*name == "sends.json" && damaged_log))
     .map(|(_, what)| *what)
-    .collect();
+    .fold(Vec::new(), |mut parts, what| {
+        if !parts.contains(&what) {
+            parts.push(what);
+        }
+        parts
+    });
     let text = match parts.as_slice() {
         [] => return String::new(),
         [one] => one.to_string(),
@@ -1742,13 +1748,20 @@ mod tests {
         assert_eq!(find(&plan_items(&p), "app").note, "Settings and the FreeBank node program.");
         write(&p.app_dir.join("tools/grpcurl"), b"g");
         write(&p.app_dir.join("logs/freebankd.out"), b"log");
-        assert_eq!(find(&plan_items(&p), "app").note, "Settings, the FreeBank node program, grpcurl and logs.");
+        // FreeBank's own grpcurl is part of the node program: said once, by no program's own name.
+        assert_eq!(find(&plan_items(&p), "app").note, "Settings, the FreeBank node program and logs.");
         p.screen_uses_app_dir = true;
         assert_eq!(
             find(&plan_items(&p), "app").note,
-            "Settings, the FreeBank node program, grpcurl and logs, and the app's window cache, which is removed when FreeBank closes."
+            "Settings, the FreeBank node program and logs, and the app's window cache, which is removed when FreeBank closes."
         );
-        for name in ["settings.json", "releases", "tools", "logs"] {
+        std::fs::remove_dir_all(p.app_dir.join("releases")).unwrap();
+        assert_eq!(
+            find(&plan_items(&p), "app").note,
+            "Settings, the FreeBank node program and logs, and the app's window cache, which is removed when FreeBank closes.",
+            "the helper alone still counts"
+        );
+        for name in ["settings.json", "tools", "logs"] {
             let path = p.app_dir.join(name);
             if path.is_dir() {
                 std::fs::remove_dir_all(&path).unwrap();

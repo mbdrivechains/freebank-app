@@ -543,6 +543,10 @@
   <div class="card quiet">
     <dl class="facts">
       <div><dt>Data folder</dt><dd class="mono path-dd"><PathText path={st.datadir} /></dd></div>
+      <!-- Setup's "Moved to …" passes in seconds: this keeps saying where, while that folder is still there. -->
+      {#if st.moved_aside}<div data-testid="moved-aside">
+        <dt>Moved aside</dt><dd class="mono path-dd"><PathText path={st.moved_aside} /></dd>
+      </div>{/if}
       <!-- Nobody started a stopped node: no "Started by" then (it said "—"). -->
       {#if st.state !== "down"}<div>
         <dt>Started by</dt>

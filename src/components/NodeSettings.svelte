@@ -288,14 +288,14 @@
     <div class="maint">
       <div class="maint-text">
         <strong>Remove FreeBank</strong>
-        <span class="muted small">Stops the FreeBank node and removes the programs this app downloaded. Your data folder and wallet stay.</span>
+        <span class="muted small">Stops the FreeBank node and removes the FreeBank node program. Your data folder and wallet stay.</span>
       </div>
       <button class="secondary" on:click={() => { confirm = "remove"; error = ""; done = ""; }} disabled={busy || confirm === "remove"}>Remove…</button>
     </div>
     {#if confirm === "remove"}
       <div class="confirm-box">
         <p>
-          This stops your FreeBank node and removes the FreeBank node program and grpcurl from the app's own folder.
+          This stops your FreeBank node and removes the FreeBank node program from the app's own folder.
           Nothing in <span class="path"><PathText path={st.datadir} /></span> is touched, so your wallet and settings stay.
           You can install FreeBank again at any time.
         </p>

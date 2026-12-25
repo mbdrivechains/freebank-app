@@ -17,10 +17,12 @@
 // network's own values (network.rs; the app's own eCash stack's addresses while it has one) or Advanced on the eCash
 // node screen shuts again at each look, or if a placeholder or the hint for another computer's enforcer names a port
 // that isn't the network's, or if a fresh Advanced form can say it holds typed addresses, or an unedited one stops
-// following the saved settings when they change elsewhere (an edited one must stay as typed).
+// following the saved settings when they change elsewhere (an edited one must stay as typed), or if a folder setup
+// uses as it is goes back to "this folder", or the Node tab stops naming the folder FreeBank last moved aside while it
+// is there (or names an older one once it has gone), or a screen or Obliterate's list names grpcurl.
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -548,6 +550,59 @@ check("the stopped card's line names Start it, and Start it shows the start's st
     f,
     /ownStarting = true;\s*if \(ownProg && !ownProg\.running\) ownProg = null;\s*const follow = setInterval\(async \(\) => \(own = await ownStack\.status\(\)\.catch\(\(\) => own\)\), 2000\);\s*try \{\s*await goOn\(async \(\) => \{\s*await ownStack\.start\(\);\s*\}\);\s*await check\(\);\s*\} finally \{\s*clearInterval\(follow\);\s*ownStarting = false;\s*\}/
   );
+});
+
+check("the folders setup uses as they are are named too, as the ones it moves aside or won't touch", () => {
+  const f = joined(rsFn(detect, "pub fn check_datadir("));
+  named(f, "holds only leftovers from an earlier start (no blocks, no wallet). FreeBank will use it as it is.");
+  named(f, "already holds a FreeBank beta node's data; FreeBank will use it.");
+  assert.match(f, /mk\("ours", format!\("FreeBank will keep using the data already in \{\}\.", datadir\.display\(\)\), None\)/);
+  assert.doesNotMatch(f, /[Tt]his folder/, "never the unnamed form");
+});
+
+check("the Node tab keeps saying where FreeBank last moved a folder aside, while that folder is there", () => {
+  // This data folder's last move only (ux 126: not one moved aside from a folder tried under Advanced), and nothing
+  // once it has gone, never an older one in its place.
+  assert.match(
+    rsFn(processRs, "fn last_moved_aside("),
+    /\.rev\(\)\s*\.find\(\|p\| from_here\(Path::new\(p\)\)\)\s*\.filter\(\|p\| std::fs::symlink_metadata\(p\)\.is_ok\(\)\)\s*\.cloned\(\)/,
+    "this folder's last one, and nothing once it has gone"
+  );
+  assert.match(rsFn(processRs, "fn last_moved_aside("), /\[Some\(datadir\), real\.as_deref\(\)\]\.into_iter\(\)\.flatten\(\)\.any\(\|d\| moved_from\(d, p\)\)/);
+  const from = rsFn(processRs, "fn moved_from(");
+  assert.match(from, /aside\.parent\(\) == datadir\.parent\(\) && n\.starts_with\(&format!\("\{\}\.old-", name\.to_string_lossy\(\)\)\)/, "<folder>.old-… beside it");
+  assert.match(from, /aside\.parent\(\) == Some\(datadir\) && n\.starts_with\("old-chain-"\)/, "old-chain-… inside it");
+  assert.match(rsFn(processRs, "pub async fn status("), /moved_aside: last_moved_aside\(&s\),/);
+  assert.match(processRs, /pub moved_aside: Option<String>,\n\}/);
+  assert.match(nodeTs, /moved_aside\?: string \| null;\s*versions: Versions;/);
+  const tab = src("src/components/NodeStatus.svelte");
+  assert.match(
+    tab,
+    /<div><dt>Data folder<\/dt><dd class="mono path-dd"><PathText path=\{st\.datadir\} \/><\/dd><\/div>\s*(<!--[^>]*-->\s*)?\{#if st\.moved_aside\}<div data-testid="moved-aside">\s*<dt>Moved aside<\/dt><dd class="mono path-dd"><PathText path=\{st\.moved_aside\} \/><\/dd>\s*<\/div>\{\/if\}/,
+    "straight under Data folder"
+  );
+  // Each move FreeBank makes is recorded where the tab reads it: setup's, a reset's and a restore's.
+  assert.match(rsFn(install, "fn record_folder("), /s\.moved_aside\.push\(away\);/);
+  assert.match(processRs, /let mut now = mgr\.settings\.lock\(\)\.await\.clone\(\);\s*now\.moved_aside\.push\(away\);\s*mgr\.save_settings\(now\)\.await\?;/);
+  assert.match(rsFn(job, "pub(crate) async fn record_moved_aside("), /s\.moved_aside\.push\(d\);\s*mgr\.save_settings\(s\)\.await/);
+});
+
+check("Remove's confirmation says what goes in plain words, and no screen or Obliterate's list names grpcurl", () => {
+  assert.ok(nodeSettings.includes("This stops your FreeBank node and removes the FreeBank node program from the app's own folder."));
+  // The row's own line says only what goes: the eCash node and enforcer programs stay (stack/).
+  assert.ok(nodeSettings.includes(">Stops the FreeBank node and removes the FreeBank node program. Your data folder and wallet stay.<"));
+  assert.doesNotMatch(nodeSettings, /removes the programs/);
+  assert.match(rsFn(processRs, "pub async fn remove_programs("), /for name in \["releases", "tools", "tmp"\] \{/, "never stack/");
+  const dir = path.resolve(here, "..", "src/components");
+  for (const name of readdirSync(dir).filter((x) => x.endsWith(".svelte"))) {
+    const words = readFileSync(path.join(dir, name), "utf8").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, "");
+    assert.doesNotMatch(words, /grpcurl/i, name);
+  }
+  // Obliterate's list: FreeBank's own grpcurl is part of the node program, said once.
+  const f = rsFn(obliterate, "fn app_contents(");
+  assert.match(f, /\("tools\/grpcurl", "the FreeBank node program"\),/);
+  assert.match(f, /\.fold\(Vec::new\(\), \|mut parts, what\| \{\s*if !parts\.contains\(&what\) \{\s*parts\.push\(what\);\s*\}\s*parts\s*\}\);/);
+  assert.doesNotMatch(f.replace(/\/\/[^\n]*/g, "").replace('"tools/grpcurl"', ""), /grpcurl/, "no list item names it");
 });
 
 // Async checks: run in order, after the others.
