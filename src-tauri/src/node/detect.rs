@@ -277,6 +277,30 @@ pub fn check_datadir(datadir: &Path) -> DatadirCheck {
     mk("other", message, Some(away_path(datadir)))
 }
 
+/// Why Start won't run freebankd in `datadir`, if it won't: another node's chain data, files that aren't FreeBank's,
+/// or an older FreeBank node's this version can't use. Setup checks a folder before it installs; one chosen under
+/// Advanced since is checked here, before freebankd runs in it at all: on another node's chain data freebankd asks to
+/// rebuild with -reindex, and even its first start writes files there. Missing, empty or FreeBank's: None.
+pub fn start_refusal(datadir: &Path) -> Option<String> {
+    let c = check_datadir(datadir);
+    let d = datadir.display();
+    let why = match c.kind {
+        "node" => format!("{d} holds another node's chain data, so FreeBank won't start in it."),
+        "other" if FREEBANK_NAMES.iter().any(|n| datadir.join(n).exists()) => {
+            format!("{d} holds data from an older FreeBank node that this version can't use, so FreeBank won't start in it.")
+        }
+        "other" => format!("{d} holds other files, not FreeBank's, so FreeBank won't start in it."),
+        _ => return None,
+    };
+    Some(format!("{why} Choose another data folder under Advanced."))
+}
+
+/// Whether freebankd may be started again with -reindex in `datadir`: only in a folder that is FreeBank's (this app's
+/// mark, or a beta node's pinned blocks), never in one that only looks like a node's.
+pub fn reindex_ok(datadir: &Path) -> bool {
+    check_datadir(datadir).kind == "ours"
+}
+
 /// Names only a FreeBank node gives files in its data folder. A folder FreeBank can't use that has one of them at
 /// its top is an older FreeBank node's; one without them is something else (an eCash node's, say, whose blocks and
 /// chainstate look like any node's, or someone's own files).

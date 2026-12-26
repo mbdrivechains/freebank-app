@@ -115,6 +115,29 @@ pub trait Rpc: Send + Sync {
         let _ = (wallet, method, params);
         Box::pin(async { Err(RpcFail::other("This desktop keeps no wallets for others.")) })
     }
+    /// One `walletpassphrase` for `secs`, to `wallet` (a hosted one) or the main one, through the app's relock guard
+    /// (`crate::wallet::RelockGuard`). A door with a client of its own takes that client before the guard: the screens
+    /// and the automatic attests hold the client while they unlock, and the other order leaves each waiting for the
+    /// other. This one has none.
+    fn unlock<'a>(
+        &'a self,
+        guard: &'a crate::wallet::RelockGuard,
+        wallet: Option<&'a str>,
+        pass: &'a str,
+        secs: u64,
+    ) -> BoxFuture<'a, Result<Value, RpcFail>> {
+        Box::pin(async move {
+            let params = vec![json!(pass), json!(secs)];
+            let call = move || async move {
+                match wallet {
+                    Some(w) => self.call_in(w, "walletpassphrase", params).await,
+                    None => self.call("walletpassphrase", params).await,
+                }
+            };
+            // A refusal changes no timer; an unanswered call may have set one.
+            guard.run(secs, call, |e: &RpcFail| e.maybe).await
+        })
+    }
 }
 
 /// A phone's door to the node, for what deposit_mark asks: the owner's wallet, or a hosted one.
@@ -2801,15 +2824,7 @@ impl Phone {
     /// freebankd deadlock it avoids).
     async fn unlock_once(&self, pass: &str, secs: u64) -> Result<(), RpcFail> {
         let guard = self.relock.lock().unwrap().clone();
-        guard
-            .run(
-                secs,
-                || self.rpc.call("walletpassphrase", vec![json!(pass), json!(secs)]),
-                // A refusal changes no timer; an unanswered call may have set one.
-                |e: &RpcFail| e.maybe,
-            )
-            .await
-            .map(|_| ())
+        self.rpc.unlock(&guard, None, pass, secs).await.map(|_| ())
     }
 
     /// Pay from the node's wallet. An encrypted, locked wallet is unlocked for the send with

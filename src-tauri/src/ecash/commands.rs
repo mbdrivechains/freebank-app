@@ -50,46 +50,7 @@ fn take(id: &str, from_bids: bool) -> Result<Pending, String> {
 
 static BOOK: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Default::default);
 
-/// A payment that may have gone out (the node didn't say it took it), by wallet name: its txid, its coins, when. The
-/// next payment from that wallet must spend one of its coins until it shows, or for half an hour (re-review M-B).
-type Uncertain = (String, Vec<bitcoin::OutPoint>, Instant);
-static UNCERTAIN: LazyLock<Mutex<HashMap<String, Uncertain>>> = LazyLock::new(Default::default);
-const UNCERTAIN_LIFE: Duration = Duration::from_secs(1800);
-
-/// The coins the next payment from `wallet_name` must spend one of, if an earlier one may have gone out and doesn't
-/// show yet.
-pub(crate) async fn must_spend(c: &Conn, wallet_name: &str) -> Option<Vec<bitcoin::OutPoint>> {
-    let (txid, inputs, at) = UNCERTAIN.lock().unwrap().get(wallet_name).cloned()?;
-    if at.elapsed() >= UNCERTAIN_LIFE {
-        UNCERTAIN.lock().unwrap().remove(wallet_name);
-        return None;
-    }
-    // It shows: in the wallet, confirmed or in the node's mempool. Then its coins are spent, and nothing can double.
-    let shows = match c.wallet(wallet_name).call_typed("gettransaction", vec![serde_json::json!(txid)]).await {
-        Ok(t) => t["confirmations"].as_i64().unwrap_or(0) > 0
-            || c.node().call_typed("getmempoolentry", vec![serde_json::json!(txid)]).await.is_ok(),
-        Err(_) => false,
-    };
-    if shows {
-        UNCERTAIN.lock().unwrap().remove(wallet_name);
-        return None;
-    }
-    Some(inputs)
-}
-
-/// After a payment: forget the uncertain one if this one spent one of its coins; remember this one if it may have gone.
-pub(crate) fn after_send(wallet_name: &str, r: &Result<String, wallet::SendFail>, must: &Option<Vec<bitcoin::OutPoint>>) {
-    let mut u = UNCERTAIN.lock().unwrap();
-    match r {
-        Ok(_) if must.is_some() => {
-            u.remove(wallet_name);
-        }
-        Err(f) if f.sent => {
-            u.insert(wallet_name.to_string(), (f.txid.clone().unwrap_or_default(), f.inputs.clone(), Instant::now()));
-        }
-        _ => {}
-    }
-}
+pub(crate) use super::uncertain::{after_send, must_spend};
 
 #[derive(Debug, Serialize)]
 pub struct Status {
@@ -481,11 +442,18 @@ pub async fn ecash_receive(mgr: State<'_, Arc<NodeManager>>) -> Result<String, S
 #[tauri::command]
 pub async fn ecash_history_csv(app: tauri::AppHandle, mgr: State<'_, Arc<NodeManager>>) -> Result<crate::send::CsvSaved, String> {
     let (c, r) = ready(&mgr).await?;
-    let list = wallet::history_n(&c, &r, 100_000).await?;
+    let list = with_deposits(wallet::history_n(&c, &r, 100_000).await?, &mgr.app_dir);
     let text = history_csv_text(&list, &crate::given::notes(&mgr.app_dir));
     let folder = crate::send::export_folder(&app, &mgr)?;
     let file = crate::send::save_csv_as(&folder, "freebank-ecash-history", &text, &crate::send::today())?;
     Ok(crate::send::CsvSaved { path: file.to_string_lossy().into_owned(), rows: list.len() })
+}
+
+/// The payments as the screen shows them: the node lists a deposit as two sends, each with minus the old treasury as
+/// its fee, and the record of deposits makes them one row (a record that can't be read leaves the rows as listed;
+/// Deposit says why). The screen and the CSV file both go through here.
+fn with_deposits(list: Vec<wallet::Tx>, app_dir: &std::path::Path) -> Vec<wallet::Tx> {
+    deposit::fold_into(list, &deposit::load(app_dir).unwrap_or_default())
 }
 
 fn history_csv_text(list: &[wallet::Tx], notes: &std::collections::HashMap<String, String>) -> String {
@@ -522,9 +490,7 @@ pub(crate) async fn received_by_address(mgr: &NodeManager) -> Result<serde_json:
 #[tauri::command]
 pub async fn ecash_history(mgr: State<'_, Arc<NodeManager>>) -> Result<Vec<Tx>, String> {
     let (c, r) = ready(&mgr).await?;
-    let list = wallet::history(&c, &r).await?;
-    // A record of deposits that can't be read leaves the rows as the node lists them (Deposit says why).
-    Ok(deposit::fold_into(list, &deposit::load(&mgr.app_dir).unwrap_or_default()))
+    Ok(with_deposits(wallet::history(&c, &r).await?, &mgr.app_dir))
 }
 
 #[derive(Debug, Serialize)]
@@ -623,9 +589,9 @@ pub async fn ecash_send_confirm(
         ),
         None => None,
     };
-    let must = must_spend(&c, &r.main_name).await;
+    let must = must_spend(&c, &mgr.app_dir, &r.main_name).await;
     let res = wallet::sign_and_send(&c, &p.quote, &key, must.as_deref()).await;
-    after_send(&r.main_name, &res, &must);
+    after_send(&mgr.app_dir, &r.main_name, &res, &must);
     match res {
         Ok(txid) => Ok(txid),
         Err(f) => {
@@ -648,7 +614,7 @@ pub async fn ecash_bids_withdraw_prepare(mgr: State<'_, Arc<NodeManager>>, amoun
     let sats = parse_amount(&amount)?;
     let (c, r) = ready(&mgr).await?;
     let to = wallet::new_address(&c, &r.main_name, &r.public(Account::Main)?).await?;
-    let q = wallet::quote(&c, &r.bids_name, &to, sats).await?;
+    let q = wallet::quote_from(&c, &r.bids_name, &to, sats, true).await?;
     super::sign::check(&q.psbt, &r.public(Account::Bids)?, &q.expect(c.script_of(&q.address)?))?;
     let (sats, fee) = (q.sats, q.fee);
     let id = book(q, false, true);
@@ -661,9 +627,9 @@ pub async fn ecash_bids_withdraw_confirm(mgr: State<'_, Arc<NodeManager>>, id: S
     let (c, r) = ready(&mgr).await?;
     let key: AccountKey = wallet::read_bids_key(&mgr.app_dir, &r)?;
     let q = take(&id, true)?.quote;
-    let must = must_spend(&c, &r.bids_name).await;
+    let must = must_spend(&c, &mgr.app_dir, &r.bids_name).await;
     let res = wallet::sign_and_send(&c, &q, &key, must.as_deref()).await;
-    after_send(&r.bids_name, &res, &must);
+    after_send(&mgr.app_dir, &r.bids_name, &res, &must);
     res.map_err(|f| f.message)
 }
 
@@ -713,7 +679,7 @@ fn bmm_view(b: &super::bmm::Bmm) -> BmmView {
 
 #[tauri::command]
 pub async fn bmm_status(mgr: State<'_, Arc<NodeManager>>) -> Result<BmmView, String> {
-    Ok(bmm_view(&super::bmm::RUNNER.get(&mgr.app_dir).await))
+    Ok(bmm_view(&super::bmm::RUNNER.get(&mgr.app_dir).await?))
 }
 
 /// Bidding on or off, the bid and the daily cap (eCash amounts as typed). Turning it on needs the eCash wallets.
@@ -765,7 +731,6 @@ pub async fn ecash_login_get(mgr: State<'_, Arc<NodeManager>>) -> Result<EcashLo
 }
 
 /// Save the eCash node's address, data folder and login (each empty: the default), then say whether it answers.
-/// `password` None keeps the one saved; Some("") forgets it.
 #[tauri::command]
 pub async fn ecash_login_set(
     mgr: State<'_, Arc<NodeManager>>,
@@ -774,17 +739,29 @@ pub async fn ecash_login_set(
     user: String,
     password: Option<String>,
 ) -> Result<Status, String> {
+    save_login(&mgr, rpc, datadir, user, password).await?;
+    Ok(status_of(&mgr).await)
+}
+
+/// Save the eCash node's address, data folder and login (each empty: the default). `password` None keeps the one saved
+/// while the address stays on the same host, and on another host forgets the login (NodeManager::save_settings); Some("")
+/// forgets it; any other is the login's new password, kept for the address saved with it.
+pub(crate) async fn save_login(mgr: &NodeManager, rpc: String, datadir: String, user: String, password: Option<String>) -> Result<(), String> {
     let opt = |v: String| Some(v.trim().to_string()).filter(|x| !x.is_empty());
-    let mut s = settings(&mgr).await;
+    let mut s = settings(mgr).await;
     s.l1_rpc = opt(rpc);
     s.l1_datadir = opt(datadir);
     s.l1_user = opt(user);
-    mgr.save_settings(s).await?;
+    let password = password.map(Zeroizing::new);
+    if password.as_ref().is_some_and(|p| !p.is_empty()) {
+        mgr.save_settings_retyped(s).await?;
+    } else {
+        mgr.save_settings(s).await?;
+    }
     if let Some(p) = password {
-        let p = Zeroizing::new(p);
         conn::save_password(&mgr.app_dir, Some(p.as_str()))?;
     }
-    Ok(status_of(&mgr).await)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -837,7 +814,7 @@ pub async fn deposit_prepare(
     let max = max.unwrap_or(false);
     let sats = if max { 0 } else { parse_amount(&amount)?.ok_or("Enter the amount to deposit.")? };
     let (c, r) = ready(&mgr).await?;
-    if must_spend(&c, &r.main_name).await.is_some() {
+    if must_spend(&c, &mgr.app_dir, &r.main_name).await.is_some() {
         return Err(MAY_HAVE_GONE.into());
     }
     let enforcer = settings(&mgr).await.enforcer;
@@ -926,7 +903,7 @@ pub async fn deposit_confirm(
         if deposit::treasury(&mgr.http, &enforcer, &c).await? != p.ctip {
             return Err("Another deposit reached FreeBank's treasury first. Nothing was sent; prepare yours again.".to_string());
         }
-        if must_spend(&c, &r.main_name).await.is_some() {
+        if must_spend(&c, &mgr.app_dir, &r.main_name).await.is_some() {
             return Err(MAY_HAVE_GONE.to_string());
         }
         for i in p.built.tx.input.iter().skip(1) {
@@ -997,7 +974,7 @@ pub async fn deposit_confirm(
         _ => {
             let inputs: Vec<bitcoin::OutPoint> = p.built.tx.input.iter().skip(1).map(|i| i.previous_output).collect();
             let fail = wallet::SendFail { sent: true, message: String::new(), txid: Some(txid.clone()), inputs };
-            after_send(&r.main_name, &Err(fail), &None);
+            after_send(&mgr.app_dir, &r.main_name, &Err(fail), &None);
             Err("The eCash node didn't say it took the deposit, so it may have gone out. It shows under Deposits, and \
                  FreeBank sends it again if it didn't."
                 .into())
@@ -1134,5 +1111,42 @@ mod csv_tests {
         assert_eq!(lines[0], "txid,time,wallet,category,amount,fee,confirmations,address,note");
         assert_eq!(lines[1], format!("{},2026-09-21T14:13:20Z,eCash,receive,0.05000000,,3,tb1qa,'=from the faucet", "ab".repeat(32)));
         assert_eq!(lines[2], format!("{},2026-09-21T14:13:20Z,bidding,send,-0.00001000,0.00000226,3,,", "ab".repeat(32)));
+    }
+
+    /// The CSV file shows a deposit as one row with its own fee, as the screen does, not the node's two sends.
+    #[test]
+    fn the_ecash_export_folds_deposits_as_the_screen_does() {
+        let d = std::env::temp_dir().join(format!("fb-ecash-csv-deposits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let rec = deposit::Record {
+            txid: "aa".repeat(32),
+            hex: String::new(),
+            sats: 200_000_000,
+            fee: 707,
+            address: "XFreeBank".into(),
+            time: 7,
+            state: "credited".into(),
+            fb_wallet: None,
+        };
+        deposit::save(&d, &[rec]).unwrap();
+        let row = |sats: i64| wallet::Tx {
+            wallet: "main",
+            txid: "aa".repeat(32),
+            category: "send".into(),
+            sats,
+            fee: 2_499_799_582,
+            confirmations: 12,
+            time: 1_790_000_000,
+            address: None,
+        };
+        let list = with_deposits(vec![row(0), row(-2_699_800_000)], &d);
+        let text = history_csv_text(&list, &Default::default());
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(lines, [format!("{},2026-09-21T14:13:20Z,eCash,deposit,-2.00000000,0.00000707,12,XFreeBank,", "aa".repeat(32))]);
+        // The command builds its file from these rows.
+        let src = include_str!("commands.rs");
+        let csv = src.split("pub async fn ecash_history_csv").nth(1).and_then(|r| r.split("\n}\n").next()).unwrap();
+        assert!(csv.contains("with_deposits(wallet::history_n("), "{csv}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

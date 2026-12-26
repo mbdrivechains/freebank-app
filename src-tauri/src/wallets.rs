@@ -198,6 +198,8 @@ pub async fn wallet_forget(
         s.active_wallet = None;
     }
     save(&mgr, &client, s.clone()).await?;
+    // Settings › Security's "shares your recovery words' passphrase" no longer names it: it can't be chosen now.
+    crate::recovery::note_same_pass(&mgr.app_dir, &name, false);
     Ok(views(&mgr, &s).await)
 }
 

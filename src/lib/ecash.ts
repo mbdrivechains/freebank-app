@@ -160,6 +160,7 @@ export interface LoginFields {
  *  filled with, and no password); false leaves what was typed. */
 export const loginUntouched = (shown: LoginFields, password: string, filled: LoginFields): boolean =>
   shown.rpc === filled.rpc && shown.datadir === filled.datadir && shown.user === filled.user && !password;
-/** password: null keeps the saved one; "" forgets it. */
+/** password: null keeps the saved one while the address stays on the same computer (another computer forgets the
+ *  login); "" forgets it. */
 export const ecashLoginSet = (rpc: string, datadir: string, user: string, password: string | null) =>
   tauriInvoke("ecash_login_set", { rpc, datadir, user, password }) as Promise<EcashStatus>;

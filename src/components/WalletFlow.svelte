@@ -547,8 +547,11 @@
   async function startRestoreFile() {
     if (request.kind !== "restore-file") return;
     error = "";
+    // Sent once: the request doesn't keep it.
+    const passphrase = request.passphrase;
+    request.passphrase = undefined;
     try {
-      await walletSeed.restoreFileStart(request.file.token);
+      await walletSeed.restoreFileStart(request.file.token, passphrase);
     } catch (e) {
       error = nice(e);
       step = "done";

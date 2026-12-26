@@ -60,6 +60,31 @@ impl Rpc for NodeRpc {
             self.0.lock().await.call_fresh_typed_in(wallet, method, params).await.map_err(fail_of)
         })
     }
+
+    /// The wallet's client first, then the relock guard, held until the call is done: the order every unlock in the
+    /// app takes them in.
+    fn unlock<'a>(
+        &'a self,
+        guard: &'a crate::wallet::RelockGuard,
+        wallet: Option<&'a str>,
+        pass: &'a str,
+        secs: u64,
+    ) -> BoxFuture<'a, Result<Value, RpcFail>> {
+        Box::pin(async move {
+            let mut client = self.0.lock().await;
+            let c = &mut *client;
+            let params = vec![serde_json::json!(pass), serde_json::json!(secs)];
+            let call = move || async move {
+                match wallet {
+                    Some(w) => c.call_fresh_typed_in(w, "walletpassphrase", params).await,
+                    None => c.call_fresh_typed_main("walletpassphrase", params).await,
+                }
+                .map_err(fail_of)
+            };
+            // A refusal changes no timer; an unanswered call may have set one.
+            guard.run(secs, call, |e: &RpcFail| e.maybe).await
+        })
+    }
 }
 
 /// A call's failure for the narrow door: the node's own error, a call that never reached it, or one it may have had.

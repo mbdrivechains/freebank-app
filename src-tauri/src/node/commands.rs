@@ -126,8 +126,9 @@ pub(crate) async fn save_setup(
     s.datadir = fitted;
     s.rpc_port = input.rpc_port;
     s.p2p_port = input.p2p_port;
-    mgr.save_settings(s.clone()).await?;
-    Ok(s)
+    mgr.save_settings(s).await?;
+    // As saved: a move to another host has forgotten the eCash login.
+    Ok(mgr.settings.lock().await.clone())
 }
 
 #[tauri::command]

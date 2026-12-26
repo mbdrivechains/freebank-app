@@ -502,14 +502,43 @@ impl NodeManager {
     }
 
     /// Write settings.json. Once "Obliterate" has run this does nothing, so the file stays gone.
+    ///
+    /// A login typed for the eCash node (Settings › Network) is for the host it was typed for. A save that points the
+    /// app's eCash wallet at another host, by any path (the login form, another computer's node, the app's own, setup's
+    /// address), forgets it: its user, and its password on disk first, so it is never offered to that host.
     pub async fn save_settings(&self, s: Settings) -> Result<(), String> {
+        self.save_settings_as(s, false).await
+    }
+
+    /// The same, for a save that carries a login typed for its host (the login form with a new password): the user
+    /// stays. The old password still goes first; the caller then saves the new one.
+    pub async fn save_settings_retyped(&self, s: Settings) -> Result<(), String> {
+        self.save_settings_as(s, true).await
+    }
+
+    async fn save_settings_as(&self, mut s: Settings, retyped: bool) -> Result<(), String> {
         if self.obliterated.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        let mut now = self.settings.lock().await;
+        if crate::ecash::conn::another_host(&now, &s) {
+            let password = crate::ecash::conn::password_path(&self.app_dir);
+            let had = s.l1_user.is_some() || password.exists();
+            crate::ecash::conn::save_password(&self.app_dir, None)?;
+            if password.exists() {
+                return Err(format!("Couldn't remove {}.", password.display()));
+            }
+            if !retyped {
+                s.l1_user = None;
+                if had {
+                    crate::activity::note("ecash: the login was for another computer, so it is forgotten");
+                }
+            }
         }
         std::fs::create_dir_all(&self.app_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
         std::fs::write(self.app_dir.join("settings.json"), json).map_err(|e| e.to_string())?;
-        *self.settings.lock().await = s;
+        *now = s;
         Ok(())
     }
 
@@ -714,6 +743,50 @@ pub fn wallet_files(datadir: &Path) -> Vec<PathBuf> {
     // A walletdir inside wallets/ is seen from both.
     let mut seen = std::collections::HashSet::new();
     found.retain(|p| seen.insert(p.clone()));
+    found
+}
+
+/// The wallet files that lie in `folder` itself, as wallet_files names them (wallet.dat, wallets/<name>/wallet.dat and
+/// named files in the folder or wallets/), but never through the folder's own conf (walletdir=) or a link: a folder set
+/// aside can point at wallets that aren't in it, and only what is in it goes when it's deleted.
+pub fn wallet_files_in(folder: &Path) -> Vec<PathBuf> {
+    let plain = |p: &Path, dir: bool| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.file_type().is_dir() } else { m.file_type().is_file() })
+    };
+    if !plain(folder, true) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let wallets = folder.join("wallets");
+    let mut places = vec![(folder.to_path_buf(), false)];
+    if plain(&wallets, true) {
+        places.insert(0, (wallets, true));
+    }
+    for (dir, _) in &places {
+        let w = dir.join("wallet.dat");
+        if plain(&w, false) {
+            found.push(w);
+        }
+    }
+    for (dir, subfolders) in &places {
+        let mut named: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name() != "wallet.dat")
+            .filter_map(|e| {
+                let p = e.path();
+                if plain(&p, true) {
+                    let w = p.join("wallet.dat");
+                    (*subfolders && plain(&w, false)).then_some(w)
+                } else {
+                    (plain(&p, false) && is_bdb_file(&p)).then_some(p)
+                }
+            })
+            .collect();
+        named.sort();
+        found.extend(named);
+    }
     found
 }
 

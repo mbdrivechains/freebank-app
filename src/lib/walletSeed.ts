@@ -52,7 +52,14 @@ export interface Protection {
   /** The app runs this node and can restart it. */
   node_is_ours: boolean;
   seed_file_problem: string | null;
+  /** v0.7.30: restored, and its full look through the chain (open) hasn't finished: its balance may be missing coins. */
+  unscanned: boolean;
 }
+
+/** v0.7.30: a restored wallet not yet fully scanned (Protection.unscanned), on Home and in Settings › Wallet. */
+export const UNSCANNED_TITLE = "This wallet's coins may not all show yet";
+export const UNSCANNED_LINE =
+  "It was restored, but FreeBank hasn't finished looking through the chain for its coins, so its balance may be missing some. Restore it again, from its backup with its passphrase or from its recovery words, to finish.";
 
 export interface WalletInfo extends Protection {
   wallet_file: string | null;
@@ -233,7 +240,9 @@ export const walletSeed = {
   backupNow: () => tauriInvoke("wallet_backup_now") as Promise<SavedBackup[]>,
   /** The chosen file's bytes, as base64 in plain JSON. */
   restoreFileCheck: (bytes: Uint8Array) => tauriInvoke("wallet_restore_file_check", { data: toBase64(bytes) }) as Promise<BackupFile>,
-  restoreFileStart: (token: string) => tauriInvoke("wallet_restore_file_start", { token }) as Promise<void>,
+  /** `passphrase`: the backup's, when it has one (it opens the backup for its scan). */
+  restoreFileStart: (token: string, passphrase?: string) =>
+    tauriInvoke("wallet_restore_file_start", { token, passphrase: passphrase || null }) as Promise<void>,
   movePlan: () => tauriInvoke("wallet_move_plan") as Promise<MovePlan>,
   moveCoins: () => tauriInvoke("wallet_move_coins") as Promise<Moved>,
 };
@@ -287,8 +296,8 @@ export type WalletFlowRequest =
   | { kind: "confirm-words" }
   /** Move coins onto the new words' addresses. */
   | { kind: "move" }
-  /** Settings: a checked backup file into the wallet's place. */
-  | { kind: "restore-file"; file: BackupFile & { name: string } };
+  /** Settings: a checked backup file into the wallet's place, with its passphrase when it has one. */
+  | { kind: "restore-file"; file: BackupFile & { name: string }; passphrase?: string };
 
 export const walletFlow = writable<WalletFlowRequest | null>(null);
 

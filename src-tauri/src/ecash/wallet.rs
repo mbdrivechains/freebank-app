@@ -93,15 +93,10 @@ pub fn write_record(app_dir: &Path, r: &Record) -> Result<(), String> {
     write_private(&p, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?)
 }
 
-/// Write `bytes` to `p` owner-only, through a temporary file renamed over it.
+/// Write `bytes` to `p` owner-only, as the seed file is (seed::write_private): a new file beside it, flushed to disk,
+/// renamed over it, and the folder flushed, so a power cut leaves the old file or the new one, never an empty one.
 pub(crate) fn write_private(p: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = p.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::node::install::private_file(&tmp).map_err(|e| format!("Couldn't write {}: {}", tmp.display(), e))?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    drop(f);
-    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+    crate::seed::write_private(p, bytes)
 }
 
 pub fn write_bids_key(app_dir: &Path, key: &AccountKey) -> Result<(), String> {
@@ -176,16 +171,32 @@ pub async fn open(conn: &Conn, name: &str) -> Result<bool, String> {
     }
 }
 
-/// Whether the wallet watches `acct`: watch-only, and its first receive address is the account's.
+/// Whether the wallet watches `acct`: watch-only, and its first receive and first change addresses are the account's.
 pub async fn holds(conn: &Conn, name: &str, acct: &AccountPub) -> Result<bool, String> {
+    Ok(holds_branch(conn, name, acct, 0).await? && holds_branch(conn, name, acct, 1).await?)
+}
+
+/// Whether the wallet is watch-only and its first address on `branch` (0 receive, 1 change) is the account's.
+async fn holds_branch(conn: &Conn, name: &str, acct: &AccountPub, branch: u32) -> Result<bool, String> {
     let w = conn.wallet(name);
     let info = w.call_typed("getwalletinfo", vec![]).await.map_err(say)?;
     if info["private_keys_enabled"] != Value::Bool(false) {
         return Ok(false);
     }
-    let first = acct.address(0, 0)?;
+    let first = acct.address(branch, 0)?;
     let a = w.call_typed("getaddressinfo", vec![json!(first)]).await.map_err(say)?;
     Ok(a["ismine"] == Value::Bool(true) || a["iswatchonly"] == Value::Bool(true))
+}
+
+/// Whether the wallet is watch-only with no keys at all: a wallet whose making stopped before its keys went in.
+async fn blank(conn: &Conn, name: &str) -> Result<bool, String> {
+    let w = conn.wallet(name);
+    let info = w.call_typed("getwalletinfo", vec![]).await.map_err(say)?;
+    if info["private_keys_enabled"] != Value::Bool(false) {
+        return Ok(false);
+    }
+    let d = w.call_typed("listdescriptors", vec![]).await.map_err(say)?;
+    Ok(d["descriptors"].as_array().is_some_and(|v| v.is_empty()))
 }
 
 /// When to rescan from on import: a little before the eCash fork's pinned block (nothing of this wallet's can be
@@ -207,17 +218,22 @@ pub async fn create(conn: &Conn, name: &str, acct: &AccountPub) -> Result<(), St
         if holds(conn, name, acct).await? {
             return Ok(());
         }
-        return Err(format!("Your eCash node already has a wallet called {} that isn't this one. FreeBank won't change it.", name));
+        // Made here but not finished (a setup that stopped between making it and giving it the keys, or after the
+        // receive keys): its keys go in now. Anything else isn't this one.
+        if !(blank(conn, name).await? || holds_branch(conn, name, acct, 0).await?) {
+            return Err(format!("Your eCash node already has a wallet called {} that isn't this one. FreeBank won't change it.", name));
+        }
+    } else {
+        // Watch-only (no private keys), blank, descriptors, no passphrase (it holds nothing secret), opened again after
+        // the node restarts.
+        conn.node()
+            .call_typed(
+                "createwallet",
+                vec![json!(name), json!(true), json!(true), json!(""), json!(false), json!(true), json!(true)],
+            )
+            .await
+            .map_err(|e| format!("The eCash node couldn't make the wallet {}: {}", name, say(e)))?;
     }
-    // Watch-only (no private keys), blank, descriptors, no passphrase (it holds nothing secret), opened again after the
-    // node restarts.
-    conn.node()
-        .call_typed(
-            "createwallet",
-            vec![json!(name), json!(true), json!(true), json!(""), json!(false), json!(true), json!(true)],
-        )
-        .await
-        .map_err(|e| format!("The eCash node couldn't make the wallet {}: {}", name, say(e)))?;
     let ts = rescan_from(conn).await;
     let req = json!([
         {"desc": acct.descriptor(0)?, "active": true, "internal": false, "timestamp": ts},
@@ -345,11 +361,29 @@ pub async fn history_n(conn: &Conn, r: &Record, count: u32) -> Result<Vec<Tx>, S
 }
 
 /// The fee rate for a payment, sat/vB: the node's estimate for 6 blocks, else 2 (eCash betanet's blocks are rarely
-/// full), between 1 and 500.
+/// full), between 1 and 500 (rate_of).
 pub async fn fee_rate(conn: &Conn) -> f64 {
     let est = conn.node().call_typed("estimatesmartfee", vec![json!(6)]).await.ok();
-    let r = est.and_then(|e| e["feerate"].as_f64()).map(|btc_per_kvb| btc_per_kvb * 100_000.0).unwrap_or(2.0);
-    r.clamp(1.0, 500.0)
+    rate_of(est.and_then(|e| e["feerate"].as_f64()))
+}
+
+/// The sat/vB rate for an estimate in BTC/kvB (None: 2), between 1 and 500, to 3 decimals: Core reads a fee_rate with
+/// no more and refuses one with more as an invalid amount, and an estimate times 100,000 is often a float a hair off
+/// (0.00007 gives 6.999999999999999).
+pub fn rate_of(btc_per_kvb: Option<f64>) -> f64 {
+    let r = btc_per_kvb.map(|e| e * 100_000.0).filter(|r| r.is_finite()).unwrap_or(2.0).clamp(1.0, 500.0);
+    (r * 1000.0).round() / 1000.0
+}
+
+/// Wallet `name`'s confirmed coins: txid, vout and value.
+async fn confirmed_coins(conn: &Conn, name: &str) -> Result<Vec<(String, u32, u64)>, String> {
+    let list = conn.wallet(name).call_typed("listunspent", vec![json!(1)]).await.map_err(say)?;
+    Ok(list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| Some((u["txid"].as_str()?.to_string(), u["vout"].as_u64()? as u32, sats_of(&u["amount"])?)))
+        .collect())
 }
 
 /// The most any payment's fee may be (0.01 ECX), whatever its size; its rate is bounded too (Expect::max_rate).
@@ -369,20 +403,37 @@ pub struct Quote {
 /// Fund a payment of `sats` to `address` from wallet `name`, or of everything it can spend (None), the fee then taken
 /// from the amount.
 pub async fn quote(conn: &Conn, name: &str, address: &str, sats: Option<u64>) -> Result<Quote, String> {
+    quote_from(conn, name, address, sats, false).await
+}
+
+/// The same, from confirmed coins only (`confirmed_only`), for the bidding wallet: a lost bid's change is the wallet's
+/// own unconfirmed coin, but it can't confirm before the bid does, and a stale bid never is mined; when it leaves the
+/// eCash node and is abandoned, a payment spending its change would go with it.
+pub async fn quote_from(conn: &Conn, name: &str, address: &str, sats: Option<u64>, confirmed_only: bool) -> Result<Quote, String> {
     let v = conn.node().call_typed("validateaddress", vec![json!(address)]).await.map_err(say)?;
     if v["isvalid"] != Value::Bool(true) {
         return Err("That isn't an eCash address.".into());
     }
+    let coins = if confirmed_only { Some(confirmed_coins(conn, name).await?) } else { None };
     let (amount, max) = match sats {
         Some(s) if s > 0 => (s, false),
         Some(_) => return Err("Enter an amount above zero.".into()),
         None => {
-            let b = balance(conn, name).await?;
-            if b.trusted == 0 {
+            let total = match &coins {
+                Some(c) => c.iter().map(|(_, _, v)| v).sum(),
+                None => balance(conn, name).await?.trusted,
+            };
+            if total == 0 {
                 return Err("There is nothing to send yet.".into());
             }
-            (b.trusted, true)
+            (total, true)
         }
+    };
+    // Given inputs, the node spends those alone (an empty list would let it choose any).
+    let inputs = match &coins {
+        Some(c) if c.is_empty() => return Err("There isn't enough ECX for that and its fee.".into()),
+        Some(c) => json!(c.iter().map(|(txid, vout, _)| json!({"txid": txid, "vout": vout})).collect::<Vec<_>>()),
+        None => json!([]),
     };
     let rate = fee_rate(conn).await;
     let mut opts = json!({"fee_rate": rate, "replaceable": true});
@@ -392,7 +443,7 @@ pub async fn quote(conn: &Conn, name: &str, address: &str, sats: Option<u64>) ->
     // Nodes on Core 32 (eCash 1.2.0, easynet-4.1) answer with a version-2 PSBT unless asked for version 0, the only one
     // the signing here reads: so ask for transaction version 2 (the default) and PSBT version 0. An older node takes
     // neither argument and answers with its help text (code -1): then ask again without them.
-    let args = vec![json!([]), json!([{ address: to_coins(amount) }]), json!(super::replay_locktime()), opts, json!(true)];
+    let args = vec![inputs, json!([{ address: to_coins(amount) }]), json!(super::replay_locktime()), opts, json!(true)];
     let mut v0 = args.clone();
     v0.extend([json!(2), json!(0)]);
     let w = conn.wallet(name);

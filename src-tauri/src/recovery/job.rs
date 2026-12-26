@@ -103,7 +103,8 @@ pub fn take_words() -> Option<Zeroizing<Vec<String>>> {
 
 pub enum Job {
     Setup { passphrase: Zeroizing<String>, restore: Option<Entropy>, fresh: bool },
-    RestoreFile { upload: PathBuf },
+    /// `passphrase`: the backup's, when it has one; it opens the backup for its scan.
+    RestoreFile { upload: PathBuf, passphrase: Option<Zeroizing<String>> },
 }
 
 /// Start a job in the background. One at a time. `guard` is the app's one RelockGuard.
@@ -164,8 +165,8 @@ pub(crate) async fn run(
     mgr.still_here()?;
     match job {
         Job::Setup { passphrase, restore, fresh } => setup(mgr, guard, &passphrase, restore, fresh, report).await,
-        Job::RestoreFile { upload } => {
-            let r = restore_file(mgr, &upload, report).await;
+        Job::RestoreFile { upload, passphrase } => {
+            let r = restore_file(mgr, guard, &upload, passphrase, report).await;
             // The screen's copy of the backup; the user still has the file they chose.
             let _ = std::fs::remove_file(&upload);
             r.map(|_| None)
@@ -289,7 +290,10 @@ async fn seed_and_scan(
     };
     if restoring {
         report.stage("scan");
+        // Restored, and not looked through yet: marked until the scan ends (a cut-short scan leaves the mark).
+        note_unscanned(&mgr.app_dir, Some(now()))?;
         rescan(c, Some((opens, guard)), report).await?;
+        note_unscanned(&mgr.app_dir, None)?;
     }
     Ok((!restoring).then(|| seed::words(&entropy)))
 }
@@ -603,29 +607,135 @@ pub(crate) fn copy_private(from: &Path, to: &Path) -> Result<(), String> {
 
 // ---- Restore a backup file ----
 
-async fn restore_file(mgr: &NodeManager, upload: &Path, report: &Report) -> Result<(), String> {
+async fn restore_file(
+    mgr: &NodeManager,
+    guard: &RelockGuard,
+    upload: &Path,
+    pass: Option<Zeroizing<String>>,
+    report: &Report,
+) -> Result<(), String> {
     let _busy = mgr.busy("Restoring your wallet from a backup…")?;
     let s = mgr.settings.lock().await.clone();
     report.stages(&["aside", "start", "scan"]);
     report.stage("aside");
     let wallet = default_wallet(Path::new(&s.datadir));
-    let moved = replace_wallet(mgr, &s, Some(upload)).await?;
+    // Marked before the swap, so a backup in place is never left unmarked before its scan ends; put back as it was if
+    // the wallet goes back.
+    let was = Record::load(&mgr.app_dir).unscanned_since;
+    note_unscanned(&mgr.app_dir, Some(now()))?;
+    let moved = match replace_wallet(mgr, &s, Some(upload)).await {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = note_unscanned(&mgr.app_dir, was);
+            return Err(e);
+        }
+    };
     report.aside(moved.as_deref());
     report.stage("start");
+    let back_to = Back { wallet: &wallet, moved: moved.as_deref(), was };
     if let Err(e) = start_and_wait(mgr, &s, report).await {
-        return Err(match put_back(mgr, &s, &wallet, moved.as_deref(), report).await {
-            Ok(()) => format!("Your FreeBank node couldn't use that backup ({}). FreeBank put your wallet back.", e),
-            Err(b) => format!(
-                "Your FreeBank node couldn't use that backup ({}), and FreeBank couldn't put your wallet back: {} Your wallet is kept at {}.",
-                e,
-                b,
-                moved.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default()
-            ),
-        });
+        let back = format!("Your FreeBank node couldn't use that backup ({}). FreeBank put your wallet back.", e);
+        return Err(wallet_back(mgr, &s, &back_to, report, back, &e).await);
     }
     report.stage("scan");
     let mut c = local_client(mgr, &s, LONG)?;
-    rescan(&mut c, None, report).await
+    let opened = open_restored(&mut c, guard, &mgr.app_dir, pass.as_deref().map(|p| p.as_str())).await;
+    // Typed once, for this: what opened it (the words' key, or a copy of the passphrase) keeps it open while it scans.
+    drop(pass);
+    // Never a locked scan reported as done. A passphrase that surely isn't the backup's, or none for a backup this
+    // computer's words would open: the wallet goes back. One that may open only with its words (another computer's):
+    // it stays in place, unscanned, for its words to open (BACKUP_LOCKED).
+    let opens = match opened {
+        Ok(o) => o,
+        Err(e) if e == WRONG_PASSPHRASE => {
+            return Err(wallet_back(mgr, &s, &back_to, report, BACKUP_PASSPHRASE.into(), &e).await);
+        }
+        Err(e) if e == BACKUP_NO_PASSPHRASE => {
+            return Err(wallet_back(mgr, &s, &back_to, report, BACKUP_NO_PASSPHRASE.into(), &e).await);
+        }
+        Err(e) if e == BACKUP_LOCKED && moved.is_some() => return Err(format!("{e} {BACKUP_GO_BACK}")),
+        Err(e) => return Err(e),
+    };
+    let r = rescan(&mut c, opens.as_deref().map(|o| (o.as_str(), guard)), report).await;
+    if opens.is_some() {
+        let _ = crate::wallet::lock(&mut c).await;
+    }
+    r?;
+    note_unscanned(&mgr.app_dir, None)
+}
+
+/// The wallet a backup replaced, for putting back: its place, where it was moved, and the scan mark before the swap.
+struct Back<'a> {
+    wallet: &'a Path,
+    moved: Option<&'a Path>,
+    was: Option<u64>,
+}
+
+/// A restored backup's passphrase that doesn't open it.
+pub(crate) const BACKUP_PASSPHRASE: &str =
+    "That passphrase doesn't open the backup, so FreeBank put your wallet back. Restore it again with the backup's passphrase.";
+
+/// A restored backup with a passphrase, none given, that this computer's words would open with it.
+pub(crate) const BACKUP_NO_PASSPHRASE: &str =
+    "This backup has a passphrase, so FreeBank put your wallet back. Restore it again with its passphrase.";
+
+/// A restored backup FreeBank couldn't open that may open only with its words (no words here match it): it stays in
+/// place, unscanned.
+pub(crate) const BACKUP_LOCKED: &str = "Your backup is in place, but FreeBank couldn't open it, so it hasn't looked through \
+     the chain for its coins yet. If the backup was locked with its recovery words, open it with them: Settings › Wallet › \
+     Set up recovery words, then Restore from recovery words. If not, restore the backup again with its passphrase.";
+
+/// After BACKUP_LOCKED, when a wallet was moved aside for the backup (the screen names its file under the error).
+pub(crate) const BACKUP_GO_BACK: &str = "To go back to your previous wallet, restore it from the file it's kept in, named below.";
+
+/// A scan asked of a locked wallet: its key pool can't top up, so it would miss coins.
+pub(crate) const SCAN_LOCKED: &str = "FreeBank can't look through the chain for a locked wallet's coins.";
+
+/// The wallet locked during chunk after chunk of a scan.
+pub(crate) const SCAN_KEPT_LOCKING: &str =
+    "The wallet kept locking while FreeBank looked through the chain for its coins, so the look stopped. Try again.";
+
+/// Put the wallet back after a backup that can't be used, and say so: `back` once it is back, else why it couldn't go
+/// back (the backup's trouble was `why`) and where it is kept.
+async fn wallet_back(mgr: &NodeManager, s: &Settings, to: &Back<'_>, report: &Report, back: String, why: &str) -> String {
+    let (wallet, moved) = (to.wallet, to.moved);
+    match put_back(mgr, s, wallet, moved, report).await {
+        Ok(()) => {
+            let _ = note_unscanned(&mgr.app_dir, to.was);
+            back
+        }
+        Err(b) => format!(
+            "Your FreeBank node couldn't use that backup ({}), and FreeBank couldn't put your wallet back: {} Your wallet is kept at {}.",
+            why,
+            b,
+            moved.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default()
+        ),
+    }
+}
+
+/// What opens a restored backup for its scan, so its key pool tops up as the scan finds keys in use (a locked wallet's
+/// can't, and the scan misses coins past it). None: the backup has no passphrase. An encrypted one never scans locked:
+/// a passphrase that doesn't open it is WRONG_PASSPHRASE; none given is BACKUP_NO_PASSPHRASE; and either, when it may be
+/// locked with words this computer hasn't got, is BACKUP_LOCKED (no passphrase opens it here; its words do).
+pub(crate) async fn open_restored(
+    c: &mut FreeBankClient,
+    guard: &RelockGuard,
+    app_dir: &Path,
+    pass: Option<&str>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let info = c.call_ui("getwalletinfo", vec![]).await?;
+    if info.get("unlocked_until").is_none() {
+        return Ok(None);
+    }
+    let Some(p) = pass.filter(|p| !p.is_empty()) else {
+        let words = crate::wallet::maybe_the_words(app_dir, Some(&info), c.wallet());
+        return Err(if words { BACKUP_LOCKED } else { BACKUP_NO_PASSPHRASE }.into());
+    };
+    match unlock(c, guard, Some(app_dir), p, UNLOCK_SECS).await {
+        Ok(k) => Ok(Some(k)),
+        Err(e) if e == crate::wallet::MAY_OPEN_WITH_WORDS => Err(BACKUP_LOCKED.into()),
+        Err(e) => Err(e),
+    }
 }
 
 /// After a backup the node couldn't use: the wallet goes back in its place and the node starts.
@@ -649,9 +759,11 @@ async fn put_back(mgr: &NodeManager, s: &Settings, wallet: &Path, moved: Option<
 // ---- The scan ----
 
 /// Scan the whole chain for the wallet's coins, in chunks sized to take a few seconds each, so the
-/// screen can show the block reached. With the passphrase (and the app's relock guard) the wallet
-/// stays unlocked while it scans, so its key pool keeps topping up as keys turn out to be in use: it
-/// unlocks at the start, and again only when less than a minute of that unlock is left.
+/// screen can show the block reached. Blocks that arrive meanwhile (many, on a FreeBank node still
+/// catching up) are scanned the same way, until a fresh look finds none. With the passphrase (and the
+/// app's relock guard) the wallet stays unlocked while it scans, so its key pool keeps topping up as
+/// keys turn out to be in use: it unlocks at the start, and again only when less than a minute of that
+/// unlock is left.
 pub(crate) async fn rescan(c: &mut FreeBankClient, unlocking: Option<(&str, &RelockGuard)>, report: &Report) -> Result<(), String> {
     rescan_renewing(c, unlocking, report, Duration::from_secs(UNLOCK_SECS - 60)).await
 }
@@ -663,35 +775,69 @@ pub(crate) async fn rescan_renewing(
     report: &Report,
     renew_after: Duration,
 ) -> Result<(), String> {
-    let tip = c.call_ui("getblockcount", vec![]).await?.as_u64().unwrap_or(0);
+    // Never locked: an encrypted wallet scans only with what opens it.
+    if unlocking.is_none() && c.call_ui("getwalletinfo", vec![]).await?.get("unlocked_until").is_some() {
+        return Err(SCAN_LOCKED.into());
+    }
+    let mut tip = c.call_ui("getblockcount", vec![]).await?.as_u64().unwrap_or(0);
     let mut from = 0u64;
     let mut chunk = 500u64;
     let mut unlocked_at: Option<Instant> = None;
+    // The relock time our own unlock set, as the node reports it (getwalletinfo's unlocked_until).
+    let mut deadline: Option<u64> = None;
+    let mut last_took = Duration::ZERO;
+    let mut lapsed = 0u32;
     report.scan(0, tip);
-    while from <= tip {
-        let to = (from + chunk - 1).min(tip);
-        if let Some((p, guard)) = unlocking {
-            if unlocked_at.is_none_or(|t| t.elapsed() >= renew_after) {
-                unlock(c, guard, None, p, UNLOCK_SECS).await?;
-                unlocked_at = Some(Instant::now());
+    loop {
+        while from <= tip {
+            let to = (from + chunk - 1).min(tip);
+            if let Some((p, guard)) = unlocking {
+                // Renewed when due, or when a chunk as long as the last would carry it past then.
+                if unlocked_at.is_none_or(|t| t.elapsed() + last_took >= renew_after) {
+                    unlock(c, guard, None, p, UNLOCK_SECS).await?;
+                    unlocked_at = Some(Instant::now());
+                    deadline = c.call_ui("getwalletinfo", vec![]).await?["unlocked_until"].as_u64();
+                }
             }
+            let t = Instant::now();
+            c.call_ui("rescanblockchain", vec![json!(from), json!(to)]).await?;
+            let took = t.elapsed();
+            last_took = took;
+            // Still on our own unlock at the chunk's end? The node sets unlocked_until to 0 when it locks, and anyone
+            // else's unlock (house watch, the phone, the screens) sets a relock time of its own, which may have locked it
+            // part way. Either way, the chunk again, smaller, unlocked afresh: a lapse would miss the coins past the keys
+            // it had.
+            let lapse = match unlocking {
+                Some(_) => {
+                    let until = c.call_ui("getwalletinfo", vec![]).await?["unlocked_until"].as_u64();
+                    until == Some(0) || until != deadline
+                }
+                None => false,
+            };
+            if lapse {
+                lapsed += 1;
+                if lapsed > 8 {
+                    return Err(SCAN_KEPT_LOCKING.into());
+                }
+                unlocked_at = None;
+                chunk = (chunk / 2).max(50);
+                continue;
+            }
+            lapsed = 0;
+            if took < Duration::from_secs(2) {
+                chunk = (chunk * 2).min(50_000);
+            } else if took > Duration::from_secs(10) {
+                chunk = (chunk / 2).max(50);
+            }
+            report.scan(to, tip);
+            from = to + 1;
         }
-        let t = Instant::now();
-        c.call_ui("rescanblockchain", vec![json!(from), json!(to)]).await?;
-        let took = t.elapsed();
-        if took < Duration::from_secs(2) {
-            chunk = (chunk * 2).min(50_000);
-        } else if took > Duration::from_secs(10) {
-            chunk = (chunk / 2).max(50);
+        // Blocks that arrived while it scanned: the same again, from where it got to.
+        let now_tip = c.call_ui("getblockcount", vec![]).await?.as_u64().unwrap_or(tip);
+        if now_tip <= tip {
+            return Ok(());
         }
-        report.scan(to, tip);
-        from = to + 1;
+        tip = now_tip;
+        report.scan(from - 1, tip);
     }
-    // Blocks that arrived while it scanned.
-    let now_tip = c.call_ui("getblockcount", vec![]).await?.as_u64().unwrap_or(tip);
-    if now_tip > tip {
-        c.call_ui("rescanblockchain", vec![json!(tip + 1), json!(now_tip)]).await?;
-        report.scan(now_tip, now_tip);
-    }
-    Ok(())
 }

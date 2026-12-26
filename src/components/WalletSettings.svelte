@@ -27,6 +27,8 @@
     walletFlow,
     walletSeed,
     when,
+    UNSCANNED_LINE,
+    UNSCANNED_TITLE,
     type BackupFile,
     type Checked,
     type MovePlan,
@@ -171,6 +173,8 @@
     wordsInput = "";
     wordsResult = null;
     addrFields?.clear();
+    fileFields?.clear();
+    filePass = "";
   }
 
   // ---- Is this address mine? Check my words (v0.6.8) ----
@@ -226,6 +230,13 @@
   // ---- Restore from a backup file ----
   let fileInput: HTMLInputElement;
   let picked: (BackupFile & { name: string; modified: number }) | null = null;
+  // The backup's passphrase, asked for unless the file has none (needed when it surely has one): it opens the backup
+  // for its scan.
+  let fileFields: PassphraseFields;
+  let filePass = "";
+  let filePassOk = false;
+  $: fileAsksPass = !!picked && picked.encrypted !== false;
+  $: fileNeedsPass = !!picked && picked.encrypted === true;
   let checkingFile = false;
   let fileError = "";
   async function onFile() {
@@ -256,8 +267,13 @@
     fileInput?.click();
   }
   function restoreFile() {
-    if (!picked) return;
-    openWalletFlow({ kind: "restore-file", file: picked });
+    if (!picked || (fileNeedsPass && !filePassOk)) return;
+    openWalletFlow({ kind: "restore-file", file: picked, passphrase: fileAsksPass && filePassOk ? filePass : undefined });
+    cancelFile();
+  }
+  function cancelFile() {
+    fileFields?.clear();
+    filePass = "";
     picked = null;
     open = null;
   }
@@ -324,6 +340,7 @@
   {:else if !info}
     <p class="muted small">Asking your FreeBank node about the wallet…</p>
   {:else}
+    {#if $protection?.unscanned}<p class="soft-error" role="alert" data-testid="wallet-unscanned">{UNSCANNED_TITLE}. {UNSCANNED_LINE}</p>{/if}
     <!-- What the owner acts on first; the technical rows (and empty amounts) behind More details (v0.2.7, the walk-through:
          the card was 11 rows). -->
     <dl class="facts">
@@ -554,10 +571,16 @@
             FreeBank stops your FreeBank node, moves your current wallet aside (it is kept, never deleted), puts this backup in
             its place, starts the FreeBank node again and looks through the chain for the backup's coins.
           </p>
-          <div class="row-actions">
-            <button on:click={restoreFile}>Restore this backup</button>
-            <button class="secondary" on:click={() => { picked = null; open = null; }}>Cancel</button>
-          </div>
+          <form class="reveal-form" on:submit|preventDefault={restoreFile}>
+            {#if fileAsksPass}
+              <PassphraseFields bind:this={fileFields} bind:value={filePass} bind:valid={filePassOk} twice={false} label="The backup's passphrase" />
+              <p class="hint" data-testid="backup-pass-hint">FreeBank needs it to look through the chain for every coin.</p>
+            {/if}
+            <div class="row-actions">
+              <button type="submit" disabled={fileNeedsPass && !filePassOk} data-testid="backup-restore">Restore this backup</button>
+              <button type="button" class="secondary" on:click={cancelFile}>Cancel</button>
+            </div>
+          </form>
         </div>
       {/if}
 

@@ -12,13 +12,17 @@
 //! open could be lost with the computer. Until it moves, and for every other wallet (a file wallet, a wallet with no
 //! words saved), the typed passphrase is what opens it. A wallet already on its key keeps opening with it.
 //!
+//! Saving other words (a restore, or new words) keeps the earlier copy beside the new one (seed.enc.old-<time>). A
+//! `words-<i>` wallet the earlier words made stays on their key: that copy gives it, with the passphrase it opens with,
+//! and a passphrase change seals it again with the new one (`recovery::ops::change_passphrase`).
+//!
 //! The key is never logged or shown; it is wiped when dropped.
 
 use crate::seed;
 use hkdf::Hkdf;
 use serde_json::Value;
 use sha2::Sha256;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 /// HKDF's label for the node wallets' key, followed by the wallet's index (4 bytes, big-endian); a new label would be a
@@ -72,6 +76,33 @@ pub(crate) enum Saved {
     No,
 }
 
+/// FreeBank's copies of earlier words, kept when other words were saved (seed.enc.old-<time>), newest first.
+pub(crate) fn kept_copies(app_dir: &Path) -> Vec<PathBuf> {
+    let path = seed::seed_path(app_dir);
+    let Some(dir) = path.parent() else { return Vec::new() };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("seed.enc.old-"))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found.reverse();
+    found
+}
+
+/// The earlier words in those copies that open with `pass`, one at a time (each takes Argon2id's fraction of a second):
+/// (copy, entropy, key id). A copy that can't be read, or opens with another passphrase, is passed over.
+pub(crate) fn kept_words<'a>(app_dir: &Path, pass: &'a str) -> impl Iterator<Item = (PathBuf, seed::Entropy, [u8; 20])> + 'a {
+    kept_copies(app_dir).into_iter().filter_map(move |path| {
+        let bytes = seed::read_file(&path).ok().flatten()?;
+        let (entropy, id) = seed::open(&bytes, pass).ok()?;
+        Some((path, entropy, id))
+    })
+}
+
 /// What the saved words say about the wallet `info` describes, opened with `pass`. Opening the copy takes Argon2id's
 /// fraction of a second, off the async threads.
 pub(crate) async fn for_wallet(app_dir: &Path, pass: &str, info: &Value) -> Saved {
@@ -80,12 +111,25 @@ pub(crate) async fn for_wallet(app_dir: &Path, pass: &str, info: &Value) -> Save
     }
     let (dir, p, info) = (app_dir.to_path_buf(), Zeroizing::new(pass.to_string()), info.clone());
     tokio::task::spawn_blocking(move || {
-        let Ok((entropy, _)) = crate::recovery::ops::open_saved(&dir, &p) else {
-            return Saved::No;
-        };
-        match words_index(&entropy, &info) {
-            Some(i) => Saved::Key { key: key(&entropy, i), may_move: words_confirmed(&dir, &entropy) },
-            None => Saved::OtherSeed,
+        let current = crate::recovery::ops::open_saved(&dir, &p).ok();
+        if let Some((entropy, _)) = &current {
+            if let Some(i) = words_index(entropy, &info) {
+                return Saved::Key { key: key(entropy, i), may_move: words_confirmed(&dir, entropy) };
+            }
+        }
+        // A wallet earlier words made (words-<i>, before other words were saved): their kept copy gives its key. It
+        // never moves to it (those aren't the confirmed words now), but one on it already keeps opening.
+        if crate::recovery::is_words_wallet(info["walletname"].as_str()).is_some() {
+            for (_, entropy, _) in kept_words(&dir, &p) {
+                if let Some(i) = words_index(&entropy, &info) {
+                    return Saved::Key { key: key(&entropy, i), may_move: false };
+                }
+            }
+        }
+        if current.is_some() {
+            Saved::OtherSeed
+        } else {
+            Saved::No
         }
     })
     .await

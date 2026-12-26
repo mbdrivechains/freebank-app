@@ -248,7 +248,7 @@ async fn real_node_words_to_wallet_and_back() {
     // takes the new passphrase.
     let (app_b, pass_b2) = (dir.join("app-b"), random_pass());
     job::save_words(&app_b, &restored, &id, &pass_b, true).await.unwrap();
-    assert_eq!(ops::change_passphrase(&app_b, &mut cb, pass_b.clone(), pass_b2.clone()).await.unwrap().seed_file, "updated");
+    assert_eq!(ops::change_passphrase(&app_b, &mut cb, pass_b.clone(), pass_b2.clone(), &[]).await.unwrap().seed_file, "updated");
     assert!(unlock(&mut cb, &guard, None, &pass_b2, 5).await.is_err(), "the wallet didn't take the new passphrase itself");
     assert!(unlock(&mut cb, &guard, None, &pass_b, 5).await.is_err(), "nor kept the old one");
     assert_eq!(*unlock(&mut cb, &guard, Some(&app_b), &pass_b2, 5).await.unwrap(), *key, "it opens with the words' key");
@@ -257,14 +257,14 @@ async fn real_node_words_to_wallet_and_back() {
 
     // Change A's passphrase: the node takes the new one, and the words still open, with it.
     // A wallet on the words' key keeps it: only FreeBank's copy of the words changes.
-    let changed = ops::change_passphrase(&app_a, &mut c, pass_a.clone(), pass_new.clone()).await.unwrap();
+    let changed = ops::change_passphrase(&app_a, &mut c, pass_a.clone(), pass_new.clone(), &[]).await.unwrap();
     assert_eq!(changed.seed_file, "updated");
     assert!(unlock(&mut c, &guard, Some(&app_a), &pass_a, 5).await.is_err(), "the old passphrase no longer unlocks");
     assert_eq!(*unlock(&mut c, &guard, Some(&app_a), &pass_new, 5).await.unwrap(), *key);
     crate::wallet::lock(&mut c).await.unwrap();
     unlock(&mut c, &guard, None, &key, 5).await.unwrap();
     crate::wallet::lock(&mut c).await.unwrap();
-    assert!(ops::change_passphrase(&app_a, &mut c, pass_a.clone(), random_pass()).await.is_err(), "the old one is refused");
+    assert!(ops::change_passphrase(&app_a, &mut c, pass_a.clone(), random_pass(), &[]).await.is_err(), "the old one is refused");
     let (opened, oid) = open_saved(&app_a, &pass_new).unwrap();
     assert_eq!((*opened, oid), (*e, id));
     assert!(open_saved(&app_a, &pass_a).is_err());
@@ -379,6 +379,8 @@ async fn real_node_through_the_app() {
     let hd = seed::freebank_hd_seed(&e).unwrap();
     let first = call(&mut c, "getnewaddress", vec![json!(""), json!("legacy")]).await;
     assert_eq!(first, json!(seed::address(&hd, false, 0).unwrap()));
+    // An address with a label only a backup keeps (the words don't): the node's label (Core 0.16's account).
+    let labelled = call(&mut c, "getnewaddress", vec![json!("kept in the backup"), json!("legacy")]).await;
     assert!(mgr.activity.lock().unwrap().is_none(), "the Node tab isn't left busy");
     // Protected already: the setup is refused... (by the command; the job itself would redo nothing)
     // A backup, recorded.
@@ -399,7 +401,15 @@ async fn real_node_through_the_app() {
         crate::node::process::start(&mgr2).await.unwrap();
         app_client(&mgr2, &s2).await;
         let f = ops::take_upload(&mgr2.app_dir, &std::fs::read(&saved[0]).unwrap()).unwrap();
-        job::run(&mgr2, &guard, Job::RestoreFile { upload: ops::claim_upload(&f.token).unwrap() }, &Report::default()).await.unwrap();
+        // Its passphrase doesn't open it here (it's on its words' key): it goes in all the same, but isn't scanned
+        // locked; the restore says it waits for its words.
+        let upload = ops::claim_upload(&f.token).unwrap();
+        let err = job::run(&mgr2, &guard, Job::RestoreFile { upload, passphrase: Some(pass.clone()) }, &Report::default())
+            .await
+            .unwrap_err();
+        assert!(err.starts_with(job::BACKUP_LOCKED), "{err}");
+        let mut c2 = app_client(&mgr2, &s2).await;
+        assert!(protection(&mut c2, &mgr2).await.unwrap().unscanned, "marked not scanned, for Home");
         let mut c2 = app_client(&mgr2, &s2).await;
         let e = unlock(&mut c2, &guard, Some(&mgr2.app_dir), &pass, 5).await.unwrap_err();
         assert_eq!(e, crate::wallet::MAY_OPEN_WITH_WORDS);
@@ -417,7 +427,15 @@ async fn real_node_through_the_app() {
         assert_eq!(*unlock(&mut c2, &guard, Some(&mgr2.app_dir), &pass3, 5).await.unwrap(), *key, "opened with the words");
         crate::wallet::lock(&mut c2).await.unwrap();
         assert!(protection(&mut c2, &mgr2).await.unwrap().protected);
-        assert_eq!(call(&mut c2, "getaddressinfo", vec![first.clone()]).await["ismine"], json!(true), "the same wallet");
+        let a = call(&mut c2, "getaddressinfo", vec![first.clone()]).await;
+        assert_eq!(a["ismine"], json!(true), "the same wallet");
+        let v = call(&mut c2, "validateaddress", vec![labelled.clone()]).await;
+        let i = c2.call_ui("getaddressinfo", vec![labelled.clone()]).await.unwrap_or_default();
+        let label = [&v["account"], &v["label"], &i["account"], &i["label"], &i["labels"][0], &i["labels"][0]["name"]]
+            .into_iter()
+            .find_map(|x| x.as_str().map(String::from));
+        assert_eq!(label.as_deref(), Some("kept in the backup"), "the backup's own, kept through its words: {v} {i}");
+        assert!(!protection(&mut c2, &mgr2).await.unwrap().unscanned, "scanned open by the words restore");
         crate::node::process::stop(&mgr2).await.unwrap();
         std::fs::remove_dir_all(&dir2).unwrap();
     }
@@ -429,8 +447,9 @@ async fn real_node_through_the_app() {
     assert_eq!((f.encrypted, f.hd), (Some(true), true));
     let upload = ops::claim_upload(&f.token).unwrap();
     let report = Report::default();
-    job::run(&mgr, &guard, Job::RestoreFile { upload: upload.clone() }, &report).await.unwrap();
+    job::run(&mgr, &guard, Job::RestoreFile { upload: upload.clone(), passphrase: Some(pass.clone()) }, &report).await.unwrap();
     assert!(!upload.exists(), "the screen's copy is gone");
+    assert!(crate::recovery::Record::load(&mgr.app_dir).unscanned_since.is_none(), "scanned open: no mark");
     let aside = PathBuf::from(report.get().moved_aside.unwrap());
     assert!(aside.is_file());
     let aside_dir = aside.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
@@ -445,12 +464,24 @@ async fn real_node_through_the_app() {
     assert_eq!(*unlock(&mut c, &guard, Some(&mgr.app_dir), &pass, 5).await.unwrap(), *key, "the backup opens with the key too");
     crate::wallet::lock(&mut c).await.unwrap();
 
+    // The backup again, with a passphrase that doesn't open it: the wallet goes back, the node runs again.
+    let f = ops::take_upload(&mgr.app_dir, &std::fs::read(&saved[0]).unwrap()).unwrap();
+    let upload = ops::claim_upload(&f.token).unwrap();
+    let err = job::run(&mgr, &guard, Job::RestoreFile { upload, passphrase: Some(random_pass()) }, &Report::default()).await.unwrap_err();
+    assert_eq!(err, job::BACKUP_PASSPHRASE);
+    assert!(!protection(&mut app_client(&mgr, &s).await, &mgr).await.unwrap().unscanned, "the wallet back, as it was");
+    assert_eq!(mgr.settings.lock().await.moved_aside, recorded, "the folder put back isn't recorded");
+    let mut c = app_client(&mgr, &s).await;
+    assert!(protection(&mut c, &mgr).await.unwrap().protected, "the wallet is back");
+    assert_eq!(*unlock(&mut c, &guard, Some(&mgr.app_dir), &pass, 5).await.unwrap(), *key);
+    crate::wallet::lock(&mut c).await.unwrap();
+
     // A file the node can't use: the wallet goes back, the node runs again.
     let mut junk = vec![0u8; 16384];
     junk[12..16].copy_from_slice(&0x0005_3162u32.to_le_bytes());
     let f = ops::take_upload(&mgr.app_dir, &junk).unwrap();
     let report = Report::default();
-    let err = job::run(&mgr, &guard, Job::RestoreFile { upload: ops::claim_upload(&f.token).unwrap() }, &report).await.unwrap_err();
+    let err = job::run(&mgr, &guard, Job::RestoreFile { upload: ops::claim_upload(&f.token).unwrap(), passphrase: None }, &report).await.unwrap_err();
     assert!(err.contains("put your wallet back"), "{}", err);
     assert_eq!(mgr.settings.lock().await.moved_aside, recorded, "the folder put back isn't recorded");
     let mut c = app_client(&mgr, &s).await;
@@ -541,10 +572,16 @@ async fn real_node_wallet_from_the_words() {
     assert_eq!(call(&mut w, "getnewaddress", vec![json!(""), json!("legacy")]).await, json!(seed::address(&hd1, false, 0).unwrap()));
     assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass, 5).await.unwrap(), *pass, "not moved: words unconfirmed");
     crate::wallet::lock(&mut w).await.unwrap();
+    // A passphrase change moves it with the main wallet: the new passphrase opens it.
+    let pass2 = random_pass();
+    let mut m0 = app_client(&mgr, &s).await;
+    ops::change_passphrase(&mgr.app_dir, &mut m0, pass.clone(), pass2.clone(), &["words-1".to_string()]).await.unwrap();
+    assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass2, 5).await.unwrap(), *pass2, "moved with the main wallet");
+    crate::wallet::lock(&mut w).await.unwrap();
     // Confirmed: its next unlock moves it to its own key, index 1's, not the main wallet's.
     confirm_words(&mgr.app_dir);
     let key1 = crate::wallet_pass::key(&e, 1);
-    assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass, 5).await.unwrap(), *key1);
+    assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass2, 5).await.unwrap(), *key1);
     crate::wallet::lock(&mut w).await.unwrap();
     assert!(unlock(&mut w, &guard, None, &crate::wallet_pass::key(&e, 0), 5).await.is_err(), "the main wallet's key doesn't");
     assert!(crate::recovery::Record::load(&mgr.app_dir).wallet_key_at.is_none(), "a words wallet's move isn't the main one's");
@@ -560,6 +597,30 @@ async fn real_node_wallet_from_the_words() {
     let mut w = app_client(&mgr, &s).await;
     w.set_wallet(Some("words-1".into()));
     assert_eq!(call(&mut w, "getwalletinfo", vec![]).await["hdmasterkeyid"], info["hdmasterkeyid"]);
+
+    // Other words restored into the main wallet: the wallet the earlier words made still opens, with their key (from
+    // FreeBank's kept copy of those words), and a passphrase change carries it along.
+    let other = seed::new_entropy();
+    let typed = Zeroizing::new(seed::words(&other).join(" "));
+    job::run(
+        &mgr,
+        &guard,
+        Job::Setup { passphrase: pass2.clone(), restore: Some(seed::parse_words(&typed).unwrap()), fresh: false },
+        &Report::default(),
+    )
+    .await
+    .unwrap();
+    let mut w = app_client(&mgr, &s).await;
+    w.set_wallet(Some("words-1".into()));
+    assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass2, 5).await.unwrap(), *key1, "opens after other words");
+    crate::wallet::lock(&mut w).await.unwrap();
+    let pass3 = random_pass();
+    let mut m0 = app_client(&mgr, &s).await;
+    ops::change_passphrase(&mgr.app_dir, &mut m0, pass2.clone(), pass3.clone(), &["words-1".to_string()]).await.unwrap();
+    assert_eq!(*unlock(&mut w, &guard, Some(&mgr.app_dir), &pass3, 5).await.unwrap(), *key1, "and after a change");
+    crate::wallet::lock(&mut w).await.unwrap();
+    assert_eq!(*unlock(&mut m0, &guard, Some(&mgr.app_dir), &pass3, 5).await.unwrap(), *crate::wallet_pass::key(&other, 0));
+    crate::wallet::lock(&mut m0).await.unwrap();
 
     crate::rpc::set_main_wallet(None);
     crate::node::process::stop(&mgr).await.unwrap();

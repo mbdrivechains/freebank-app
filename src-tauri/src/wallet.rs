@@ -30,6 +30,11 @@ pub const RELOCK_MARGIN: Duration = Duration::from_secs(2);
 /// the screens and the phone link, and every `walletpassphrase` it makes goes through it: unlocks run
 /// one at a time, and one waits only when the last relock is due within RELOCK_MARGIN, until that
 /// has run. Replacing a timer well before it fires is safe.
+///
+/// Lock order: the wallet's client first, then the guard. The screens and the automatic attests hold
+/// the client while they unlock, so a `call` that takes the client itself, inside `run`, would wait
+/// on one of them while it waits on the guard. The phone link's unlocks go through its door's
+/// `unlock` (`crate::phone::Rpc`), which takes the client first.
 #[derive(Default)]
 pub struct RelockGuard {
     /// When the node relocks after the last `walletpassphrase`: between the call's start and end,
@@ -192,7 +197,7 @@ pub(crate) async fn opened_with(
 pub const MAY_OPEN_WITH_WORDS: &str = "That passphrase doesn't open this wallet. If it came from a backup, it may open \
      only with its recovery words: Settings › Wallet › Set up recovery words, then Restore from recovery words.";
 
-fn maybe_the_words(app_dir: &Path, info: Option<&Value>, wallet: Option<&str>) -> bool {
+pub(crate) fn maybe_the_words(app_dir: &Path, info: Option<&Value>, wallet: Option<&str>) -> bool {
     let Some(hd) = info.and_then(|i| i["hdmasterkeyid"].as_str()) else {
         return false;
     };

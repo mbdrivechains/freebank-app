@@ -262,7 +262,11 @@ pub fn parse_conf(text: &str) -> Conf {
     let mut c = Conf::default();
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with('[') {
+        if line.starts_with('[') {
+            // The node (0.16) reads what follows a [section] line as that section's, and uses none of it.
+            break;
+        }
+        if line.is_empty() {
             continue;
         }
         let (k, v) = match line.split_once('=') {
@@ -470,7 +474,9 @@ pub enum WalletFile {
 }
 
 /// Is `path` a wallet, and is it encrypted? An encrypted Core wallet holds an "mkey" record (the
-/// master key, encrypted with the passphrase); one without it keeps its keys in the clear.
+/// master key, encrypted with the passphrase); one without it keeps its keys in the clear ("key" records). In a Berkeley
+/// DB wallet (the FreeBank node's kind) only the records' own keys are read (`BdbRecords`), never the bytes inside a
+/// record: the wallet keeps every transaction that pays it whole, and anyone who pays it chooses what its scripts hold.
 pub fn wallet_file(path: &Path) -> std::io::Result<WalletFile> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -483,6 +489,37 @@ pub fn wallet_file(path: &Path) -> std::io::Result<WalletFile> {
     if !bdb && &head != b"SQLite format 3\0" {
         return Ok(WalletFile::NotAWallet);
     }
+    if bdb {
+        let mut first = head.to_vec();
+        first.resize(24, 0);
+        if f.read_exact(&mut first[16..]).is_err() {
+            return Ok(WalletFile::NotAWallet);
+        }
+        let Some((big, size)) = bdb_layout(&first) else {
+            return Ok(WalletFile::NotAWallet);
+        };
+        let mut page = first;
+        page.resize(size, 0);
+        let mut records = BdbRecords::default();
+        let mut at = 24;
+        loop {
+            match f.read_exact(&mut page[at..]) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e),
+            }
+            bdb_page(&page, big, &mut records);
+            if records.key {
+                break;
+            }
+            at = 0;
+        }
+        return Ok(match records.encrypted() {
+            Some(true) => WalletFile::Encrypted,
+            _ => WalletFile::Unencrypted,
+        });
+    }
+    // An SQLite wallet: the FreeBank node never makes one, so this is a guess from the bytes, as before.
     // The record's key: the string "mkey" as Core serialises it (length 4, then the letters).
     const MKEY: &[u8] = b"\x04mkey";
     let mut buf = vec![0u8; 1 << 20];
@@ -500,6 +537,124 @@ pub fn wallet_file(path: &Path) -> std::io::Result<WalletFile> {
         carry.drain(..keep);
     }
     Ok(if carry.windows(MKEY.len()).any(|w| w == MKEY) { WalletFile::Encrypted } else { WalletFile::Unencrypted })
+}
+
+/// What a Berkeley DB wallet's records are, read from the records' keys on its btree leaf pages. A record's key starts
+/// with its type as Core serialises it (a length byte, then the name); the bytes inside a record's value never count.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BdbRecords {
+    /// An "mkey" record: the master key, encrypted with the passphrase.
+    pub mkey: bool,
+    /// A "key" record: a private key in the clear.
+    pub key: bool,
+    /// An "hdchain" record: an HD wallet.
+    pub hdchain: bool,
+}
+
+impl BdbRecords {
+    /// Some(false) when any key is in the clear (even beside an "mkey"), Some(true) with an "mkey" and none in the clear,
+    /// None with neither.
+    pub(crate) fn encrypted(&self) -> Option<bool> {
+        if self.key {
+            Some(false)
+        } else if self.mkey {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+/// A Berkeley DB btree file's byte order (true: big-endian) and page size, from its first page: the magic at byte 12, the
+/// page size at byte 20. None if it isn't one, or its page size isn't one Berkeley DB uses (a power of two, 512 to 64 KiB).
+pub(crate) fn bdb_layout(first: &[u8]) -> Option<(bool, usize)> {
+    let word = |i: usize| -> Option<[u8; 4]> { first.get(i..i + 4)?.try_into().ok() };
+    let big = match u32::from_le_bytes(word(12)?) {
+        0x0005_3162 => false,
+        0x6231_0500 => true,
+        _ => return None,
+    };
+    let size = if big { u32::from_be_bytes(word(20)?) } else { u32::from_le_bytes(word(20)?) } as usize;
+    (size.is_power_of_two() && (512..=65536).contains(&size)).then_some((big, size))
+}
+
+/// Adds one page's records to `r`. On a btree leaf page (type 5 at byte 25) the entries (their count at byte 20) are
+/// offsets after the 26-byte header, keys and values in turn; an item is its length (2 bytes), its type (1: in the page;
+/// deleted, duplicate and overflow items are skipped) and its bytes. Anything that doesn't fit the page is skipped.
+pub(crate) fn bdb_page(page: &[u8], big: bool, r: &mut BdbRecords) {
+    const HEADER: usize = 26;
+    const LEAF: u8 = 5;
+    const IN_PAGE: u8 = 1;
+    if page.len() < HEADER || page[25] != LEAF {
+        return;
+    }
+    let half = |i: usize| -> Option<usize> {
+        let b: [u8; 2] = page.get(i..i + 2)?.try_into().ok()?;
+        Some(if big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) } as usize)
+    };
+    let Some(entries) = half(20) else { return };
+    for i in (0..entries).step_by(2) {
+        let Some(at) = half(HEADER + 2 * i) else { return };
+        let (Some(len), Some(&kind)) = (half(at), page.get(at + 2)) else { continue };
+        if kind != IN_PAGE {
+            continue;
+        }
+        let Some(key) = page.get(at + 3..at + 3 + len) else { continue };
+        if key.starts_with(b"\x04mkey") {
+            r.mkey = true;
+        } else if key.starts_with(b"\x03key") {
+            r.key = true;
+        } else if key == b"\x07hdchain" {
+            r.hdchain = true;
+        }
+    }
+}
+
+/// The records of a whole Berkeley DB file held in memory (a backup chosen for restoring); None if it isn't one.
+pub(crate) fn bdb_records(bytes: &[u8]) -> Option<BdbRecords> {
+    let (big, size) = bdb_layout(bytes)?;
+    let mut r = BdbRecords::default();
+    for page in bytes.chunks_exact(size) {
+        bdb_page(page, big, &mut r);
+    }
+    Some(r)
+}
+
+/// A Berkeley DB btree file as the FreeBank node writes a wallet: a first page with the magic and page size, then leaf
+/// pages of (key, value) records, little-endian, 4 KiB pages. For tests.
+#[cfg(test)]
+pub(crate) fn test_bdb(records: &[(&[u8], &[u8])]) -> Vec<u8> {
+    const SIZE: usize = 4096;
+    let mut out = vec![0u8; SIZE];
+    out[12..16].copy_from_slice(&0x0005_3162u32.to_le_bytes());
+    out[20..24].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    out[25] = 9; // the btree meta page
+    let mut rest = records;
+    while !rest.is_empty() || out.len() == SIZE {
+        let mut page = vec![0u8; SIZE];
+        page[25] = 5;
+        let (mut entries, mut top) = (0usize, SIZE);
+        while let Some(((k, v), tail)) = rest.split_first() {
+            let need = k.len() + v.len() + 6;
+            if 26 + 2 * (entries + 2) + need > top {
+                assert!(entries > 0, "a record too big for one test page");
+                break;
+            }
+            for item in [*k, *v] {
+                top -= item.len() + 3;
+                page[top..top + 2].copy_from_slice(&(item.len() as u16).to_le_bytes());
+                page[top + 2] = 1;
+                page[top + 3..top + 3 + item.len()].copy_from_slice(item);
+                page[26 + 2 * entries..28 + 2 * entries].copy_from_slice(&(top as u16).to_le_bytes());
+                entries += 1;
+            }
+            rest = tail;
+        }
+        page[20..22].copy_from_slice(&(entries as u16).to_le_bytes());
+        page[22..24].copy_from_slice(&(top as u16).to_le_bytes());
+        out.extend_from_slice(&page);
+    }
+    out
 }
 
 /// `wallet_file`, remembered per file while its size and modification time stay the same: the checks run
@@ -696,26 +851,36 @@ pub fn older_copies_check(older: &[PathBuf], asides: &[PathBuf], fix: &CopiesFix
 
 /// Wallets of another seed that open with the saved words' passphrase (`Record::same_pass`, v0.7.20), by name in the
 /// node; `labels` names them as the screens do.
-pub fn same_pass_check(names: &[String], labels: &[crate::wallets::ExtraWallet]) -> Option<Check> {
-    if names.is_empty() {
-        return None;
-    }
+/// `s` with its first letter as a capital (the start of a sentence).
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// `main`: the main wallet's name as the node gives it (rpc::main_wallet); recorded before that was known, it is
+/// "wallet.dat". A name that is neither main nor one of the listed wallets (one forgotten since) isn't shown: it can't be
+/// chosen at the top of the window.
+pub fn same_pass_check(names: &[String], labels: &[crate::wallets::ExtraWallet], main: Option<&str>) -> Option<Check> {
     let shown: Vec<String> = names
         .iter()
-        .map(|n| match labels.iter().find(|w| &w.name == n) {
-            Some(w) => format!("\"{}\"", w.label),
-            None => "your main wallet".to_string(),
+        .filter_map(|n| match labels.iter().find(|w| &w.name == n) {
+            Some(w) => Some(format!("\"{}\"", w.label)),
+            None if main == Some(n.as_str()) || n == "wallet.dat" => Some("your main wallet".to_string()),
+            None => None,
         })
         .collect();
-    let one = names.len() == 1;
+    if shown.is_empty() {
+        return None;
+    }
+    let one = shown.len() == 1;
     Some(Check::new(
         "same-pass",
         Level::Warn,
-        if one { "A wallet shares your recovery words' passphrase".to_string() } else { format!("{} wallets share your recovery words' passphrase", names.len()) },
+        if one { "A wallet shares your recovery words' passphrase".to_string() } else { format!("{} wallets share your recovery words' passphrase", shown.len()) },
         format!(
             "{} {} with the same passphrase as your recovery words, under the older, weaker lock. A copy of {} is the \
              easier way to guess that passphrase, and the passphrase opens your words.",
-            shown.join(", "),
+            capitalised(&shown.join(", ")),
             if one { "opens" } else { "open" },
             if one { "it" } else { "one" },
         ),
@@ -860,6 +1025,9 @@ pub struct PlainBackup {
     pub wallet: String,
     /// Whether Your wallets lists it (a wallet made in the node by hand isn't).
     pub listed: bool,
+    /// The wallet of an older data folder (one set aside or left), not of the node's folder now: its backup may be the
+    /// only copy of its keys.
+    pub older: bool,
     /// When the file was written (seconds), to tell the newest of a wallet's backups.
     pub at: u64,
 }
@@ -917,7 +1085,17 @@ pub fn plain_wallet_backups_check(of: &[PlainBackup]) -> Option<Check> {
     );
     let mut detail = detail;
     let unlisted: Vec<&str> =
-        names.iter().zip(&places).filter(|(_, w)| !w.listed).map(|(n, _)| n.as_str()).collect();
+        names.iter().zip(&places).filter(|(_, w)| !w.listed && !w.older).map(|(n, _)| n.as_str()).collect();
+    let older: Vec<&str> = names.iter().zip(&places).filter(|(_, w)| w.older).map(|(n, _)| n.as_str()).collect();
+    match older.as_slice() {
+        [] => {}
+        [one] => detail.push_str(&format!(" {} is the wallet of an older FreeBank data folder, not one of Your wallets.", quoted(one))),
+        [rest @ .., last] => detail.push_str(&format!(
+            " {} and {} are the wallets of older FreeBank data folders, not among Your wallets.",
+            rest.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", "),
+            quoted(last)
+        )),
+    }
     match unlisted.as_slice() {
         [] => {}
         [one] => detail.push_str(&format!(
@@ -938,15 +1116,22 @@ pub fn plain_wallet_backups_check(of: &[PlainBackup]) -> Option<Check> {
         files.extend(mine.iter().map(|b| b.path.to_string_lossy().into_owned()));
     }
     let several = !keep.is_empty();
+    let why = if older.is_empty() {
+        format!(
+            "{} the backup{} of {} you still have",
+            if n == 1 { "it's" } else { "they're" },
+            if n == 1 { "" } else { "s" },
+            if one_wallet { "a wallet" } else { "wallets" },
+        )
+    } else {
+        format!("{} may be the only copy of {} keys", if n == 1 { "it" } else { "they" }, if one_wallet { "that wallet's" } else { "those wallets'" })
+    };
     let fix = format!(
-        "Keep {} where only you can reach {}, such as an encrypted USB drive. Don't delete {}: {} the backup{} of {} \
-         you still have.{}",
+        "Keep {} where only you can reach {}, such as an encrypted USB drive. Don't delete {}: {}.{}",
         if n == 1 { "it" } else { "them" },
         if n == 1 { "it" } else { "them" },
         if n == 1 { "it" } else if several { "the newest of each (marked below)" } else { "them" },
-        if n == 1 { "it's" } else { "they're" },
-        if n == 1 { "" } else { "s" },
-        if one_wallet { "a wallet" } else { "wallets" },
+        why,
         // A place can have held another wallet before (a Start over, a wallet removed): an older copy may be of that one.
         if several { " Older copies of the same wallet can go, unless one holds coins this wallet doesn't." } else { "" },
     );
@@ -1063,18 +1248,39 @@ pub fn aside_folders(s: &Settings) -> Vec<PathBuf> {
         named.sort();
         found.extend(named);
     }
-    let mut seen = std::collections::HashSet::new();
-    found
-        .into_iter()
-        .filter(|p| p.is_dir())
-        .filter(|p| seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())))
-        .collect()
+    // The data folder in use is never moved aside, even when Settings records it: pointing the data folder back at a
+    // moved-aside folder is how an old wallet comes back. Nor is a folder that holds it.
+    let live = datadir.canonicalize().unwrap_or_else(|_| datadir.clone());
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for p in found.into_iter().filter(|p| p.is_dir()) {
+        let holds_live = datadir.ancestors().chain(live.ancestors()).any(|a| same_place(a, &p));
+        if !holds_live && !kept.iter().any(|k| same_place(k, &p)) {
+            kept.push(p);
+        }
+    }
+    kept
 }
 
-/// The wallet files in the folders a restore or setup moved aside (node::wallet_files finds them:
-/// wallet.dat, wallets/, and named ones such as a restore's wallet.dat.old-<time>).
+/// Whether two paths name the same file or folder: by device and inode where there are such (a case-insensitive disk
+/// gives one folder several spellings, which real paths needn't make one), else by their real paths.
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(a) == real(b)
+}
+
+/// The wallet files in the folders a restore or setup moved aside: wallet.dat, wallets/, and named ones such as a
+/// restore's wallet.dat.old-<time>, only those physically in the folder (node::wallet_files_in: not through its conf's
+/// walletdir= or a link), and never one of the data folder in use's own.
 pub fn aside_wallets(s: &Settings) -> Vec<PathBuf> {
-    aside_folders(s).iter().flat_map(|d| node::wallet_files(d)).collect()
+    let live = node::wallet_files(Path::new(&s.datadir));
+    aside_folders(s).iter().flat_map(|d| node::wallet_files_in(d)).filter(|p| !live.iter().any(|l| same_place(l, p))).collect()
 }
 
 /// The one of `known` that `want` names, compared as real paths: what "Show in folder" may open.
@@ -1465,33 +1671,34 @@ pub async fn run_checks(
             }
             labels.push(label);
         }
+        // An older folder's backup that has no passphrase is kept too: that folder's wallet can be gone, and then the
+        // backup is the only copy of its keys.
+        let mut older_labels: Vec<String> = Vec::new();
         for d in s2.created().iter().chain(s2.moved_aside.iter()).map(PathBuf::from) {
             if d != datadir {
                 if let Some(n) = d.file_name() {
-                    labels.push(crate::node::obliterate::file_safe(n.to_string_lossy().trim_start_matches('.')));
+                    let label = crate::node::obliterate::file_safe(n.to_string_lossy().trim_start_matches('.'));
+                    labels.push(label.clone());
+                    older_labels.push(label);
                 }
             }
         }
         let mut of_plain = Vec::new();
         scanned.retain(|(p, w)| {
-            let of = (*w == WalletFile::Unencrypted)
-                .then(|| backup_owner(p, &labels))
-                .flatten()
-                .and_then(|owner| plain_wallets.iter().find(|(label, _, _)| label == owner));
+            let owner = (*w == WalletFile::Unencrypted).then(|| backup_owner(p, &labels)).flatten();
+            let of = owner.and_then(|owner| {
+                plain_wallets.iter().find(|(label, _, _)| label == owner).map(|(place, shown, listed)| (place.clone(), shown.clone(), *listed, false)).or_else(|| {
+                    older_labels.iter().any(|l| l == owner).then(|| (format!("older:{owner}"), owner.to_string(), false, true))
+                })
+            });
             match of {
-                Some((place, shown, listed)) => {
+                Some((place, shown, listed, older)) => {
                     let at = std::fs::metadata(p)
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_secs());
-                    of_plain.push(PlainBackup {
-                        path: p.clone(),
-                        place: place.clone(),
-                        wallet: shown.clone(),
-                        listed: *listed,
-                        at,
-                    });
+                    of_plain.push(PlainBackup { path: p.clone(), place, wallet: shown, listed, older, at });
                     false
                 }
                 None => true,
@@ -1523,7 +1730,7 @@ pub async fn run_checks(
     };
     let fix = copies_fix(&rec, &s.extra_wallets);
     checks.extend(older_copies_check(&backups_before(&scanned, &rec), &asides, &fix));
-    checks.extend(same_pass_check(&rec.same_pass, &s.extra_wallets));
+    checks.extend(same_pass_check(&rec.same_pass, &s.extra_wallets, crate::rpc::main_wallet().as_deref()));
     if let Some(c) = plain_wallet_backups_check(&of_plain) {
         // "No unencrypted wallet backups" wouldn't be true beside it.
         checks.retain(|k| !(k.id == "backups" && k.level == Level::Ok));

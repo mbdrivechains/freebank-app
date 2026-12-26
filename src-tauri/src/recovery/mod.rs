@@ -143,6 +143,11 @@ pub struct Record {
     /// up again", never a backup under the old lock left off the list (security QD1-n3).
     #[serde(default)]
     pub words_key_at: std::collections::BTreeMap<String, u64>,
+    /// Since when the main wallet is a restored one (a backup, or words) whose look through the whole chain, open,
+    /// hasn't finished: a backup FreeBank couldn't open, or a scan cut short. Its balance may be missing coins, and Home
+    /// says so until a full open scan ends (v0.7.30).
+    #[serde(default)]
+    pub unscanned_since: Option<u64>,
 }
 
 impl Record {
@@ -206,6 +211,18 @@ pub struct Protection {
     pub node_is_ours: bool,
     /// The seed file is there but can't be read.
     pub seed_file_problem: Option<String>,
+    /// A restored wallet whose full, open look through the chain hasn't finished (`Record::unscanned_since`).
+    pub unscanned: bool,
+}
+
+/// Mark the main wallet as restored and not yet fully scanned (Some(time)), or scanned (None).
+pub(crate) fn note_unscanned(app_dir: &Path, since: Option<u64>) -> Result<(), String> {
+    let mut r = Record::load(app_dir);
+    if r.unscanned_since != since {
+        r.unscanned_since = since;
+        r.save(app_dir)?;
+    }
+    Ok(())
 }
 
 /// Record that the main wallet, of HD seed `hd`, moved to its words' key now (`Record::wallet_key_at`, `key_seed_id`).
@@ -286,6 +303,7 @@ pub(crate) fn protection_from(info: &Value, app_dir: &Path, node_is_ours: bool) 
         new_wallet: txcount == 0,
         node_is_ours,
         seed_file_problem,
+        unscanned: r.unscanned_since.is_some(),
     }
 }
 

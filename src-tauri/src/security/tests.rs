@@ -8,12 +8,13 @@ fn base(name: &str) -> PathBuf {
     d
 }
 
-/// A Berkeley DB btree page (the magic at byte 12, as a wallet starts), `extra` inside it.
-fn bdb(extra: &[u8]) -> Vec<u8> {
-    let mut b = vec![0u8; 8192];
-    b[12..16].copy_from_slice(&0x0005_3162u32.to_le_bytes());
-    b[5000..5000 + extra.len()].copy_from_slice(extra);
-    b
+/// A wallet file as the FreeBank node writes one (Berkeley DB pages), with one record whose key is `key` (none if empty).
+fn bdb(key: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        test_bdb(&[])
+    } else {
+        test_bdb(&[(key, b"value")])
+    }
 }
 
 #[cfg(unix)]
@@ -214,6 +215,9 @@ fn conf_lines() {
     );
     assert_eq!(c.listen, Some(false), "the first value is the one freebankd uses");
     assert!(!c.rpc_login, "a commented-out password doesn't count");
+    // The node (0.16) reads keys after a [section] line as that section's and uses none of them.
+    let c = parse_conf("rpcallowip=0.0.0.0/0\n[test]\nrpcbind=127.0.0.1\nlisten=0\nrpcpassword=x\n");
+    assert_eq!((c.rpcallowip.len(), c.rpcbind.len(), c.listen, c.rpc_login), (1, 0, None, false));
     assert!(parse_conf("rpcpassword=x\n").rpc_login);
     assert!(parse_conf("rpcauth=u:salt$hash\n").rpc_login);
     assert_eq!(parse_conf("nolisten=1\n").listen, Some(false));
@@ -353,20 +357,50 @@ fn wallet_files_by_mkey() {
     assert_eq!(wallet_file_cached(&c).unwrap(), WalletFile::Encrypted, "a new size is read again");
     assert!(wallet_file_cached(&d.join("missing.dat")).is_err());
 
-    // The record found across the 1 MiB reads, at every split of its five bytes.
-    for split in 0..=5usize {
-        let mut big = bdb(b"");
-        big.resize(16 + (1 << 20) - split, 0);
-        big.extend_from_slice(b"\x04mkey");
-        big.extend_from_slice(&[0u8; 100]);
-        let p = d.join(format!("big-{}.dat", split));
-        std::fs::write(&p, &big).unwrap();
-        assert_eq!(wallet_file(&p).unwrap(), WalletFile::Encrypted, "split {}", split);
-    }
-    let mut big = bdb(b"");
-    big.resize(3 << 20, 0);
-    std::fs::write(d.join("big-plain.dat"), &big).unwrap();
+    // Only the records' own keys count. A payment's transaction is kept whole as a record's value, and its scripts can
+    // hold any bytes: an OP_RETURN pushing "mkey" (6a046d6b6579) makes no wallet read as encrypted.
+    let planted: &[u8] = b"\x01\x00\x00\x00\x01\x6a\x04mkey\x07hdchain\x00\x00\x00\x00";
+    let tx_key: &[u8] = b"\x02tx\xaa\xbb";
+    let p = d.join("planted-plain.dat");
+    std::fs::write(&p, test_bdb(&[(b"\x03key\x21\x02", b"secret"), (tx_key, planted)])).unwrap();
+    assert_eq!(wallet_file(&p).unwrap(), WalletFile::Unencrypted, "a planted mkey beside keys in the clear");
+    let p = d.join("planted-only.dat");
+    std::fs::write(&p, test_bdb(&[(tx_key, planted)])).unwrap();
+    assert_eq!(wallet_file(&p).unwrap(), WalletFile::Unencrypted, "a planted mkey with no mkey record");
+    // Keys in the clear decide, even beside an mkey record.
+    let p = d.join("both.dat");
+    std::fs::write(&p, test_bdb(&[(b"\x04mkey\x01\x00\x00\x00", b"m"), (b"\x03key\x21\x02", b"k")])).unwrap();
+    assert_eq!(wallet_file(&p).unwrap(), WalletFile::Unencrypted);
+    // The record found on any page, far past the first MiB, and on a big-endian file's pages too.
+    let txs: Vec<(Vec<u8>, Vec<u8>)> = (0..3000u32).map(|i| ([b"\x02tx".as_slice(), &i.to_le_bytes()].concat(), vec![0x6a; 400])).collect();
+    let mut recs: Vec<(&[u8], &[u8])> = txs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())).collect();
+    std::fs::write(d.join("big-plain.dat"), test_bdb(&recs)).unwrap();
     assert_eq!(wallet_file(&d.join("big-plain.dat")).unwrap(), WalletFile::Unencrypted);
+    recs.push((b"\x04mkey\x01\x00\x00\x00", b"master"));
+    let big = test_bdb(&recs);
+    assert!(big.len() > 1 << 20);
+    std::fs::write(d.join("big-enc.dat"), &big).unwrap();
+    assert_eq!(wallet_file(&d.join("big-enc.dat")).unwrap(), WalletFile::Encrypted);
+    let mut swapped = test_bdb(&[(b"\x04mkey\x01\x00\x00\x00", b"m")]);
+    swapped[12..16].copy_from_slice(&0x0005_3162u32.to_be_bytes());
+    swapped[20..24].copy_from_slice(&4096u32.to_be_bytes());
+    for page in swapped.chunks_exact_mut(4096).skip(1) {
+        let n = u16::from_le_bytes([page[20], page[21]]) as usize;
+        for at in (20..24).chain(26..26 + 2 * n).step_by(2) {
+            page.swap(at, at + 1);
+        }
+        for i in 0..n {
+            let off = u16::from_be_bytes([page[26 + 2 * i], page[27 + 2 * i]]) as usize;
+            page.swap(off, off + 1);
+        }
+    }
+    std::fs::write(d.join("big-endian.dat"), &swapped).unwrap();
+    assert_eq!(wallet_file(&d.join("big-endian.dat")).unwrap(), WalletFile::Encrypted);
+    // A page size Berkeley DB never uses: not a wallet.
+    let mut odd = bdb(b"\x04mkey\x01\x00\x00\x00");
+    odd[20..24].copy_from_slice(&1000u32.to_le_bytes());
+    std::fs::write(d.join("odd.dat"), &odd).unwrap();
+    assert_eq!(wallet_file(&d.join("odd.dat")).unwrap(), WalletFile::NotAWallet);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -444,6 +478,37 @@ fn backups_levels() {
     assert!(json.get("files").is_none());
     assert_eq!(json["level"], "ok");
     assert_eq!(serde_json::to_value(&two).unwrap()["level"], "red");
+}
+
+/// The data folder in use is never listed as moved aside, even when Settings records it (the data folder pointed back
+/// at a moved-aside folder to get an old wallet back), by its own path, through a link, or as a folder holding it.
+#[test]
+fn the_live_data_folder_is_never_moved_aside() {
+    let d = base("asides-live");
+    let live = d.join("node.old-1790700000");
+    let other = d.join("elsewhere/freebank-old");
+    for f in [&live, &other] {
+        std::fs::create_dir_all(f).unwrap();
+        std::fs::write(f.join("wallet.dat"), bdb(b"\x03key")).unwrap();
+    }
+    let rec = |datadir: &Path, aside: &[&Path]| Settings {
+        datadir: datadir.to_string_lossy().into_owned(),
+        moved_aside: aside.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        ..Default::default()
+    };
+    assert_eq!(aside_folders(&rec(&live, &[&live, &other])), vec![other.clone()]);
+    assert!(aside_wallets(&rec(&live, &[&live])).is_empty(), "the live wallet isn't offered for deletion");
+    // A folder that holds the data folder is the live one too.
+    let inner = other.join("node");
+    std::fs::create_dir_all(&inner).unwrap();
+    assert_eq!(aside_folders(&rec(&inner, &[&other, &live])), vec![live.clone()]);
+    #[cfg(unix)]
+    {
+        let link = d.join("via-link");
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        assert_eq!(aside_folders(&rec(&link, &[&live, &other])), vec![other.clone()], "the data folder through a link");
+        assert_eq!(aside_folders(&rec(&live, &[&link, &other])), vec![other.clone()], "recorded through a link");
+    }
 }
 
 /// Wallets in folders a restore or setup moved aside: the ones Settings records and the
@@ -750,6 +815,73 @@ async fn run_all_checks_worst_first() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// An older data folder's backup with no passphrase is kept, not told to go once a passphrase backup exists: that
+/// folder's wallet never gets one, and the backup can be the only copy of its keys.
+#[tokio::test]
+async fn an_older_folders_plain_backup_is_kept() {
+    let d = base("older-plain");
+    let mgr = NodeManager::new(d.join("app"));
+    let datadir = d.join("node");
+    let older = d.join("elsewhere/freebank-old");
+    for f in [&datadir, &older] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(datadir.join("freebank.conf"), "coinbasetag=x\n").unwrap();
+    let mine = d.join("FreeBank-wallet-20260927-101010.dat");
+    let theirs = d.join("FreeBank-wallet-20260927-101011-freebank-old.dat");
+    std::fs::write(&mine, bdb(b"\x03key")).unwrap();
+    std::fs::write(&theirs, bdb(b"\x03key")).unwrap();
+    let s = Settings {
+        datadir: datadir.to_string_lossy().into_owned(),
+        moved_aside: vec![older.to_string_lossy().into_owned()],
+        rpc_port: 1,
+        ..Default::default()
+    };
+    let wallet = Ok(Some(WalletStatus { encrypted: true, unlocked_until: 0 }));
+    let checks = run_checks(&mgr, &s, wallet, vec![mine.clone(), theirs.clone()]).await;
+    let get = |id: &str| checks.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(get("backups").files, vec![mine.to_string_lossy().into_owned()], "the node's own wallet's old backup");
+    let keep = get("plain-wallets");
+    assert_eq!(keep.files, vec![theirs.to_string_lossy().into_owned()]);
+    assert!(keep.detail.contains("\u{201c}freebank-old\u{201d} is the wallet of an older FreeBank data folder"), "{}", keep.detail);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A folder set aside lists only the wallets in it: not those its conf's walletdir= or a link points at, which can be
+/// the data folder in use's own (deleting the folder wouldn't delete them, and "delete" mustn't be offered for them).
+#[test]
+fn aside_wallets_are_only_those_in_the_folder() {
+    let d = base("aside-links");
+    let datadir = d.join("node");
+    let aside = d.join("node.old-1790700000");
+    for f in [datadir.join("wallets"), aside.join("wallets")] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(datadir.join("wallets/wallet.dat"), bdb(b"\x03key")).unwrap();
+    std::fs::write(datadir.join("wallets/shop.dat"), bdb(b"\x03key")).unwrap();
+    let own = aside.join("wallets/old.dat");
+    std::fs::write(&own, bdb(b"\x03key")).unwrap();
+    // Its conf points at a folder that is neither it nor the data folder in use: deleting it wouldn't delete those.
+    let other = d.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("wallet.dat"), bdb(b"\x03key")).unwrap();
+    std::fs::write(other.join("spare.dat"), bdb(b"\x03key")).unwrap();
+    std::fs::write(aside.join("freebank.conf"), format!("walletdir={}\n", other.display())).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(datadir.join("wallets/shop.dat"), aside.join("wallets/linked.dat")).unwrap();
+        std::os::unix::fs::symlink(datadir.join("wallets"), aside.join("wallets/inner")).unwrap();
+        std::os::unix::fs::symlink(datadir.join("wallets/wallet.dat"), aside.join("wallet.dat")).unwrap();
+        std::os::unix::fs::symlink(other.join("spare.dat"), aside.join("wallets/spare-link.dat")).unwrap();
+        // A hard link to the data folder in use's wallet is that wallet: never listed as a copy set aside.
+        std::fs::hard_link(datadir.join("wallets/shop.dat"), aside.join("wallets/hard.dat")).unwrap();
+    }
+    let s = Settings { datadir: datadir.to_string_lossy().into_owned(), ..Default::default() };
+    assert_eq!(aside_folders(&s), vec![aside.clone()]);
+    assert_eq!(aside_wallets(&s), vec![own]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 // ---- The link opener ----
 
 #[test]
@@ -1042,6 +1174,7 @@ fn backups_of_wallets_with_no_passphrase_are_kept() {
         place: format!("place-{}", wallet),
         wallet: wallet.into(),
         listed,
+        older: false,
         at,
     };
     let one = plain_wallet_backups_check(&[b("a-p1.dat", "Shop", true, 5)]).unwrap();
@@ -1067,8 +1200,8 @@ fn backups_of_wallets_with_no_passphrase_are_kept() {
 
     // security BK-3: two wallets both called "Shop" are two wallets. Each has one file: neither is an older copy.
     let twins = plain_wallet_backups_check(&[
-        PlainBackup { path: p("a.dat"), place: "file-shop".into(), wallet: "Shop".into(), listed: true, at: 1 },
-        PlainBackup { path: p("b.dat"), place: "file-shop-2".into(), wallet: "Shop".into(), listed: true, at: 9 },
+        PlainBackup { path: p("a.dat"), place: "file-shop".into(), wallet: "Shop".into(), listed: true, older: false, at: 1 },
+        PlainBackup { path: p("b.dat"), place: "file-shop-2".into(), wallet: "Shop".into(), listed: true, older: false, at: 9 },
     ])
     .unwrap();
     assert!(twins.keep.is_empty(), "{:?}", twins.keep);
@@ -1099,6 +1232,19 @@ fn backups_of_wallets_with_no_passphrase_are_kept() {
     assert!(three.keep.is_empty());
     let unlisted = plain_wallet_backups_check(&[b("a.dat", "plain", false, 1)]).unwrap();
     assert!(unlisted.detail.ends_with("\u{201c}plain\u{201d} is a wallet in your FreeBank node's folder, not one of Your wallets."), "{}", unlisted.detail);
+    // An older data folder's wallet: its backup may be the only copy of its keys.
+    let old_one = PlainBackup { older: true, place: "older:node.old-1".into(), ..b("o.dat", "node.old-1", false, 3) };
+    let c = plain_wallet_backups_check(&[old_one.clone()]).unwrap();
+    assert!(c.detail.ends_with("\u{201c}node.old-1\u{201d} is the wallet of an older FreeBank data folder, not one of Your wallets."), "{}", c.detail);
+    assert!(c.fix.contains("Don't delete it: it may be the only copy of that wallet's keys."), "{}", c.fix);
+    let c = plain_wallet_backups_check(&[old_one, b("a.dat", "plain", false, 1)]).unwrap();
+    assert!(c.detail.contains(" \u{201c}node.old-1\u{201d} is the wallet of an older FreeBank data folder, not one of Your wallets. "), "{}", c.detail);
+    assert!(c.detail.ends_with("\u{201c}plain\u{201d} is a wallet in your FreeBank node's folder, not one of Your wallets."), "{}", c.detail);
+    assert!(c.fix.contains("Don't delete them: they may be the only copy of those wallets' keys."), "{}", c.fix);
+    let two_old = PlainBackup { older: true, place: "older:node.old-2".into(), ..b("p.dat", "node.old-2", false, 4) };
+    let first = PlainBackup { older: true, place: "older:node.old-1".into(), ..b("o.dat", "node.old-1", false, 3) };
+    let c = plain_wallet_backups_check(&[first, two_old]).unwrap();
+    assert!(c.detail.ends_with(" \u{201c}node.old-1\u{201d} and \u{201c}node.old-2\u{201d} are the wallets of older FreeBank data folders, not among Your wallets."), "{}", c.detail);
 }
 
 #[test]
@@ -1168,18 +1314,47 @@ fn backups_of_the_words_wallets_by_name() {
 
 #[test]
 fn wallets_sharing_the_words_passphrase() {
-    assert!(same_pass_check(&[], &[]).is_none());
+    assert!(same_pass_check(&[], &[], None).is_none());
     let labels = vec![crate::wallets::ExtraWallet {
         name: "file-old".into(),
         label: "Old savings".into(),
         kind: "file".into(),
         index: None,
     }];
-    let c = same_pass_check(&["file-old".to_string()], &labels).unwrap();
+    let c = same_pass_check(&["file-old".to_string()], &labels, Some("wallet.dat")).unwrap();
     assert_eq!((c.id, c.level), ("same-pass", Level::Warn));
     assert_eq!(c.title, "A wallet shares your recovery words' passphrase");
     assert!(c.detail.starts_with("\"Old savings\" opens with the same passphrase as your recovery words"), "{}", c.detail);
-    let c = same_pass_check(&["file-old".to_string(), "wallet.dat".to_string()], &labels).unwrap();
+    let c = same_pass_check(&["file-old".to_string(), "wallet.dat".to_string()], &labels, None).unwrap();
     assert!(c.detail.starts_with("\"Old savings\", your main wallet open with"), "{}", c.detail);
     assert!(c.fix.starts_with("Choose each"), "{}", c.fix);
+    // A wallet forgotten since isn't called the main wallet, and isn't counted.
+    let names = ["file-gone".to_string(), "file-old".to_string()];
+    let c = same_pass_check(&names, &labels, Some("wallet.dat")).unwrap();
+    assert_eq!(c.title, "A wallet shares your recovery words' passphrase");
+    assert!(c.detail.starts_with("\"Old savings\" opens with"), "{}", c.detail);
+    assert!(same_pass_check(&["file-gone".to_string()], &labels, Some("wallet.dat")).is_none());
+    // The main wallet by the name the node gives it.
+    let c = same_pass_check(&["main.dat".to_string()], &[], Some("main.dat")).unwrap();
+    assert!(c.detail.starts_with("Your main wallet opens with"), "{}", c.detail);
+}
+
+/// Real wallet files the FreeBank node wrote (a test network's throwaway wallets), read by their records. Set
+/// FB_REAL_WALLETS to "enc=<path>,plain=<path>,…" and run with --ignored.
+#[test]
+#[ignore]
+fn real_wallet_files_by_their_records() {
+    let list = std::env::var("FB_REAL_WALLETS").expect("FB_REAL_WALLETS");
+    for item in list.split(',') {
+        let (want, path) = item.split_once('=').unwrap();
+        let expect = match want {
+            "enc" => WalletFile::Encrypted,
+            "plain" => WalletFile::Unencrypted,
+            _ => panic!("enc= or plain=, not {want}"),
+        };
+        assert_eq!(wallet_file(Path::new(path)).unwrap(), expect, "{path}");
+        let r = bdb_records(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(r.encrypted(), Some(want == "enc"), "{path}");
+        assert!(r.hdchain, "{path}: the node's wallets are HD");
+    }
 }

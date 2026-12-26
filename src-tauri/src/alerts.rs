@@ -48,7 +48,8 @@ pub struct Alert {
     /// "freebank" or "ecash": whose node.
     pub node: &'static str,
     /// "warning" (the node's own text), "l1-wait" (FreeBank waits for the eCash node), "stalled", "quiet", "lonely"
-    /// (no peers) or "node-update" (the app comes with a newer eCash node than the one it installed here).
+    /// (no peers), "node-update" (the app comes with a newer eCash node than the one it installed here) or
+    /// "attest-stuck" (a round of automatic house attests hasn't finished: `house_watch::STUCK`).
     pub kind: &'static str,
     /// The node's warning; for "node-update", the newer node's tag; otherwise empty.
     pub text: String,
@@ -59,7 +60,8 @@ pub struct Alert {
     pub tip_time: Option<u64>,
     pub hours: Option<u64>,
     pub peers: Option<u64>,
-    /// For "lonely": whole minutes since the app first saw it with no peers.
+    /// For "lonely": whole minutes since the app first saw it with no peers. For "attest-stuck": whole minutes the
+    /// round has been under way.
     pub minutes: Option<u64>,
 }
 
@@ -225,6 +227,28 @@ pub fn of(node: &'static str, r: &Reading, seen: &mut Seen, now: Instant, unix: 
     out
 }
 
+/// "attest-stuck": automatic attests are on, and their round has been under way `house_watch::STUCK` or more.
+pub fn attest_stuck(state: &crate::house_watch::AutoAttest, now: Instant) -> Option<Alert> {
+    state.stuck_minutes(now).map(|m| Alert { minutes: Some(m), ..Alert::new("freebank", "attest-stuck") })
+}
+
+/// FreeBank's node through the screens' client, if it is set up and free within `wait`: something stuck holding the
+/// client (a round of automatic attests, say) mustn't keep the banner from saying so.
+async fn screens_reading(client: &tokio::sync::Mutex<crate::rpc::FreeBankClient>, wait: Duration) -> Option<Reading> {
+    let mut c = tokio::time::timeout(wait, client.lock()).await.ok()?;
+    if !c.is_configured() {
+        return None;
+    }
+    let info = c.call_fresh("getblockchaininfo", vec![]).await.ok()?;
+    let best = info["bestblockhash"].as_str().map(|h| Value::String(h.to_string()));
+    let header = match best {
+        Some(h) => c.call_fresh("getblockheader", vec![h]).await.ok(),
+        None => None,
+    };
+    let peers = c.call_fresh("getpeerinfo", vec![]).await.ok();
+    Some(reading(info, header, peers))
+}
+
 /// What each node was last seen as: [FreeBank's, eCash's].
 #[derive(Default)]
 pub struct Watch(Mutex<[Seen; 2]>);
@@ -236,26 +260,9 @@ pub async fn node_alerts(
     client: State<'_, ClientState>,
     mgr: State<'_, Arc<NodeManager>>,
     watch: State<'_, WatchState>,
+    attest: State<'_, crate::house_watch::AutoAttestState>,
 ) -> Result<Vec<Alert>, String> {
-    let fb = {
-        let mut c = client.lock().await;
-        if c.is_configured() {
-            match c.call_fresh("getblockchaininfo", vec![]).await {
-                Ok(info) => {
-                    let best = info["bestblockhash"].as_str().map(|h| Value::String(h.to_string()));
-                    let header = match best {
-                        Some(h) => c.call_fresh("getblockheader", vec![h]).await.ok(),
-                        None => None,
-                    };
-                    let peers = c.call_fresh("getpeerinfo", vec![]).await.ok();
-                    Some(reading(info, header, peers))
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        }
-    };
+    let fb = screens_reading(client.inner(), WAIT).await;
     // Before the screens connect, the app's own node: Setup's "Catching up" is where a node left behind by a fork
     // stays, so the banner shows there too.
     let fb = match fb {
@@ -303,6 +310,20 @@ pub async fn node_alerts(
     let newer = crate::stack::newer_node(&mgr).await;
     let (now, unix) = (Instant::now(), unix_now());
     let mut seen = watch.0.lock().unwrap();
+    Ok(alerts_of(fb, ec, newer, &attest, &mut seen, now, unix))
+}
+
+/// The banner's alerts from what each node said (None: it didn't answer), the newer eCash node the app comes with, and
+/// the automatic attests' round.
+fn alerts_of(
+    fb: Option<Reading>,
+    ec: Option<Reading>,
+    newer: Option<&str>,
+    attest: &crate::house_watch::AutoAttest,
+    seen: &mut [Seen; 2],
+    now: Instant,
+    unix: u64,
+) -> Vec<Alert> {
     let mut out = Vec::new();
     // A node that doesn't answer keeps no clock: its screens say it's down, and the count starts again when it's back.
     match fb {
@@ -316,7 +337,8 @@ pub async fn node_alerts(
     if let Some(tag) = newer {
         out.push(Alert { text: tag.into(), ..Alert::new("ecash", "node-update") });
     }
-    Ok(out)
+    out.extend(attest_stuck(attest, now));
+    out
 }
 
 fn reading(info: Value, header: Option<Value>, peers: Option<Value>) -> Reading {
@@ -359,6 +381,36 @@ fn tip_of(v: &Value) -> Option<NetworkTip> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The banner never waits long for the screens' client: held elsewhere, it goes on without that reading.
+    #[tokio::test]
+    async fn a_held_client_doesnt_hold_up_the_banner() {
+        let (c, _) = crate::rpc::stub::serve(|m, _| match m {
+            "getblockchaininfo" => Ok(json!({"blocks": 5, "headers": 5, "bestblockhash": "00"})),
+            _ => Ok(Value::Null),
+        });
+        let client = tokio::sync::Mutex::new(c);
+        let r = screens_reading(&client, Duration::from_millis(300)).await.expect("free: read");
+        assert_eq!(r.info["blocks"], 5);
+        let _held = client.lock().await;
+        let r = tokio::time::timeout(Duration::from_secs(2), screens_reading(&client, Duration::from_millis(300))).await;
+        assert!(r.expect("it doesn't wait for the client").is_none());
+    }
+
+    /// A round of automatic attests under way for 5 minutes or more is in the banner, whether or not either node
+    /// answers; one under way for less isn't.
+    #[test]
+    fn a_stuck_round_of_automatic_attests_is_in_the_banner() {
+        let attest = crate::house_watch::AutoAttest::default();
+        let now = Instant::now();
+        let mut seen = <[Seen; 2]>::default();
+        assert!(alerts_of(None, None, None, &attest, &mut seen, now, 0).is_empty());
+        attest.under_way_since(now - Duration::from_secs(4 * 60));
+        assert!(alerts_of(None, None, None, &attest, &mut seen, now, 0).is_empty(), "not yet");
+        attest.under_way_since(now - Duration::from_secs(7 * 60));
+        let out = alerts_of(None, None, Some("v1"), &attest, &mut seen, now, 0);
+        assert_eq!(out.iter().map(|a| (a.node, a.kind, a.minutes)).collect::<Vec<_>>(), [("ecash", "node-update", None), ("freebank", "attest-stuck", Some(7))]);
+    }
 
     #[test]
     fn the_pre_release_notice_and_empty_warnings_are_left_out() {

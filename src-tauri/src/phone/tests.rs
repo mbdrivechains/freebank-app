@@ -3457,5 +3457,77 @@ async fn a_held_send_the_wallet_cant_pay_says_so_before_the_passphrase() {
     assert_eq!(h.phone.held().len(), 1, "it keeps waiting");
 }
 
+/// A desktop unlock and a phone unlock at once, on the app's one relock guard: the screens (and the automatic house
+/// attests) hold the wallet's client while they unlock; the phone reaches the same client through its door. Both finish.
+#[tokio::test]
+async fn a_desktop_unlock_and_a_phone_unlock_both_finish() {
+    let (client, calls) = crate::rpc::stub::serve(|m, _| match m {
+        "walletpassphrase" => Ok(Value::Null),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let client = Arc::new(tokio::sync::Mutex::new(client));
+    let guard = Arc::new(crate::wallet::RelockGuard::default());
+    let dir = temp_dir("unlock-order");
+    let rpc: Arc<dyn Rpc> = Arc::new(commands::NodeRpc(client.clone()));
+    let (phone, _rx) = Phone::new(&dir, rpc, Arc::new(MockEvents::default()), Arc::new(unix_now)).unwrap();
+    phone.share_relock_guard(guard.clone());
+    // The screens hold the client, as an unlock from them does.
+    let held = client.clone().lock_owned().await;
+    // Meanwhile the phone's unlock starts.
+    let p = phone.clone();
+    let from_phone = tokio::spawn(async move { p.unlock_once("pw", 30).await.map_err(|e| e.plain()) });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The screens' unlock, through the same guard.
+    let from_screens = tokio::spawn(async move {
+        let mut c = held;
+        guard
+            .run(30, || c.call_fresh_typed("walletpassphrase", vec![json!("pw"), json!(30)]), |_: &crate::rpc::RpcError| true)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    let both = tokio::time::timeout(Duration::from_secs(5), async { (from_screens.await.unwrap(), from_phone.await.unwrap()) }).await;
+    let (screens, phone_side) = both.expect("both unlocks finish");
+    assert_eq!((screens, phone_side), (Ok(()), Ok(())));
+    assert_eq!(calls.lock().unwrap().iter().filter(|(m, _)| m.ends_with("walletpassphrase")).count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for a hosted wallet's unlock, which goes to that wallet.
+#[tokio::test]
+async fn a_desktop_unlock_and_a_hosted_unlock_both_finish() {
+    let (mut client, calls) = crate::rpc::stub::serve(|m, _| match m {
+        "walletpassphrase" => Ok(Value::Null),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    // Hosted wallets live only on the app's own node: one with a data folder and its cookie.
+    let dir = temp_dir("hosted-unlock-order");
+    std::fs::write(dir.join(".cookie"), "user:pass").unwrap();
+    let url = client.url().unwrap().to_string();
+    assert!(client.configure_local(&url, dir.clone()));
+    let client = Arc::new(tokio::sync::Mutex::new(client));
+    let guard = Arc::new(crate::wallet::RelockGuard::default());
+    let rpc: Arc<dyn Rpc> = Arc::new(commands::NodeRpc(client.clone()));
+    let (phone, _rx) = Phone::new(&dir, rpc, Arc::new(MockEvents::default()), Arc::new(unix_now)).unwrap();
+    phone.share_relock_guard(guard.clone());
+    let held = client.clone().lock_owned().await;
+    let p = phone.clone();
+    let hosted = tokio::spawn(async move { p.unlock_hosted("hosted-1", "pw", 30).await.map_err(|e| e.plain()) });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let from_screens = tokio::spawn(async move {
+        let mut c = held;
+        guard
+            .run(30, || c.call_fresh_typed("walletpassphrase", vec![json!("pw"), json!(30)]), |_: &crate::rpc::RpcError| true)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    let both = tokio::time::timeout(Duration::from_secs(5), async { (from_screens.await.unwrap(), hosted.await.unwrap()) }).await;
+    assert_eq!(both.expect("both unlocks finish"), (Ok(()), Ok(())));
+    let methods: Vec<String> = calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+    assert_eq!(methods, ["walletpassphrase", "/wallet/hosted-1 walletpassphrase"], "the screens' first, then the hosted one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 mod hosted;
 mod nostr_link;

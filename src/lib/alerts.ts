@@ -12,8 +12,9 @@ export interface NodeAlert {
    *  on): its next block waits for an eCash block the eCash node doesn't have yet; it carries on by itself. "lonely"
    *  (v0.7.17, ux's FRICTION 106): no peer for 10 minutes (`minutes`), so it can't hear of new blocks; in place of
    *  "quiet". "node-update" (v0.7.19): the app comes with a newer eCash node (`text`, its tag) than the one it installed
-   *  here, which keeps running until Settings › Network updates it. */
-  kind: "warning" | "stalled" | "quiet" | "l1-wait" | "lonely" | "node-update";
+   *  here, which keeps running until Settings › Network updates it. "attest-stuck" (FreeBank's, v0.7.30): automatic
+   *  house attests are on and their round has been under way for 5 minutes or more (`minutes`). */
+  kind: "warning" | "stalled" | "quiet" | "l1-wait" | "lonely" | "node-update" | "attest-stuck";
   text: string;
   blocks: number | null;
   headers: number | null;
@@ -21,7 +22,8 @@ export interface NodeAlert {
   tip_time: number | null;
   hours: number | null;
   peers: number | null;
-  /** For "lonely": whole minutes since the app first saw it with no peers. */
+  /** For "lonely": whole minutes since the app first saw it with no peers. For "attest-stuck": whole minutes the round
+   *  has been under way. */
   minutes?: number | null;
 }
 

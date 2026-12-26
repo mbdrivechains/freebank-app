@@ -312,11 +312,21 @@ pub async fn wallet_change_passphrase(
 ) -> Result<ops::Changed, String> {
     let (old, new) = (Zeroizing::new(old), Zeroizing::new(new));
     mgr.still_here()?;
+    // The other wallets the words made move with the main one.
+    let words: Vec<String> = mgr
+        .settings
+        .lock()
+        .await
+        .extra_wallets
+        .iter()
+        .filter(|w| super::is_words_wallet(Some(&w.name)).is_some())
+        .map(|w| w.name.clone())
+        .collect();
     let changed = {
         // The main wallet, whichever the screens chose (v0.2.6, several wallets).
         let shared = client.lock().await;
         let mut c = shared.for_main();
-        ops::change_passphrase(&mgr.app_dir, &mut c, old, new).await?
+        ops::change_passphrase(&mgr.app_dir, &mut c, old, new, &words).await?
     };
     passphrase_changed(&app);
     Ok(changed)
@@ -375,18 +385,21 @@ pub async fn wallet_restore_file_check(mgr: State<'_, Mgr>, data: String) -> Res
 }
 
 /// Put the checked backup in the wallet's place: stop the node, move the current wallet aside, copy
-/// the backup in, start, scan the chain. Refused while another program runs the node.
+/// the backup in, start, scan the chain (opened with `passphrase`, the backup's, when it has one).
+/// Refused while another program runs the node.
 #[tauri::command]
 pub async fn wallet_restore_file_start(
     mgr: State<'_, Mgr>,
     guard: State<'_, RelockState>,
     phone: State<'_, crate::phone::commands::PhoneState>,
     token: String,
+    passphrase: Option<String>,
 ) -> Result<(), String> {
+    let passphrase = passphrase.map(Zeroizing::new);
     mgr.still_here()?;
     crate::phone::commands::approve_change(&phone, &mgr.app_dir, "Put a wallet from a backup file in place of this one").await?;
     let upload = ops::claim_upload(&token)?;
-    job::start(mgr.inner().clone(), guard.inner().clone(), Job::RestoreFile { upload })
+    job::start(mgr.inner().clone(), guard.inner().clone(), Job::RestoreFile { upload, passphrase })
 }
 
 /// The coins that "Move my coins to the new words" would move.

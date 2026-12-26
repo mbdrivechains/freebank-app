@@ -31,6 +31,10 @@ pub const AUTO_WITHIN: u64 = 72;
 /// An automatic attest not in a block after this many blocks, and gone from the mempool, may be tried again.
 const RETRY_BLOCKS: u64 = 12;
 const EVERY: Duration = Duration::from_secs(60);
+/// A round under way this long hasn't finished as it should (rounds take seconds): the banner says so
+/// (`AutoAttest::stuck_minutes`). In a suspended house's last AUTO_WITHIN blocks, a round that never finishes costs it
+/// its attests.
+pub const STUCK: Duration = Duration::from_secs(5 * 60);
 /// Core's "the passphrase entered was incorrect".
 const RPC_WALLET_PASSPHRASE_INCORRECT: i64 = -14;
 const ERR_PASS_CHANGED: &str = "The wallet's passphrase changed: automatic attests are off.";
@@ -57,6 +61,53 @@ pub struct AutoAttest {
     tried: std::sync::Mutex<HashMap<(String, u64), Tried>>,
     /// (wallet, address) → whether the wallet holds it: partner keys rarely change, so each is asked once.
     mine: std::sync::Mutex<HashMap<(String, String), bool>>,
+    /// When the round under way started waiting for the wallet's client; None between rounds.
+    under_way: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl AutoAttest {
+    /// Whole minutes the round under way has run, once that is STUCK or more, while automatic attests are on.
+    pub fn stuck_minutes(&self, now: std::time::Instant) -> Option<u64> {
+        if self.kept.lock().unwrap().is_none() {
+            return None;
+        }
+        let since = (*self.under_way.lock().unwrap())?;
+        let ran = now.saturating_duration_since(since);
+        (ran >= STUCK).then(|| ran.as_secs() / 60)
+    }
+}
+
+#[cfg(test)]
+impl AutoAttest {
+    /// Automatic attests on, with a round under way since `since`.
+    pub(crate) fn under_way_since(&self, since: std::time::Instant) {
+        *self.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url: None });
+        *self.under_way.lock().unwrap() = Some(since);
+    }
+}
+
+/// A round under way, from its start until it is done or dropped.
+struct UnderWay<'a>(&'a AutoAttest);
+
+impl<'a> UnderWay<'a> {
+    fn start(state: &'a AutoAttest) -> Self {
+        *state.under_way.lock().unwrap() = Some(std::time::Instant::now());
+        UnderWay(state)
+    }
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        *self.0.under_way.lock().unwrap() = None;
+    }
+}
+
+/// One round as the minute's loop runs it: under way (`AutoAttest::stuck_minutes`) from when it starts waiting for the
+/// wallet's client until it is done.
+pub async fn timed_round(client: &Mutex<FreeBankClient>, guard: &RelockState, state: &AutoAttest) -> Result<Vec<Attested>, String> {
+    let _under_way = UnderWay::start(state);
+    let mut c = client.lock().await;
+    round(&mut c, guard, state).await
 }
 
 pub type AutoAttestState = Arc<AutoAttest>;
@@ -314,10 +365,7 @@ pub fn spawn(app: AppHandle, client: Arc<Mutex<FreeBankClient>>, guard: RelockSt
             if state.kept.lock().unwrap().is_none() {
                 continue;
             }
-            let r = {
-                let mut c = client.lock().await;
-                round(&mut c, &guard, &state).await
-            };
+            let r = timed_round(&client, &guard, &state).await;
             match r {
                 Ok(done) => {
                     for a in done {
@@ -411,6 +459,43 @@ mod tests {
         // In a block: its deadline moved on, and due() keeps it off until the new one comes near.
         assert!(try_now(1440, 1425, Some(&sent), false));
         assert!(!due(&v("deferred", 5400, 1425), AUTO_WITHIN));
+    }
+
+    /// A round that hasn't finished after STUCK is noticed, counted from when it started waiting for the wallet's
+    /// client (held here, as a long screen action or a stuck call would); once it's done, or with automatic attests
+    /// off, nothing is said.
+    #[tokio::test]
+    async fn a_round_that_doesnt_finish_is_noticed() {
+        use std::time::Instant;
+        let (c, calls) = crate::rpc::stub::serve(|m, _| match m {
+            "getblockcount" => Ok(json!(100)),
+            "listhouses" => Ok(json!([])),
+            "listunspent" => Ok(json!([])),
+            _ => Err((-32601, "Method not found".into())),
+        });
+        let url = c.url().map(String::from);
+        let client = Arc::new(Mutex::new(c));
+        let guard = RelockState::default();
+        let state = Arc::new(AutoAttest::default());
+        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url });
+        let later = |m: u64| Instant::now() + Duration::from_secs(m * 60);
+        assert_eq!(state.stuck_minutes(later(6)), None, "no round under way");
+        let held = client.clone().lock_owned().await;
+        let (cl, st) = (client.clone(), state.clone());
+        let r = tokio::spawn(async move { timed_round(&cl, &guard, &st).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(state.stuck_minutes(Instant::now()), None, "not yet");
+        assert_eq!(state.stuck_minutes(later(4)), None, "4 minutes is short of STUCK");
+        assert_eq!(state.stuck_minutes(later(6)), Some(6));
+        let a = crate::alerts::attest_stuck(&state, later(6)).expect("the banner's alert");
+        assert_eq!((a.node, a.kind, a.minutes), ("freebank", "attest-stuck", Some(6)));
+        let kept = state.kept.lock().unwrap().take();
+        assert_eq!(state.stuck_minutes(later(6)), None, "automatic attests off");
+        *state.kept.lock().unwrap() = kept;
+        drop(held);
+        assert!(tokio::time::timeout(Duration::from_secs(5), r).await.unwrap().unwrap().unwrap().is_empty());
+        assert_eq!(calls.lock().unwrap()[0].0, "getblockcount", "the round ran once the client was free");
+        assert_eq!(state.stuck_minutes(later(6)), None, "done");
     }
 
     /// Against a regtest node, by hand: a wallet with a passphrase that runs a suspended house near its deadline.

@@ -1,7 +1,7 @@
 {
   "name": "freebank",
   "private": true,
-  "version": "0.7.29",
+  "version": "0.7.30",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -19,7 +19,8 @@
     "check:receipt": "node scripts/receipt-check.mjs",
     "check:nodedown": "node scripts/nodedown-check.mjs",
     "check:appupdate": "node scripts/appupdate-check.mjs",
-    "check:folders": "node scripts/folders-check.mjs"
+    "check:folders": "node scripts/folders-check.mjs",
+    "check:restore": "node scripts/restore-check.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^3.1.0",

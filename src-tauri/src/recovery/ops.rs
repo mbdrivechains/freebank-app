@@ -93,11 +93,17 @@ pub struct Changed {
 /// walletpassphrasechange, then FreeBank's copy of the words sealed again under the new passphrase.
 /// The new copy is written beside the old one first (seed.enc.new) and swapped in only once the node
 /// has the new passphrase; if the swap fails, both stay, and `open_saved` finishes it later.
+///
+/// `words` names the other wallets the words made (`words-<i>`, as listed). They change first, the
+/// same way as the main wallet, so none is left on the old passphrase; if one can't, the ones changed
+/// go back and nothing else changes. Copies of earlier words kept beside (crate::wallet_pass) are
+/// sealed again under the new passphrase too.
 pub(crate) async fn change_passphrase(
     app_dir: &Path,
     c: &mut FreeBankClient,
     old: Zeroizing<String>,
     new: Zeroizing<String>,
+    words: &[String],
 ) -> Result<Changed, String> {
     if old.is_empty() {
         return Err("Please enter your current passphrase.".into());
@@ -121,10 +127,13 @@ pub(crate) async fn change_passphrase(
     let mut key = None;
     let mut may_move = false;
     let mut other_seed = false;
+    // The saved words, opened with the old passphrase: the other wallets they made follow them.
+    let mut current: Option<seed::Entropy> = None;
     let had_file = seed::read_file(&path)?.is_some();
     if had_file {
         match open_saved_blocking(app_dir, &old).await {
             Ok((entropy, id)) => {
+                current = Some(entropy.clone());
                 match crate::wallet_pass::words_index(&entropy, &info) {
                     Some(i) => {
                         key = Some(crate::wallet_pass::key(&entropy, i));
@@ -152,8 +161,29 @@ pub(crate) async fn change_passphrase(
             }
         }
     }
+    // Earlier words' copies that open with the old passphrase, for the wallets they made.
+    let kept = {
+        let (dir, o) = (app_dir.to_path_buf(), old.clone());
+        tokio::task::spawn_blocking(move || crate::wallet_pass::kept_words(&dir, &o).collect::<Vec<_>>())
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    let mut moved = Vec::new();
+    for name in words {
+        match change_words_wallet(app_dir, c, name, &old, &new, current.as_ref()).await {
+            Ok(Some(m)) => moved.push(m),
+            Ok(None) => {}
+            Err(e) => {
+                put_words_back(moved, &old).await;
+                return Err(e);
+            }
+        }
+    }
     if let Some(bytes) = &sealed {
-        seed::write_private(&pending_path, bytes)?;
+        if let Err(e) = seed::write_private(&pending_path, bytes) {
+            put_words_back(moved, &old).await;
+            return Err(e);
+        }
     }
     // A wallet on the words' key keeps it (changing it to itself only checks it); one still on the old passphrase
     // moves to the key now if the words are confirmed, else takes the new passphrase. Any other wallet takes the new
@@ -175,12 +205,20 @@ pub(crate) async fn change_passphrase(
     drop(key);
     if let Err(e) = r {
         let _ = std::fs::remove_file(&pending_path);
+        put_words_back(moved, &old).await;
         return Err(if is_code(&e, RPC_WALLET_PASSPHRASE_INCORRECT) {
             "That isn't your current passphrase.".into()
         } else {
             e.for_ui()
         });
     }
+    for m in &moved {
+        if m.to_key {
+            super::note_words_key(app_dir, &m.name);
+        }
+    }
+    drop(moved);
+    reseal_kept(kept, &new).await;
     if other_seed {
         let name = c.wallet().map(String::from).or_else(crate::rpc::main_wallet).unwrap_or_else(|| "wallet.dat".into());
         super::note_same_pass(app_dir, &name, false);
@@ -211,6 +249,67 @@ pub(crate) async fn change_passphrase(
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
     Ok(Changed { seed_file: "updated", note })
+}
+
+/// A words wallet `change_passphrase` changed: its client, and what it opens with now.
+struct MovedWallet {
+    w: FreeBankClient,
+    name: String,
+    to: Zeroizing<String>,
+    to_key: bool,
+}
+
+/// One of the other wallets the words made, on the old passphrase: to its key once the words are confirmed, else to the
+/// new passphrase (as is a wallet earlier words made). None: nothing to change (no passphrase, or not on the old one:
+/// on its key already, or on one of its own).
+async fn change_words_wallet(
+    app_dir: &Path,
+    c: &FreeBankClient,
+    name: &str,
+    old: &str,
+    new: &Zeroizing<String>,
+    current: Option<&seed::Entropy>,
+) -> Result<Option<MovedWallet>, String> {
+    let mut w = c.for_main();
+    w.set_wallet(Some(name.to_string()));
+    let info = w.call_ui("getwalletinfo", vec![]).await?;
+    if info.get("unlocked_until").is_none() {
+        return Ok(None);
+    }
+    let key = current
+        .and_then(|e| crate::wallet_pass::words_index(e, &info).map(|i| crate::wallet_pass::key(e, i)))
+        .filter(|_| current.is_some_and(|e| crate::wallet_pass::words_confirmed(app_dir, e)));
+    let to_key = key.is_some();
+    let to = key.unwrap_or_else(|| new.clone());
+    match w.call_fresh_typed("walletpassphrasechange", vec![json!(old), json!(to.as_str())]).await {
+        Ok(_) => Ok(Some(MovedWallet { w, name: name.to_string(), to, to_key })),
+        Err(e) if is_code(&e, RPC_WALLET_PASSPHRASE_INCORRECT) => Ok(None),
+        Err(e) => Err(e.for_ui()),
+    }
+}
+
+/// The words wallets changed before a step that failed go back on the old passphrase.
+async fn put_words_back(moved: Vec<MovedWallet>, old: &str) {
+    for mut m in moved {
+        if let Err(e) = m.w.call_fresh_typed("walletpassphrasechange", vec![json!(m.to.as_str()), json!(old)]).await {
+            eprintln!("wallet: {} stays on its new passphrase: {}", m.name, e.for_ui());
+        }
+    }
+}
+
+/// Earlier words' kept copies, sealed again under the new passphrase so the wallets they made open with it. A copy that
+/// can't be written stays under the old one (that passphrase still opens it).
+async fn reseal_kept(kept: Vec<(PathBuf, seed::Entropy, [u8; 20])>, new: &Zeroizing<String>) {
+    let n = new.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for (path, entropy, id) in kept {
+            match seed::seal(&entropy, &id, &n, seed::KDF).and_then(|b| seed::write_private(&path, &b)) {
+                Ok(()) => {}
+                Err(e) => eprintln!("wallet: an earlier copy of the words stays under the old passphrase: {}", e),
+            }
+        }
+    })
+    .await;
 }
 
 // ---- Back up ----
@@ -278,7 +377,8 @@ pub(crate) const MAX_BACKUP: usize = 64 << 20;
 /// Is it a wallet, and what can be told from outside? A wallet is a Berkeley DB btree file (the magic
 /// 0x00053162 at byte 12 of its first 4 KiB page, as Core's IsBerkeleyBtree checks). Its records are
 /// keyed by type names: "mkey" (the encrypted master key) is only in wallets with a passphrase, and
-/// "key" (a key in the clear) only in wallets without one; "hdchain" marks an HD wallet.
+/// "key" (a key in the clear) only in wallets without one; "hdchain" marks an HD wallet. Only the records'
+/// own keys count (security::bdb_records), never bytes inside a record, which a payment to the wallet can choose.
 pub(crate) fn inspect(bytes: &[u8]) -> Result<(Option<bool>, bool), String> {
     if bytes.len() < 4096 {
         return Err("That file isn't a wallet backup: it's too small.".into());
@@ -287,15 +387,8 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<(Option<bool>, bool), String> {
     if magic != 0x0005_3162 && magic != 0x6231_0500 {
         return Err("That file isn't a wallet backup.".into());
     }
-    let has = |pat: &[u8]| bytes.windows(pat.len()).any(|w| w == pat);
-    let encrypted = if has(b"\x04mkey") {
-        Some(true)
-    } else if has(b"\x03key") {
-        Some(false)
-    } else {
-        None
-    };
-    Ok((encrypted, has(b"\x07hdchain")))
+    let r = crate::security::bdb_records(bytes).ok_or("That file isn't a wallet backup.")?;
+    Ok((r.encrypted(), r.hdchain))
 }
 
 /// The one backup file waiting for "Restore this backup": its token and where the screen's copy is.

@@ -50,7 +50,8 @@
     busy = true;
     result = "";
     try {
-      // An empty password field keeps the saved one; clearing the user forgets it.
+      // An empty password field keeps the saved one for the same computer (another computer's address forgets the
+      // login); clearing the user forgets it.
       const pw = !user.trim() ? "" : password ? password : null;
       const st = await ecashLoginSet(rpc, datadir, user, pw);
       password = "";

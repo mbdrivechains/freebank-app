@@ -23,8 +23,13 @@
     if (a.kind === "l1-wait") return "Your FreeBank node is waiting for your eCash node";
     if (a.kind === "lonely") return `${whose(a)} has no connection to the network`;
     if (a.kind === "node-update") return "Your eCash node has an update";
+    if (a.kind === "attest-stuck") return `Automatic attests have been waiting for ${stuckFor(a)} minutes`;
     if (a.kind === "quiet") return `${whose(a)} has had no new block for ${quietFor(a.hours ?? 2)}`;
     return a.kind === "stalled" ? `${whose(a)} has stopped adding blocks` : `${whose(a)} has a warning`;
+  }
+  /** "attest-stuck": whole minutes the round has been under way, at least 5 (its threshold). */
+  function stuckFor(a: NodeAlert): number {
+    return Math.max(5, Math.floor(a.minutes ?? 5));
   }
   function peers(n: number): string {
     return `${n} peer${n === 1 ? "" : "s"}`;
@@ -72,6 +77,8 @@
   $: waitingOnly = !behind && shownAlerts.some((a) => a.kind === "l1-wait") && shownAlerts.every((a) => a.kind === "l1-wait" || (a.node === "ecash" && a.kind !== "warning"));
   /** Only nodes with no peers (ux's FRICTION 106): the way on is this computer's connection, not an update. */
   $: lonelyOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "lonely" || a.kind === "node-update");
+  /** Only automatic attests whose round hasn't finished (v0.7.30): nothing to update. */
+  $: attestOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "attest-stuck");
   /** Only the eCash node's update (v0.7.19): its own button is the way on. */
   $: nodeUpdateOnly = !behind && shownAlerts.length > 0 && shownAlerts.every((a) => a.kind === "node-update");
 </script>
@@ -137,6 +144,13 @@
           eCash node can stop following {$network.l1} when the network's rules change, and your FreeBank node with it.
         </p>
         <p><button on:click={() => dispatch("open", "network")} data-testid="node-ecash-update-open">Update it in Settings › Network</button></p>
+      {:else if a.kind === "attest-stuck"}
+        <p data-testid="node-attest-stuck">
+          FreeBank's last round of automatic attests started {stuckFor(a)} minutes ago and hasn't finished, so your houses
+          haven't attested since. A house that hasn't attested for about 12 hours can't settle or exchange notes at par,
+          and a suspended one that goes about a month without attesting fails. If this stays, restart FreeBank, then use
+          Attest now on Home.
+        </p>
       {:else if a.kind === "stalled"}
         <p>
           It has block {(a.blocks ?? 0).toLocaleString()} and knows of blocks up to {(a.headers ?? 0).toLocaleString()},
@@ -155,6 +169,8 @@
       <!-- The eCash node's own button is the way on. -->
     {:else if lonelyOnly}
       <!-- Nothing to update: a connection is the way on (and the eCash node's update has its own button). -->
+    {:else if attestOnly}
+      <!-- Nothing to update: the round finishing, or a restart, is the way on. -->
     {:else if $update?.available}
       <p>
         A newer FreeBank node is ready ({$update.latest}).

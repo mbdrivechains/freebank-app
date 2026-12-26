@@ -1,5 +1,6 @@
 <script lang="ts">
   // On Home, the one thing the wallet needs next, until it is done (desktop only):
+  //   restored, and not yet fully scanned (v0.7.30) → its balance may be missing coins (never shown as current)
   //   no passphrase yet (every v0.1.1 install) → Protect my wallet
   //   FreeBank's recovery words don't cover it → Set up recovery words
   //   the words aren't written down and checked → Check my words
@@ -12,7 +13,7 @@
   import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
   import { nice } from "../lib/errors";
-  import { bannerAsksPassphrase, loadProtection, loadProtectionAfterBackup, openWalletFlow, protection, walletSeed, type MovePlan, type SavedBackup } from "../lib/walletSeed";
+  import { bannerAsksPassphrase, loadProtection, loadProtectionAfterBackup, openWalletFlow, protection, walletSeed, UNSCANNED_LINE, UNSCANNED_TITLE, type MovePlan, type SavedBackup } from "../lib/walletSeed";
 
   const desktop = !api.isPWA();
   let plan: MovePlan | null = null;
@@ -46,7 +47,13 @@
 
 {#if desktop && $protection}
   {@const p = $protection}
-  {#if $bannerAsksPassphrase}
+  {#if p.unscanned}
+    <div class="wb wb-warn" role="alert" data-testid="wallet-unscanned">
+      <strong>{UNSCANNED_TITLE}</strong>
+      <span>{UNSCANNED_LINE}</span>
+      {#if !p.protected}<button on:click={() => openWalletFlow({ kind: "protect" })}>Set up recovery words</button>{/if}
+    </div>
+  {:else if $bannerAsksPassphrase}
     <div class="wb wb-warn" role="alert">
       <strong>Your wallet has no passphrase</strong>
       <span>Anyone who can read this computer's files can spend its coins. Choose a passphrase and get your recovery words.</span>

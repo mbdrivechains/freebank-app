@@ -17,6 +17,7 @@ pub mod deposit;
 pub mod keys;
 pub mod other;
 pub mod sign;
+pub mod uncertain;
 pub mod wallet;
 
 #[cfg(test)]

@@ -104,6 +104,11 @@ async fn reap_or_reindex(mgr: &NodeManager, datadir: &Path) -> (bool, Option<Str
     if !exited.as_deref().is_some_and(needs_reindex) {
         return (running, exited);
     }
+    // Only a folder that is FreeBank's is rebuilt: -reindex wipes the block index and chainstate it finds there.
+    if !detect::reindex_ok(datadir) {
+        crate::activity::note("node: asked for -reindex in a folder that isn't FreeBank's; not restarted");
+        return (running, exited);
+    }
     // Never in the middle of something else (a stop, an update, Remove FreeBank): that one decides.
     let Ok(_busy) = mgr.busy("Starting FreeBank to rebuild its data…") else {
         return (running, exited);
@@ -226,6 +231,12 @@ async fn start_opts(mgr: &NodeManager, reindex: bool) -> Result<(), String> {
     // are read, so a move after that is kept for `stack::follow_move`.
     *mgr.moved_from.lock().unwrap() = None;
     let s = mgr.settings.lock().await.clone();
+    // The data folder, before anything here or freebankd touches it: one chosen under Advanced since Setup checked it
+    // may be another node's (detect::start_refusal). An empty one is FreeBank's once freebankd starts in it (below).
+    if let Some(why) = detect::start_refusal(Path::new(&s.datadir)) {
+        return Err(why);
+    }
+    let fresh = detect::check_datadir(Path::new(&s.datadir)).kind == "new";
     // Hosted copies whose owner deleted them (v0.2.8): their wallet files move aside while the node is down.
     crate::phone::hosted::sweep_removed(&mgr.app_dir, Path::new(&s.datadir));
     let tag = s.installed_tag.clone().ok_or("FreeBank isn't installed yet.")?;
@@ -269,6 +280,10 @@ async fn start_opts(mgr: &NodeManager, reindex: bool) -> Result<(), String> {
         mgr.save_settings(now).await?;
     }
     restart::remember(Path::new(&s.datadir));
+    if fresh {
+        std::fs::create_dir_all(&s.datadir).map_err(|e| e.to_string())?;
+        std::fs::write(Path::new(&s.datadir).join(super::DATADIR_MARK), b"").map_err(|e| e.to_string())?;
+    }
 
     let logs = mgr.app_dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
@@ -1104,6 +1119,86 @@ mod tests {
         start(&mgr).await.unwrap();
         poll(false).await;
         assert_eq!(starts().lines().count(), 6, "{}", starts());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A data folder chosen under Advanced since Setup checked it: another node's chain data (an eCash node's blocks
+    /// and chainstate, no side DB), someone's own files, or an older FreeBank node's, is refused at Start, and
+    /// freebankd never runs there. An empty one is started in, and marked FreeBank's.
+    #[tokio::test]
+    async fn a_folder_that_isnt_freebanks_is_never_started_in() {
+        let (d, mgr) = super::super::testnode::manager("notours", false).await;
+        let datadir = d.join("node");
+        let mark = datadir.join(super::super::DATADIR_MARK);
+        std::fs::remove_file(&mark).unwrap();
+        let put = |f: &str| {
+            let p = datadir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        };
+        put("blocks/blk00000.dat");
+        put("blocks/index/CURRENT");
+        put("chainstate/CURRENT");
+        let e = start(&mgr).await.unwrap_err();
+        assert_eq!(e, format!("{} holds another node's chain data, so FreeBank won't start in it. Choose another data folder under Advanced.", datadir.display()));
+        // A wallet beside it changes nothing.
+        put("wallets/wallet.dat");
+        assert!(start(&mgr).await.unwrap_err().contains("another node's chain data"));
+        for x in ["blocks", "chainstate", "wallets"] {
+            std::fs::remove_dir_all(datadir.join(x)).unwrap();
+        }
+        put("notes.txt");
+        assert!(start(&mgr).await.unwrap_err().contains("holds other files, not FreeBank's, so FreeBank won't start in it."));
+        std::fs::remove_file(datadir.join("notes.txt")).unwrap();
+        put("bmm.dat");
+        put("blocks/blk00000.dat");
+        assert!(start(&mgr).await.unwrap_err().contains("an older FreeBank node that this version can't use, so FreeBank won't start in it."));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!datadir.join("fake-args.log").exists(), "freebankd ran in a folder that isn't FreeBank's");
+        assert!(managed_pids(&mgr).await.is_empty());
+        assert!(!mark.exists(), "a refused folder isn't marked");
+
+        // Empty: started in, and FreeBank's from then on.
+        std::fs::remove_dir_all(&datadir).unwrap();
+        std::fs::create_dir_all(&datadir).unwrap();
+        start(&mgr).await.unwrap();
+        assert!(mark.exists(), "the empty folder FreeBank started in is marked");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while managed_pids(&mgr).await.is_empty() || !datadir.join("fake-args.log").exists() {
+            assert!(std::time::Instant::now() < until, "the node didn't start");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let pid = managed_pids(&mgr).await[0];
+        let _kill = super::super::testnode::KillOnDrop { pid, datadir: datadir.clone() };
+        let _ = stop(&mgr).await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A node asking for -reindex in a folder that isn't FreeBank's (its mark gone since it started) isn't started
+    /// again with it: -reindex wipes the block index and chainstate it finds.
+    #[tokio::test]
+    async fn no_reindex_in_a_folder_that_isnt_freebanks() {
+        let (d, mgr) = super::super::testnode::manager("noreidx", false).await;
+        let datadir = d.join("node");
+        std::fs::write(datadir.join("fake-old-format"), b"").unwrap();
+        start(&mgr).await.unwrap();
+        std::fs::remove_file(datadir.join(super::super::DATADIR_MARK)).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let (running, exited) = reap_or_reindex(&mgr, &datadir).await;
+            if !running && exited.as_deref().is_some_and(needs_reindex) {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "no exit asking for -reindex: {exited:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        for _ in 0..5 {
+            reap_or_reindex(&mgr, &datadir).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let args = std::fs::read_to_string(datadir.join("fake-args.log")).unwrap_or_default();
+        assert_eq!(args.lines().count(), 1, "{args}");
+        assert!(!args.split_whitespace().any(|a| a == "-reindex"), "{args}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -875,16 +875,9 @@ impl Phone {
     }
 
     /// Unlock a hosted wallet for `secs`, clear of the node's relock (`crate::wallet::RelockGuard`).
-    async fn unlock_hosted(&self, wallet: &str, pass: &str, secs: u64) -> Result<(), RpcFail> {
+    pub(super) async fn unlock_hosted(&self, wallet: &str, pass: &str, secs: u64) -> Result<(), RpcFail> {
         let guard = self.relock.lock().unwrap().clone();
-        guard
-            .run(
-                secs,
-                || self.rpc.call_in(wallet, "walletpassphrase", vec![json!(pass), json!(secs)]),
-                |e: &RpcFail| e.maybe,
-            )
-            .await
-            .map(|_| ())
+        self.rpc.unlock(&guard, Some(wallet), pass, secs).await.map(|_| ())
     }
 
     /// Whether `address` is an active member of `house` (`listhousemembers` from that address, one entry: big houses

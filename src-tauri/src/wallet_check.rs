@@ -172,17 +172,37 @@ pub async fn wallet_words_match(client: State<'_, ClientState>, mgr: State<'_, A
     let node = {
         let shared = client.lock().await;
         let mut c = shared.for_main();
-        c.call_ui("getwalletinfo", vec![]).await.ok().and_then(|i| i["hdmasterkeyid"].as_str().map(String::from))
+        match c.call_ui("getwalletinfo", vec![]).await {
+            Ok(i) => i["hdmasterkeyid"].as_str().map_or(NodeSeed::NotHd, |k| NodeSeed::Key(k.to_string())),
+            Err(_) => NodeSeed::NoAnswer,
+        }
     };
-    Ok(words_answer(&id, sealed.as_deref(), node.as_deref()))
+    Ok(words_answer(&id, sealed.as_deref(), &node))
 }
 
-fn words_answer(id: &str, sealed: Option<&str>, node: Option<&str>) -> Checked {
-    let (sealed_ok, node_ok) = (sealed == Some(id), node == Some(id));
-    let said = if sealed.is_none() && node.is_none() {
+/// What the FreeBank node said of its main wallet's seed.
+#[derive(Debug, Clone, PartialEq)]
+enum NodeSeed {
+    /// The seed's key id (getwalletinfo's hdmasterkeyid).
+    Key(String),
+    /// It answered, and its wallet comes from no seed (not HD).
+    NotHd,
+    /// It didn't answer: stopped, warming up, or the wallet not loaded.
+    NoAnswer,
+}
+
+/// The answer to "Check my words". A yes needs the FreeBank node's own wallet to come from the words, unless FreeBank keeps
+/// no copy to go wrong; FreeBank's copy alone never makes one.
+fn words_answer(id: &str, sealed: Option<&str>, node: &NodeSeed) -> Checked {
+    let sealed_ok = sealed == Some(id);
+    let node_ok = *node == NodeSeed::Key(id.to_string());
+    let said = if sealed.is_none() && *node == NodeSeed::NoAnswer {
         "FreeBank has nothing to check them against: it keeps no recovery words for this wallet, and the FreeBank node didn't answer."
-    } else if (sealed_ok || sealed.is_none()) && (node_ok || node.is_none()) {
+    } else if (sealed_ok || sealed.is_none()) && node_ok {
         "Yes: these are this wallet's recovery words. Nothing was changed."
+    } else if sealed_ok && *node == NodeSeed::NoAnswer {
+        "These match the words FreeBank keeps for this wallet, but the FreeBank node didn't answer, so FreeBank couldn't check \
+         the wallet itself. Try again once the FreeBank node is running. Nothing was changed."
     } else if sealed_ok {
         "These are the words FreeBank keeps for this wallet, but the FreeBank node's wallet no longer comes from them (its seed was \
          changed outside FreeBank). Nothing was changed."
@@ -237,15 +257,28 @@ mod tests {
 
     #[test]
     fn the_words_answers() {
-        assert!(words_answer("ab", Some("ab"), Some("ab")).yes);
-        assert!(words_answer("ab", Some("ab"), None).yes, "the FreeBank node didn't answer: FreeBank's copy decides");
-        assert!(words_answer("ab", None, Some("ab")).yes, "no sealed copy: the FreeBank node's seed decides");
-        let r = words_answer("ab", Some("ab"), Some("cd"));
+        let key = |k: &str| NodeSeed::Key(k.into());
+        assert!(words_answer("ab", Some("ab"), &key("ab")).yes);
+        assert!(words_answer("ab", None, &key("ab")).yes, "no sealed copy: the FreeBank node's seed decides");
+        // The FreeBank node didn't answer: FreeBank's copy alone never makes a yes (a wallet restored from another
+        // seed's file, checked while the node is stopped, would read as these words' wallet).
+        let r = words_answer("ab", Some("ab"), &NodeSeed::NoAnswer);
+        assert!(!r.yes && !r.said.starts_with("Yes"), "{}", r.said);
+        assert!(r.said.contains("couldn't check") && r.said.contains("Nothing was changed."), "{}", r.said);
+        // The node's wallet comes from no words at all (not HD): never a yes.
+        let r = words_answer("ab", Some("ab"), &NodeSeed::NotHd);
         assert!(!r.yes && r.said.contains("no longer comes from them"), "{}", r.said);
-        let r = words_answer("ab", Some("cd"), Some("cd"));
+        let r = words_answer("ab", None, &NodeSeed::NotHd);
         assert!(!r.yes && r.said.starts_with("No:"), "{}", r.said);
-        let r = words_answer("ab", Some("cd"), Some("ab"));
+        let r = words_answer("ab", Some("ab"), &key("cd"));
+        assert!(!r.yes && r.said.contains("no longer comes from them"), "{}", r.said);
+        let r = words_answer("ab", Some("cd"), &key("cd"));
+        assert!(!r.yes && r.said.starts_with("No:"), "{}", r.said);
+        let r = words_answer("ab", Some("cd"), &key("ab"));
         assert!(!r.yes && r.said.contains("another wallet's"), "the sealed copy is another wallet's: not a yes");
-        assert!(!words_answer("ab", None, None).yes);
+        let r = words_answer("ab", Some("cd"), &NodeSeed::NoAnswer);
+        assert!(!r.yes && r.said.starts_with("No:"), "FreeBank's copy is another wallet's: {}", r.said);
+        let r = words_answer("ab", None, &NodeSeed::NoAnswer);
+        assert!(!r.yes && r.said.starts_with("FreeBank has nothing to check them against"), "{}", r.said);
     }
 }

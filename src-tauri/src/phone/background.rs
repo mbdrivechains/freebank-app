@@ -477,6 +477,26 @@ impl super::Rpc for WakingRpc {
             }
         })
     }
+
+    fn unlock<'a>(
+        &'a self,
+        guard: &'a crate::wallet::RelockGuard,
+        wallet: Option<&'a str>,
+        pass: &'a str,
+        secs: u64,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, RpcFail>> {
+        // The inner door's own unlock, which takes its client before the guard.
+        Box::pin(async move {
+            match self.inner.unlock(guard, wallet, pass, secs).await {
+                Err(e) if e.unreachable() && !e.maybe => Err(self.waker.unreachable()),
+                Err(e) if e.unreachable() => {
+                    let _ = self.waker.unreachable();
+                    Err(e)
+                }
+                r => r,
+            }
+        })
+    }
 }
 
 /// The node answers RPC (not just running: warm-up says no).
@@ -541,6 +561,42 @@ mod tests {
         let dropped = WakingRpc { inner: Arc::new(Fails(RpcFail::other("connection closed before message completed"))), waker };
         let e = dropped.call("sendtoaddress", vec![]).await.unwrap_err();
         assert_eq!((e.code, e.maybe), (None, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In daemon mode the phone's unlock still takes the wallet's client before the relock guard (the inner door's
+    /// own unlock), so it finishes beside one from the screens; and one that reaches no node says why.
+    #[tokio::test]
+    async fn waking_unlocks_in_the_apps_lock_order() {
+        let dir = std::env::temp_dir().join(format!("fb-waking-unlock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let waker = Arc::new(Waker {
+            st: std::sync::Mutex::new(WakeState { failed: Some((Instant::now(), "It couldn't start.".into())), ..Default::default() }),
+            phone: std::sync::OnceLock::new(),
+            mgr: Arc::new(crate::node::NodeManager::new(dir.clone())),
+            probe: Arc::new(Mutex::new(FreeBankClient::default())),
+            ops: Mutex::new(()),
+        });
+        let (client, _) = crate::rpc::stub::serve(|m, _| match m {
+            "walletpassphrase" => Ok(Value::Null),
+            _ => Err((-32601, "Method not found".into())),
+        });
+        let client = Arc::new(Mutex::new(client));
+        let guard = Arc::new(crate::wallet::RelockGuard::default());
+        let waking = Arc::new(WakingRpc { inner: Arc::new(NodeRpc(client.clone())), waker: waker.clone() });
+        let held = client.clone().lock_owned().await;
+        let (w, g) = (waking.clone(), guard.clone());
+        let from_phone = tokio::spawn(async move { w.unlock(&g, None, "pw", 30).await.map(|_| ()).map_err(|e| e.plain()) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let from_screens = tokio::spawn(async move {
+            let mut c = held;
+            guard.run(30, || c.call_fresh_typed("walletpassphrase", vec![serde_json::json!("pw"), serde_json::json!(30)]), |_: &crate::rpc::RpcError| true).await.is_ok()
+        });
+        let both = tokio::time::timeout(Duration::from_secs(5), async { (from_screens.await.unwrap(), from_phone.await.unwrap()) }).await;
+        assert_eq!(both.expect("both unlocks finish"), (true, Ok(())));
+        let refused = WakingRpc { inner: Arc::new(Fails(RpcFail::refused("connection refused"))), waker };
+        let e = refused.unlock(&crate::wallet::RelockGuard::default(), None, "pw", 30).await.unwrap_err();
+        assert_eq!((e.code, e.maybe), (Some(super::super::WAKE_FAILED), false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

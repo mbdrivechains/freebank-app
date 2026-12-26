@@ -187,10 +187,35 @@ pub fn rpc_endpoint(s: &Settings) -> Result<String, String> {
     })
 }
 
+/// The host the app's eCash wallet speaks to under `s`, in lower case: rpc_endpoint's (read as a URL is, which lowers a
+/// name's case), or the address as written if it can't be read.
+fn wallet_host(s: &Settings) -> String {
+    match rpc_endpoint(s) {
+        Ok(at) => crate::security::host_part(&at).to_string(),
+        Err(_) => s.l1_rpc.as_deref().filter(|r| !r.trim().is_empty()).unwrap_or(&s.rest).trim().to_ascii_lowercase(),
+    }
+}
+
+/// Whether `after` points the app's eCash wallet at another host than `before`: then a login typed for the old host
+/// must go (NodeManager::save_settings).
+pub fn another_host(before: &Settings, after: &Settings) -> bool {
+    wallet_host(before) != wallet_host(after)
+}
+
 /// Whether host:port is this computer.
 pub fn is_local(at: &str) -> bool {
     let host = crate::security::host_part(at);
     crate::security::is_loopback_host(host)
+}
+
+/// The logins offered to the eCash node at `at` (rpc_endpoint), in order, with whether each is BitWindow's default. A node
+/// on another computer gets only the typed login.
+pub(crate) fn candidates(s: &Settings, app_dir: Option<&Path>, at: &str) -> Vec<(String, String, bool)> {
+    if is_local(at) {
+        logins(s, app_dir)
+    } else {
+        typed_login(s, app_dir).map(|(u, p)| vec![(u, p, false)]).unwrap_or_default()
+    }
 }
 
 /// Connect: the first login the node accepts, and which network it is on. `app_dir` holds a typed login's password.
@@ -201,12 +226,7 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
     let base = format!("http://{}", at);
     // Its own client: never through an http_proxy (review H2), whatever the environment says.
     let http = reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())?;
-    let local = is_local(&at);
-    let candidates: Vec<(String, String, bool)> = if local {
-        logins(s, app_dir)
-    } else {
-        typed_login(s, app_dir).map(|(u, p)| vec![(u, p, false)]).unwrap_or_default()
-    };
+    let candidates = candidates(s, app_dir, &at);
     if candidates.is_empty() {
         return Err(format!(
             "The eCash node at {} is on another computer: enter its login in Settings › Network.",

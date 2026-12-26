@@ -88,6 +88,7 @@ fn protection_reads_the_wallet_and_the_seed_file() {
         key_seed_id: None,
         same_pass: vec![],
         words_key_at: Default::default(),
+        unscanned_since: None,
     }
     .save(&d)
     .unwrap();
@@ -260,8 +261,9 @@ async fn the_scan_covers_every_block_once() {
     let p = report.get();
     assert_eq!((p.scan_at, p.scan_to), (Some(12_347), Some(12_347)));
 
-    // Without a passphrase it never unlocks.
+    // Without a passphrase (a wallet without one) it never unlocks.
     let (mut c, calls) = stub::serve(|m, p| match m {
+        "getwalletinfo" => Ok(json!({"txcount": 0})),
         "getblockcount" => Ok(json!(10)),
         "rescanblockchain" => Ok(json!({"start_height": p[0], "stop_height": p[1]})),
         _ => Err((-32601, "Method not found".into())),
@@ -289,6 +291,157 @@ async fn a_long_scan_unlocks_again_only_when_due() {
     let chunks = calls.lock().unwrap().iter().filter(|(m, _)| m == "rescanblockchain").count();
     assert_eq!(*unlocks.lock().unwrap() as usize, chunks);
     assert!(calls.lock().unwrap().iter().filter(|(m, _)| m == "walletpassphrase").all(|(_, p)| p[1] == json!(300)));
+}
+
+/// A restored wallet's "not scanned" mark: kept in the wallet record across restarts, read by Home through the
+/// protection state, and an older record (before the mark) reads as scanned.
+#[test]
+fn the_not_scanned_mark_is_kept_and_shown() {
+    let d = temp("unscanned");
+    let info = json!({"txcount": 3, "hdmasterkeyid": "aa", "unlocked_until": 0});
+    assert!(!crate::recovery::protection_from(&info, &d, true).unscanned);
+    crate::recovery::note_unscanned(&d, Some(1_700_000_000)).unwrap();
+    assert_eq!(crate::recovery::Record::load(&d).unscanned_since, Some(1_700_000_000), "read back from the file");
+    assert!(crate::recovery::protection_from(&info, &d, true).unscanned);
+    crate::recovery::note_unscanned(&d, None).unwrap();
+    assert!(!crate::recovery::protection_from(&info, &d, true).unscanned);
+    std::fs::write(crate::recovery::Record::path(&d), br#"{"seed_id": "aa"}"#).unwrap();
+    assert_eq!(crate::recovery::Record::load(&d).seed_id.as_deref(), Some("aa"));
+    assert!(crate::recovery::Record::load(&d).unscanned_since.is_none());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// An unlock that runs out part way through a chunk (a dense stretch outlasting it): the chunk again, smaller, unlocked
+/// afresh, so no block is scanned locked. A wallet that keeps locking stops the scan with an error, not "done".
+#[tokio::test]
+async fn a_chunk_the_unlock_ran_out_in_is_scanned_again() {
+    // The node locks during the second chunk only.
+    let chunks: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let (r, open) = (chunks.clone(), Arc::new(Mutex::new(false)));
+    let o = open.clone();
+    let (mut c, calls) = stub::serve(move |m, p| match m {
+        "getblockcount" => Ok(json!(3_000)),
+        "rescanblockchain" => {
+            let mut r = r.lock().unwrap();
+            r.push((p[0].as_u64().unwrap(), p[1].as_u64().unwrap()));
+            if r.len() == 2 {
+                *o.lock().unwrap() = false;
+            }
+            Ok(json!({"start_height": p[0], "stop_height": p[1]}))
+        }
+        "walletpassphrase" => {
+            *o.lock().unwrap() = true;
+            Ok(Value::Null)
+        }
+        "getwalletinfo" => Ok(json!({"unlocked_until": if *o.lock().unwrap() { 99 } else { 0 }})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    rescan(&mut c, Some(("pass", &RelockGuard::default())), &Report::default()).await.unwrap();
+    let got = chunks.lock().unwrap().clone();
+    assert_eq!(got[2].0, got[1].0, "the second chunk again: {got:?}");
+    assert!(got[2].1 < got[1].1, "smaller: {got:?}");
+    let calls = calls.lock().unwrap().clone();
+    let scans: Vec<usize> = calls.iter().enumerate().filter(|(_, (m, _))| m == "rescanblockchain").map(|(i, _)| i).collect();
+    assert!(calls[scans[1]..scans[2]].iter().any(|(m, _)| m == "walletpassphrase"), "unlocked again before it");
+    let mut next = 0;
+    for (a, b) in &got {
+        assert!(*a <= next);
+        next = next.max(b + 1);
+    }
+    assert_eq!(next, 3_001, "every block, unlocked");
+
+    // Someone else's unlock during the second chunk (house watch's, the phone's): still unlocked at its end, but on
+    // a relock time of its own, which may have locked it part way. The chunk again.
+    let chunks: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let (r, relock) = (chunks.clone(), Arc::new(Mutex::new(0u64)));
+    let rl = relock.clone();
+    let (mut c, _) = stub::serve(move |m, p| match m {
+        "getblockcount" => Ok(json!(3_000)),
+        "rescanblockchain" => {
+            let mut r = r.lock().unwrap();
+            r.push((p[0].as_u64().unwrap(), p[1].as_u64().unwrap()));
+            if r.len() == 2 {
+                *rl.lock().unwrap() = 1_015;
+            }
+            Ok(json!({"start_height": p[0], "stop_height": p[1]}))
+        }
+        "walletpassphrase" => {
+            *rl.lock().unwrap() = 1_300;
+            Ok(Value::Null)
+        }
+        "getwalletinfo" => Ok(json!({"unlocked_until": *rl.lock().unwrap()})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    rescan(&mut c, Some(("pass", &RelockGuard::default())), &Report::default()).await.unwrap();
+    let got = chunks.lock().unwrap().clone();
+    assert_eq!(got[2].0, got[1].0, "the second chunk again: {got:?}");
+
+    // A wallet that locks during every chunk.
+    let (mut c, _) = stub::serve(|m, p| match m {
+        "getblockcount" => Ok(json!(3_000)),
+        "rescanblockchain" => Ok(json!({"start_height": p[0], "stop_height": p[1]})),
+        "walletpassphrase" => Ok(Value::Null),
+        "getwalletinfo" => Ok(json!({"unlocked_until": 0})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let e = rescan(&mut c, Some(("pass", &RelockGuard::default())), &Report::default()).await.unwrap_err();
+    assert_eq!(e, super::job::SCAN_KEPT_LOCKING);
+}
+
+/// A node still catching up: blocks keep arriving while the wallet scans. They're scanned the same way, in chunks
+/// with the unlock kept up, until a fresh look finds nothing new.
+#[tokio::test]
+async fn blocks_that_arrive_during_the_scan_are_scanned_the_same_way() {
+    // Each look at the tip sees the next height; the last one stays.
+    let tips = Arc::new(Mutex::new(vec![1_000u64, 150_000, 260_000]));
+    let t = tips.clone();
+    let report = Report::default();
+    // What the screen's progress line says at each chunk.
+    let shown: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let (r, sh) = (report.clone(), shown.clone());
+    let (mut c, calls) = stub::serve(move |m, p| match m {
+        "getblockcount" => {
+            let mut t = t.lock().unwrap();
+            let h = t[0];
+            if t.len() > 1 {
+                t.remove(0);
+            }
+            Ok(json!(h))
+        }
+        "rescanblockchain" => {
+            let g = r.get();
+            sh.lock().unwrap().push((g.scan_at.unwrap(), g.scan_to.unwrap()));
+            Ok(json!({"start_height": p[0], "stop_height": p[1]}))
+        }
+        "walletpassphrase" => Ok(Value::Null),
+        "getwalletinfo" => Ok(json!({"unlocked_until": 99})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    // Renewing at once: every chunk, the late ones too, has an unlock just before it.
+    rescan_renewing(&mut c, Some(("pass", &RelockGuard::default())), &report, Duration::ZERO).await.unwrap();
+    let calls = calls.lock().unwrap().clone();
+    let mut next = 0;
+    let mut last = "";
+    for (m, p) in calls.iter().filter(|(m, _)| m != "getwalletinfo") {
+        if m == "rescanblockchain" {
+            assert_eq!(last, "walletpassphrase", "unlocked just before each chunk");
+            let (a, b) = (p[0].as_u64().unwrap(), p[1].as_u64().unwrap());
+            assert_eq!(a, next, "every block once, in order");
+            assert!(b >= a && b - a < 50_000, "no chunk bigger than the largest: {}..{}", a, b);
+            next = b + 1;
+        }
+        last = m;
+    }
+    assert_eq!(next, 260_001, "up to the tip it found last");
+    let p = report.get();
+    assert_eq!((p.scan_at, p.scan_to), (Some(260_000), Some(260_000)));
+    // The progress line keeps moving while it follows the node: the block reached only rises, chunk by chunk, and the
+    // last block follows the tip.
+    let shown = shown.lock().unwrap().clone();
+    assert!(shown.windows(2).all(|w| w[1].0 > w[0].0), "{:?}", shown);
+    assert!(shown.iter().filter(|(at, _)| *at > 1_000).count() >= 3, "it moves on past the first tip: {:?}", shown);
+    assert!(shown.iter().any(|&(at, to)| to == 150_000 && at > 1_000 && at < 150_000), "{:?}", shown);
+    assert!(shown.iter().any(|&(at, to)| to == 260_000 && at > 150_000 && at < 260_000), "{:?}", shown);
 }
 
 #[tokio::test]
@@ -344,8 +497,8 @@ async fn changing_the_passphrase_never_unlocks() {
         "walletpassphrasechange" => Err((-14, "Error: The wallet passphrase entered was incorrect.".into())),
         _ => Err((-32601, "Method not found".into())),
     });
-    assert_eq!(change_passphrase(&d, &mut c, z("typo"), z("new horse")).await.unwrap_err(), "That isn't your current passphrase.");
-    assert_eq!(change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap().seed_file, "kept");
+    assert_eq!(change_passphrase(&d, &mut c, z("typo"), z("new horse"), &[]).await.unwrap_err(), "That isn't your current passphrase.");
+    assert_eq!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.unwrap().seed_file, "kept");
     assert!(calls.lock().unwrap().iter().all(|(m, _)| m != "walletpassphrase"));
     std::fs::remove_dir_all(&d).unwrap();
 }
@@ -361,14 +514,14 @@ async fn changing_the_passphrase_reseals_the_words() {
     let (mut c, node_pass) = passphrase_node("old horse", &seed::key_id_hex(&id));
 
     // Wrong current passphrase: nothing changes, nothing is left behind.
-    let err = change_passphrase(&d, &mut c, z("old hors"), z("new horse")).await.unwrap_err();
+    let err = change_passphrase(&d, &mut c, z("old hors"), z("new horse"), &[]).await.unwrap_err();
     assert_eq!(err, "That isn't your current passphrase.");
     assert_eq!(*node_pass.lock().unwrap(), "old horse");
     assert!(!d.join("wallet/seed.enc.new").exists());
-    assert!(change_passphrase(&d, &mut c, z("old horse"), z("old horse")).await.is_err());
-    assert!(change_passphrase(&d, &mut c, z("old horse"), z("")).await.is_err());
+    assert!(change_passphrase(&d, &mut c, z("old horse"), z("old horse"), &[]).await.is_err());
+    assert!(change_passphrase(&d, &mut c, z("old horse"), z(""), &[]).await.is_err());
 
-    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap();
+    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.unwrap();
     assert_eq!(r, ops::Changed { seed_file: "updated", note: None });
     assert_eq!(*node_pass.lock().unwrap(), "new horse");
     let (opened, oid) = open_saved(&d, "new horse").unwrap();
@@ -385,11 +538,11 @@ async fn changing_the_passphrase_reseals_the_words() {
     r.words_confirmed_at = Some(1);
     r.save(&d).unwrap();
     let key = crate::wallet_pass::key(&e, 0);
-    assert_eq!(change_passphrase(&d, &mut c, z("new horse"), z("third horse")).await.unwrap().seed_file, "updated");
+    assert_eq!(change_passphrase(&d, &mut c, z("new horse"), z("third horse"), &[]).await.unwrap().seed_file, "updated");
     assert_eq!(*node_pass.lock().unwrap(), *key);
     let rec = Record::load(&d);
     assert!(rec.wallet_key_at.is_some() && rec.key_seed_id == Some(seed::key_id_hex(&id)));
-    assert_eq!(change_passphrase(&d, &mut c, z("third horse"), z("fourth horse")).await.unwrap().seed_file, "updated");
+    assert_eq!(change_passphrase(&d, &mut c, z("third horse"), z("fourth horse"), &[]).await.unwrap().seed_file, "updated");
     assert_eq!(*node_pass.lock().unwrap(), *key, "it keeps the key");
     assert!(open_saved(&d, "fourth horse").is_ok());
     std::fs::remove_dir_all(&d).unwrap();
@@ -403,7 +556,7 @@ async fn a_wallet_of_another_seed_under_the_words_passphrase() {
     saved_words(&d, "old horse", QUICK);
     let (mut c, node_pass) = passphrase_node("old horse", &"22".repeat(20));
     super::note_same_pass(&d, "wallet.dat", true);
-    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap();
+    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.unwrap();
     assert_eq!(r.seed_file, "kept");
     assert!(r.note.unwrap().starts_with("This wallet now has a passphrase of its own."));
     assert_eq!(*node_pass.lock().unwrap(), "new horse");
@@ -422,7 +575,7 @@ async fn a_node_that_refuses_the_change_leaves_the_words_alone() {
         "walletpassphrasechange" => Err((-4, "Error: The wallet could not be changed.".into())),
         _ => Err((-32601, "Method not found".into())),
     });
-    assert!(change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.is_err());
+    assert!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.is_err());
     assert_eq!(std::fs::read(seed::seed_path(&d)).unwrap(), before);
     assert!(!d.join("wallet/seed.enc.new").exists());
     std::fs::remove_dir_all(&d).unwrap();
@@ -432,11 +585,11 @@ async fn a_node_that_refuses_the_change_leaves_the_words_alone() {
 async fn changing_without_saved_words_or_with_words_under_another_passphrase() {
     let d = temp("nowords");
     let (mut c, _) = passphrase_node("old horse", "aa");
-    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse")).await.unwrap();
+    let r = change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.unwrap();
     assert_eq!(r.seed_file, "none");
     // The words were saved under another passphrase: the wallet's still changes, the copy stays.
     saved_words(&d, "something else", QUICK);
-    let r = change_passphrase(&d, &mut c, z("new horse"), z("third horse")).await.unwrap();
+    let r = change_passphrase(&d, &mut c, z("new horse"), z("third horse"), &[]).await.unwrap();
     assert_eq!(r.seed_file, "kept");
     assert!(r.note.unwrap().contains("saved under a different one"));
     assert!(open_saved(&d, "something else").is_ok());
@@ -445,7 +598,7 @@ async fn changing_without_saved_words_or_with_words_under_another_passphrase() {
         "getwalletinfo" => Ok(json!({"txcount": 0})),
         _ => Err((-32601, "Method not found".into())),
     });
-    assert!(change_passphrase(&d, &mut plain, z("a"), z("b")).await.unwrap_err().contains("no passphrase yet"));
+    assert!(change_passphrase(&d, &mut plain, z("a"), z("b"), &[]).await.unwrap_err().contains("no passphrase yet"));
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -492,20 +645,21 @@ async fn reveal_needs_the_passphrase() {
 
 #[test]
 fn backup_files_are_looked_at_before_restoring() {
-    let mut page = vec![0u8; 8192];
-    page[12..16].copy_from_slice(&0x0005_3162u32.to_le_bytes());
+    use crate::security::test_bdb;
+    let page = test_bdb(&[]);
     assert_eq!(ops::inspect(&page).unwrap(), (None, false));
-    let mut enc = page.clone();
-    enc[5000..5005].copy_from_slice(b"\x04mkey");
-    enc[6000..6008].copy_from_slice(b"\x07hdchain");
+    let enc = test_bdb(&[(b"\x04mkey\x01\x00\x00\x00", b"m"), (b"\x07hdchain", b"h")]);
     assert_eq!(ops::inspect(&enc).unwrap(), (Some(true), true));
-    let mut plain = page.clone();
-    plain[5000..5004].copy_from_slice(b"\x03key");
+    let plain = test_bdb(&[(b"\x03key\x21\x02", b"k")]);
     assert_eq!(ops::inspect(&plain).unwrap(), (Some(false), false));
     // "ckey" (an encrypted key) isn't "key".
-    let mut ckey = page.clone();
-    ckey[5000..5005].copy_from_slice(b"\x04ckey");
+    let ckey = test_bdb(&[(b"\x04ckey\x21\x02", b"c")]);
     assert_eq!(ops::inspect(&ckey).unwrap().0, None);
+    // Bytes inside a record's value never count: a payment can carry any (an OP_RETURN pushing "mkey").
+    let planted = test_bdb(&[(b"\x03key\x21\x02", b"k"), (b"\x02tx\xaa", b"\x6a\x04mkey\x07hdchain")]);
+    assert_eq!(ops::inspect(&planted).unwrap(), (Some(false), false));
+    let planted_only = test_bdb(&[(b"\x02tx\xaa", b"\x6a\x04mkey\x07hdchain")]);
+    assert_eq!(ops::inspect(&planted_only).unwrap(), (None, false), "no record says so");
     assert!(ops::inspect(&page[..4000]).unwrap_err().contains("too small"));
     let mut not_bdb = page.clone();
     not_bdb[12] = 0;
@@ -709,4 +863,232 @@ async fn an_ecash_only_wallet_is_sealed_without_a_node() {
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&d2);
     let _ = std::fs::remove_dir_all(&d3);
+}
+
+/// A node with several wallets: the main one at "/", others at "/wallet/<name>". Each has an HD seed (getwalletinfo's
+/// hdmasterkeyid) and a passphrase that walletpassphrase and walletpassphrasechange check, as Core does. Give
+/// (name, hd, passphrase), "" naming the main wallet; the passphrases are shared so a test can look at them.
+type Passes = Arc<Mutex<std::collections::HashMap<String, String>>>;
+fn wallets_node(wallets: &[(&str, &str, &str)]) -> (FreeBankClient, stub::Calls, Passes) {
+    let passes: Passes = Arc::new(Mutex::new(wallets.iter().map(|(n, _, p)| (n.to_string(), p.to_string())).collect()));
+    let hds: std::collections::HashMap<String, String> = wallets.iter().map(|(n, h, _)| (n.to_string(), h.to_string())).collect();
+    let ps = passes.clone();
+    let (c, calls) = stub::serve_paths(move |path, m, p| {
+        let name = path.strip_prefix("/wallet/").unwrap_or("").to_string();
+        let mut ps = ps.lock().unwrap();
+        let Some(cur) = ps.get(&name).cloned() else {
+            return Err((-18, "Requested wallet does not exist or is not loaded".into()));
+        };
+        match m {
+            "getwalletinfo" => Ok(json!({
+                "walletname": if name.is_empty() { "wallet.dat" } else { name.as_str() },
+                "hdmasterkeyid": hds[&name],
+                "unlocked_until": 0,
+            })),
+            "walletpassphrase" if p[0] == json!(cur) => Ok(Value::Null),
+            "walletpassphrasechange" if p[0] == json!(cur) => {
+                ps.insert(name, p[1].as_str().unwrap().to_string());
+                Ok(Value::Null)
+            }
+            "walletpassphrase" | "walletpassphrasechange" => Err((-14, "Error: The wallet passphrase entered was incorrect.".into())),
+            "walletlock" => Ok(Value::Null),
+            _ => Err((-32601, "Method not found".into())),
+        }
+    });
+    (c, calls, passes)
+}
+
+fn hd_id(e: &seed::Entropy, index: u32) -> String {
+    let hd = if index == 0 { seed::freebank_hd_seed(e) } else { seed::hd_seed_at(e, index) };
+    seed::key_id_hex(&seed::key_id(&hd.unwrap()).unwrap())
+}
+
+fn confirmed(d: &Path, e: &seed::Entropy) {
+    let mut r = Record::load(d);
+    r.seed_id = Some(hd_id(e, 0));
+    r.words_confirmed_at = Some(1);
+    r.save(d).unwrap();
+}
+
+/// A wallet the words made (words-<i>) sits on those words' key. Other words saved later (restored, or new) leave it
+/// openable: FreeBank's copy of the earlier words, kept beside the new copy, gives its key, with the passphrase it was
+/// saved under.
+#[tokio::test]
+async fn a_wallet_from_earlier_words_still_opens_after_other_words_are_saved() {
+    let d = temp("earlier-words");
+    let (w1, _) = saved_words(&d, "old horse", QUICK);
+    confirmed(&d, &w1);
+    let k1 = crate::wallet_pass::key(&w1, 1);
+    let (c, _, _) = wallets_node(&[("", &hd_id(&w1, 0), "old horse"), ("words-1", &hd_id(&w1, 1), &k1)]);
+    let mut w = c.for_main();
+    w.set_wallet(Some("words-1".into()));
+    let guard = RelockGuard::default();
+    assert_eq!(*unlock(&mut w, &guard, Some(&d), "old horse", 5).await.unwrap(), *k1, "on its key before");
+
+    // Other words typed in, under the same passphrase.
+    let w2 = seed::new_entropy();
+    let id2 = seed::key_id(&seed::freebank_hd_seed(&w2).unwrap()).unwrap();
+    super::job::save_words(&d, &w2, &id2, "old horse", true).await.unwrap();
+    assert_eq!(*unlock(&mut w, &guard, Some(&d), "old horse", 5).await.unwrap(), *k1, "still opens, with the earlier words' key");
+
+    // Other words again, under a new passphrase (a restore into a new wallet): the earlier words' passphrase opens it.
+    let w3 = seed::new_entropy();
+    let id3 = seed::key_id(&seed::freebank_hd_seed(&w3).unwrap()).unwrap();
+    super::job::save_words(&d, &w3, &id3, "new horse", true).await.unwrap();
+    assert_eq!(*unlock(&mut w, &guard, Some(&d), "old horse", 5).await.unwrap(), *k1);
+    assert_eq!(unlock(&mut w, &guard, Some(&d), "new horse", 5).await.unwrap_err(), WRONG_PASSPHRASE);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A passphrase change moves every wallet the words made, not only the main one: one still on the old passphrase
+/// takes its key once the words are confirmed, else the new passphrase. Each opens with the new passphrase after.
+#[tokio::test]
+async fn a_passphrase_change_moves_every_wallet_from_the_words() {
+    for words_confirmed in [false, true] {
+        let d = temp("change-words-wallets");
+        let (e, _) = saved_words(&d, "old horse", QUICK);
+        if words_confirmed {
+            confirmed(&d, &e);
+        }
+        let (k0, k1, k2) = (crate::wallet_pass::key(&e, 0), crate::wallet_pass::key(&e, 1), crate::wallet_pass::key(&e, 2));
+        let main_pass = if words_confirmed { k0.as_str() } else { "old horse" };
+        // words-2 moved to its key already (when the words were confirmed); words-1 hasn't yet.
+        let two = if words_confirmed { k2.as_str() } else { "old horse" };
+        let (mut c, _, passes) = wallets_node(&[
+            ("", &hd_id(&e, 0), main_pass),
+            ("words-1", &hd_id(&e, 1), "old horse"),
+            ("words-2", &hd_id(&e, 2), two),
+        ]);
+        let names = vec!["words-1".to_string(), "words-2".to_string()];
+        assert_eq!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &names).await.unwrap().seed_file, "updated");
+        let p = passes.lock().unwrap().clone();
+        if words_confirmed {
+            assert_eq!((p["words-1"].as_str(), p["words-2"].as_str()), (k1.as_str(), k2.as_str()), "on their keys");
+            assert!(Record::load(&d).words_key_at.contains_key("words-1"), "its move is recorded");
+        } else {
+            assert_eq!((p["words-1"].as_str(), p["words-2"].as_str()), ("new horse", "new horse"));
+        }
+        let guard = RelockGuard::default();
+        for n in &names {
+            let mut w = c.for_main();
+            w.set_wallet(Some(n.clone()));
+            unlock(&mut w, &guard, Some(&d), "new horse", 5).await.unwrap_or_else(|e| panic!("{} opens: {}", n, e));
+        }
+        unlock(&mut c, &guard, Some(&d), "new horse", 5).await.unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// A words wallet the node can't change (it doesn't answer for it): nothing changes, the ones changed already go back.
+#[tokio::test]
+async fn a_passphrase_change_that_fails_part_way_changes_nothing() {
+    let d = temp("change-part-way");
+    let (e, _) = saved_words(&d, "old horse", QUICK);
+    let before = std::fs::read(seed::seed_path(&d)).unwrap();
+    let (mut c, _, passes) = wallets_node(&[("", &hd_id(&e, 0), "old horse"), ("words-1", &hd_id(&e, 1), "old horse")]);
+    let names = vec!["words-1".to_string(), "words-3".to_string()];
+    assert!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &names).await.is_err());
+    let p = passes.lock().unwrap().clone();
+    assert_eq!((p[""].as_str(), p["words-1"].as_str()), ("old horse", "old horse"));
+    assert_eq!(std::fs::read(seed::seed_path(&d)).unwrap(), before);
+    assert!(!d.join("wallet/seed.enc.new").exists());
+    // The main wallet refuses (it isn't on that passphrase): words-1, changed first, goes back too.
+    let (mut c, _, passes) = wallets_node(&[("", &hd_id(&e, 0), "other horse"), ("words-1", &hd_id(&e, 1), "old horse")]);
+    let names = vec!["words-1".to_string()];
+    let err = change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &names).await.unwrap_err();
+    assert_eq!(err, "That isn't your current passphrase.");
+    let p = passes.lock().unwrap().clone();
+    assert_eq!((p[""].as_str(), p["words-1"].as_str()), ("other horse", "old horse"));
+    assert_eq!(std::fs::read(seed::seed_path(&d)).unwrap(), before);
+    assert!(!d.join("wallet/seed.enc.new").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// After a passphrase change a wallet from earlier words opens with the new passphrase too: the earlier words' copy is
+/// sealed again with it.
+#[tokio::test]
+async fn a_passphrase_change_carries_the_earlier_words_with_it() {
+    let d = temp("change-earlier");
+    let (w1, _) = saved_words(&d, "old horse", QUICK);
+    confirmed(&d, &w1);
+    let w2 = seed::new_entropy();
+    let id2 = seed::key_id(&seed::freebank_hd_seed(&w2).unwrap()).unwrap();
+    super::job::save_words(&d, &w2, &id2, "old horse", true).await.unwrap();
+    let k1 = crate::wallet_pass::key(&w1, 1);
+    let (mut c, _, passes) = wallets_node(&[("", &hd_id(&w2, 0), "old horse"), ("words-1", &hd_id(&w1, 1), &k1)]);
+    let names = vec!["words-1".to_string()];
+    change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &names).await.unwrap();
+    assert_eq!(passes.lock().unwrap()["words-1"], *k1, "it keeps its key");
+    let mut w = c.for_main();
+    w.set_wallet(Some("words-1".into()));
+    assert_eq!(*unlock(&mut w, &RelockGuard::default(), Some(&d), "new horse", 5).await.unwrap(), *k1);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A restored backup with a passphrase: it opens before the scan's first block and stays open (renewed) to its end,
+/// so its keys top up as they turn out to be in use. It never scans locked: a passphrase that doesn't open it, or none,
+/// says so; and one locked with words this computer hasn't got waits, unscanned, for its words.
+#[tokio::test]
+async fn a_restored_backup_opens_before_its_scan() {
+    let d = temp("restored-scan");
+    // A backup of this computer's wallet: FreeBank's words are its seed's.
+    let (e, _) = saved_words(&d, "backup horse", QUICK);
+    let backup_node = |hd: String| {
+        // Locked (0) until the right passphrase opens it, then open until a set time; walletlock locks it again.
+        let until = Arc::new(Mutex::new(0u64));
+        stub::serve(move |m, p| match m {
+            "getwalletinfo" => Ok(json!({"walletname": "wallet.dat", "hdmasterkeyid": hd, "unlocked_until": *until.lock().unwrap()})),
+            "walletpassphrase" if p[0] == json!("backup horse") => {
+                *until.lock().unwrap() = 2_000_000_000;
+                Ok(Value::Null)
+            }
+            "walletpassphrase" => Err((-14, "Error: The wallet passphrase entered was incorrect.".into())),
+            "getblockcount" => Ok(json!(3_000)),
+            "rescanblockchain" => Ok(json!({"start_height": p[0], "stop_height": p[1]})),
+            "walletlock" => {
+                *until.lock().unwrap() = 0;
+                Ok(Value::Null)
+            }
+            _ => Err((-32601, "Method not found".into())),
+        })
+    };
+    let (mut c, calls) = backup_node(hd_id(&e, 0));
+    let guard = RelockGuard::default();
+    let opens = super::job::open_restored(&mut c, &guard, &d, Some("backup horse")).await.unwrap();
+    assert_eq!(opens.as_deref().map(|s| s.as_str()), Some("backup horse"));
+    rescan_renewing(&mut c, opens.as_deref().map(|o| (o.as_str(), &guard)), &Report::default(), Duration::ZERO).await.unwrap();
+    let calls = calls.lock().unwrap().clone();
+    let first_scan = calls.iter().position(|(m, _)| m == "rescanblockchain").unwrap();
+    let first_unlock = calls.iter().position(|(m, p)| m == "walletpassphrase" && p[0] == json!("backup horse")).unwrap();
+    assert!(first_unlock < first_scan, "{:?}", calls);
+    let mut last = "";
+    for (m, p) in calls.iter().filter(|(m, _)| m != "getwalletinfo") {
+        if m == "rescanblockchain" {
+            assert_eq!(last, "walletpassphrase", "renewed when due");
+        }
+        if m == "walletpassphrase" {
+            assert_eq!(p[1], json!(UNLOCK_SECS));
+        }
+        last = m;
+    }
+    // A passphrase that doesn't open it.
+    assert_eq!(super::job::open_restored(&mut c, &guard, &d, Some("typo")).await.unwrap_err(), WRONG_PASSPHRASE);
+    // No passphrase given: this computer's words would open it with one, so it asks for it.
+    assert_eq!(super::job::open_restored(&mut c, &guard, &d, None).await.unwrap_err(), super::job::BACKUP_NO_PASSPHRASE);
+    assert_eq!(super::job::open_restored(&mut c, &guard, &d, Some("")).await.unwrap_err(), super::job::BACKUP_NO_PASSPHRASE);
+    // Another computer's backup, which may be locked with its words' key: no passphrase opens it here, a typo or not,
+    // and none given is the same. It waits for its words, never scanned locked.
+    let (mut c, calls) = backup_node("33".repeat(20));
+    assert_eq!(super::job::open_restored(&mut c, &guard, &d, Some("typo")).await.unwrap_err(), super::job::BACKUP_LOCKED);
+    assert_eq!(super::job::open_restored(&mut c, &guard, &d, None).await.unwrap_err(), super::job::BACKUP_LOCKED);
+    assert_eq!(rescan(&mut c, None, &Report::default()).await.unwrap_err(), super::job::SCAN_LOCKED);
+    assert!(calls.lock().unwrap().iter().all(|(m, _)| m != "rescanblockchain"), "never scanned locked");
+    // A backup without a passphrase.
+    let (mut c, calls) = stub::serve(|m, _| match m {
+        "getwalletinfo" => Ok(json!({"walletname": "wallet.dat", "hdmasterkeyid": "33".repeat(20)})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    assert!(super::job::open_restored(&mut c, &guard, &d, Some("backup horse")).await.unwrap().is_none());
+    assert!(calls.lock().unwrap().iter().all(|(m, _)| m != "walletpassphrase"));
+    std::fs::remove_dir_all(&d).unwrap();
 }

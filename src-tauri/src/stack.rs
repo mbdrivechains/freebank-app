@@ -1833,25 +1833,16 @@ pub async fn find_remote(http: &reqwest::Client, input: &str) -> Remote {
 /// stack, if it has one, stays as it is.
 pub async fn use_remote(mgr: &NodeManager, rest: &str, enforcer: &str) -> Result<Settings, String> {
     let mut s = mgr.settings.lock().await.clone();
-    // A login typed for one computer is never sent to another (review M2): another host forgets it, the password on disk
-    // too, even with no user name beside it (re-review 1).
-    let was = crate::security::host_part(s.l1_rpc.as_deref().unwrap_or(&s.rest)).to_ascii_lowercase();
-    let now = crate::security::host_part(&crate::node::detect::normalize_endpoint(rest)).to_ascii_lowercase();
-    if was != now {
-        let had = s.l1_user.is_some() || crate::ecash::conn::password_path(&mgr.app_dir).exists();
-        s.l1_user = None;
-        crate::ecash::conn::save_password(&mgr.app_dir, None)?;
-        if had {
-            crate::activity::note("stack: the eCash login was for another computer, so it is forgotten");
-        }
-    }
+    // A login typed for one computer is never sent to another (review M2): saved on another host, it is forgotten, the
+    // password on disk too, even with no user name beside it (re-review 1; NodeManager::save_settings).
     s.rest = crate::node::detect::normalize_endpoint(rest);
     s.enforcer = crate::node::detect::normalize_endpoint(enforcer);
     s.l1_rpc = None;
     s.l1_datadir = None;
     mgr.save_settings(s.clone()).await?;
     crate::activity::note(&format!("stack: using the eCash node at {} and the enforcer at {}", s.rest, s.enforcer));
-    Ok(s)
+    // As saved: a move to another host has forgotten the login.
+    Ok(mgr.settings.lock().await.clone())
 }
 
 #[tauri::command]
@@ -2894,6 +2885,9 @@ mod tests {
         let mgr = NodeManager::new(d.join("app"));
         let mut s = mgr.settings.lock().await.clone();
         s.rest = "box-a:18303".into();
+        mgr.save_settings(s).await.unwrap();
+        // The login is typed once the app points there: saved together with a move to another host, it is forgotten.
+        let mut s = mgr.settings.lock().await.clone();
         s.l1_user = Some("u".into());
         mgr.save_settings(s).await.unwrap();
         crate::ecash::conn::save_password(&mgr.app_dir, Some("pw")).unwrap();
@@ -2905,6 +2899,23 @@ mod tests {
         // A password on disk with no user name beside it (left by the app's own node) goes too (re-review 1).
         crate::ecash::conn::save_password(&mgr.app_dir, Some("pw")).unwrap();
         use_remote(&mgr, "box-c:18303", "box-c:50051").await.unwrap();
+        assert!(!crate::ecash::conn::password_path(&mgr.app_dir).exists());
+        // Back to the app's own stack from another computer: that computer's login goes, its password on disk too.
+        let mut s = mgr.settings.lock().await.clone();
+        s.l1_user = Some("u".into());
+        mgr.save_settings(s).await.unwrap();
+        crate::ecash::conn::save_password(&mgr.app_dir, Some("pw")).unwrap();
+        let st = StackSettings {
+            tag: "t".into(),
+            dir: "/x/stack-data/beta".into(),
+            ports: Ports { p2p: 1, rpc: 2, zmq: 3, grpc: 4, erpc: 5 },
+            blocks: None,
+            snapshot: None,
+            start: None,
+        };
+        let mut s = mgr.settings.lock().await.clone();
+        use_own(&mut s, beta(), &st);
+        mgr.save_settings(s).await.unwrap();
         assert!(!crate::ecash::conn::password_path(&mgr.app_dir).exists());
         assert_eq!(stack_free(d.join("nowhere").to_string_lossy().into_owned()), None, "a folder that isn't there");
         assert!(stack_free(d.to_string_lossy().into_owned()).is_some());

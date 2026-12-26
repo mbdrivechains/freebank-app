@@ -46,6 +46,7 @@ fn h(fill: &str) -> String {
 async fn the_wallets_are_watch_only_and_get_only_public_keys() {
     let (main, _) = keys(Chain::Regtest);
     let first = main.public.address(0, 0).unwrap();
+    let change = main.public.address(1, 0).unwrap();
     let imported = std::sync::Arc::new(std::sync::Mutex::new(false));
     let imp = imported.clone();
     let (c, calls) = stub::serve_paths(move |_, m, p| match m {
@@ -57,7 +58,7 @@ async fn the_wallets_are_watch_only_and_get_only_public_keys() {
             Ok(json!([{"success": true}, {"success": true}]))
         }
         "getwalletinfo" => Ok(json!({"private_keys_enabled": false})),
-        "getaddressinfo" => Ok(json!({"ismine": *imported.lock().unwrap() && p[0] == first})),
+        "getaddressinfo" => Ok(json!({"ismine": *imported.lock().unwrap() && (p[0] == first || p[0] == change)})),
         _ => Err((-32601, "Method not found".into())),
     });
     wallet::create(&conn_for(&c), "freebank-ecash-x", &main.public).await.unwrap();
@@ -84,6 +85,43 @@ async fn a_wallet_of_that_name_that_can_sign_or_has_other_keys_is_left_alone() {
     let e = wallet::create(&conn_for(&c), "freebank-ecash-x", &main.public).await.unwrap_err();
     assert!(e.contains("isn't this one") && e.contains("won't change it"), "{e}");
     assert!(!methods(&calls).iter().any(|m| m.contains("createwallet") || m.contains("importdescriptors")));
+}
+
+/// A wallet of ours whose making stopped (no keys yet, or only the receive keys) gets its keys now, not refused for
+/// good; a watch-only wallet with other keys is still left alone.
+#[tokio::test]
+async fn a_half_made_wallet_of_ours_is_finished() {
+    let (main, _) = keys(Chain::Regtest);
+    let first = main.public.address(0, 0).unwrap();
+    let change = main.public.address(1, 0).unwrap();
+    for (case, receive_before, descriptors) in [("blank", false, 0), ("receive only", true, 1), ("other keys", false, 2)] {
+        let imported = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let imp = imported.clone();
+        let (f, ch) = (first.clone(), change.clone());
+        let (c, calls) = stub::serve_paths(move |_, m, p| match m {
+            "listwallets" => Ok(json!(["freebank-ecash-x"])),
+            "getwalletinfo" => Ok(json!({"private_keys_enabled": false})),
+            "listdescriptors" => Ok(json!({"descriptors": vec![json!({"desc": "wpkh(x)"}); descriptors]})),
+            "importdescriptors" => {
+                *imp.lock().unwrap() = true;
+                Ok(json!([{"success": true}, {"success": true}]))
+            }
+            "getaddressinfo" => {
+                let done = *imported.lock().unwrap();
+                Ok(json!({"ismine": (p[0] == f && (receive_before || done)) || (p[0] == ch && done)}))
+            }
+            _ => Err((-32601, "Method not found".into())),
+        });
+        let r = wallet::create(&conn_for(&c), "freebank-ecash-x", &main.public).await;
+        assert!(!methods(&calls).iter().any(|m| m.contains("createwallet")), "{case}");
+        if case == "other keys" {
+            assert!(r.unwrap_err().contains("isn't this one"), "{case}");
+            assert!(params_of(&calls, "/wallet/freebank-ecash-x importdescriptors").is_empty(), "{case}");
+        } else {
+            r.unwrap();
+            assert_eq!(params_of(&calls, "/wallet/freebank-ecash-x importdescriptors").len(), 1, "{case}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -221,6 +259,24 @@ fn a_payment_must_carry_the_replay_stamp_no_timelock_and_the_rate_asked() {
     // A quote asks for its rate, and its payment may be no higher, plus one for rounding.
     let q = Quote { psbt: good.clone(), address: String::new(), sats: 300_000, fee: 1_410, rate: 10 };
     assert_eq!(q.expect(to.clone()).max_rate, 11);
+    // With no change output, Core adds a leftover too small for change to the fee: that is allowed, up to a change
+    // output at the rate and 1,000 sats for its spending and dust (on ~110 vB at 11 sat/vB: 1,210 + 341 + 1,000).
+    let changeless = |sats: u64| {
+        let mut p = Psbt::deserialize(&STANDARD.decode(&funded(&main, to.clone(), sats, 1_410, None)).unwrap()).unwrap();
+        p.unsigned_tx.output.pop();
+        p.outputs.pop();
+        STANDARD.encode(p.serialize())
+    };
+    let leftover = changeless(1_000_000 - 1_410 - 600);
+    let expect2 = Expect { sats: 1_000_000 - 1_410 - 600, fee: 2_010, ..expect.clone() };
+    assert_eq!(sign::check(&leftover, &main.public, &expect2).unwrap().fee, 2_010);
+    let too_much = changeless(1_000_000 - 1_410 - 1_200);
+    let expect3 = Expect { sats: 1_000_000 - 1_410 - 1_200, fee: 2_610, ..expect.clone() };
+    assert!(sign::check(&too_much, &main.public, &expect3).unwrap_err().contains("higher fee rate"));
+    // With change, no margin: the rate alone.
+    let with_change = funded(&main, to.clone(), 300_000, 1_600, None);
+    let expect4 = Expect { fee: 1_600, ..expect.clone() };
+    assert!(sign::check(&with_change, &main.public, &expect4).unwrap_err().contains("higher fee rate"));
 }
 
 #[test]
@@ -365,6 +421,7 @@ async fn everything_means_the_balance_less_the_fee() {
     let q = wallet::quote(&conn, "w", "bcrt1qexample", None).await.unwrap();
     assert_eq!((q.sats, q.fee), (100_000_000 - 1410, 1410));
     let p = &params_of(&calls, "/wallet/w walletcreatefundedpsbt")[0];
+    assert_eq!(p[0], json!([]), "the node chooses the coins");
     assert_eq!(p[1], json!([{"bcrt1qexample": "1.00000000"}]));
     assert_eq!(p[2], json!(499_999_999));
     assert_eq!(p[3], json!({"fee_rate": 2.0, "replaceable": true, "subtractFeeFromOutputs": [0]}));
@@ -373,6 +430,41 @@ async fn everything_means_the_balance_less_the_fee() {
     // Transaction version 2 and PSBT version 0: a Core 32 node otherwise answers with version 2, which can't be read.
     assert_eq!((&p[5], &p[6]), (&json!(2), &json!(0)));
     assert_eq!(wallet::quote(&conn, "w", "nonsense", Some(1)).await.unwrap_err(), "That isn't an eCash address.");
+}
+
+/// From the bidding wallet only confirmed coins go, named as the inputs: a lost bid's change (the wallet's own, in the
+/// mempool, so in the trusted balance) can't confirm before the bid, and would be abandoned with it.
+#[tokio::test]
+async fn the_bidding_wallet_pays_from_confirmed_coins_only() {
+    let (c, calls) = stub::serve_paths(|_, m, p| match m {
+        "validateaddress" => Ok(json!({"isvalid": true})),
+        "getbalances" => Ok(json!({"mine": {"trusted": 1.5, "untrusted_pending": 0, "immature": 0}})),
+        "listunspent" if p[0] == json!(1) => Ok(json!([{"txid": h("a1"), "vout": 0, "amount": 0.4}, {"txid": h("a2"), "vout": 3, "amount": 0.6}])),
+        "estimatesmartfee" => Ok(json!({"feerate": 0.00001, "blocks": 6})),
+        "walletcreatefundedpsbt" => Ok(json!({"psbt": "cHNidP8=", "fee": 0.0000141, "changepos": -1})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let conn = conn_for(&c);
+    let q = wallet::quote_from(&conn, "bw", "bcrt1qexample", None, true).await.unwrap();
+    assert_eq!((q.sats, q.fee), (100_000_000 - 1410, 1410), "everything confirmed, not the trusted 1.5");
+    let p = &params_of(&calls, "/wallet/bw walletcreatefundedpsbt")[0];
+    assert_eq!(p[0], json!([{"txid": h("a1"), "vout": 0}, {"txid": h("a2"), "vout": 3}]));
+    assert_eq!(p[1], json!([{"bcrt1qexample": "1.00000000"}]));
+    wallet::quote_from(&conn, "bw", "bcrt1qexample", Some(50_000), true).await.unwrap();
+    assert_eq!(params_of(&calls, "/wallet/bw walletcreatefundedpsbt")[1][0], p[0]);
+    // Nothing confirmed: nothing to send, never the node's own choice.
+    let (c, calls) = stub::serve_paths(|_, m, _| match m {
+        "validateaddress" => Ok(json!({"isvalid": true})),
+        "listunspent" => Ok(json!([])),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let conn = conn_for(&c);
+    assert_eq!(wallet::quote_from(&conn, "bw", "bcrt1qexample", None, true).await.unwrap_err(), "There is nothing to send yet.");
+    assert_eq!(
+        wallet::quote_from(&conn, "bw", "bcrt1qexample", Some(50_000), true).await.unwrap_err(),
+        "There isn't enough ECX for that and its fee."
+    );
+    assert!(params_of(&calls, "/wallet/bw walletcreatefundedpsbt").is_empty());
 }
 
 #[tokio::test]
@@ -523,6 +615,7 @@ fn round(tip: &str, outcome: &str) -> Round {
         outcome: outcome.into(),
         main_block: None,
         tries: 0,
+        tried_tip: String::new(),
         misses: 0,
         last_tip: tip.into(),
         paid: false,
@@ -772,6 +865,230 @@ async fn a_lost_bid_still_held_by_the_ecash_node_is_replaced_from_its_recorded_c
     assert_eq!(b.spent_today(1_000_000), 20_191);
 }
 
+/// No answer from the FreeBank node is one try per new eCash tip, not per 10-second pass: a FreeBank node restarting for
+/// a minute while a won round settles doesn't make it "failed".
+#[tokio::test]
+async fn no_answer_from_the_freebank_node_counts_once_a_tip() {
+    let (_, bids) = keys(Chain::Regtest);
+    let (fb, _) = stub::serve(|_, _| Err((-28, "Loading block index...".into())));
+    let mut b = Bmm { on: false, rounds: vec![round(&h("0a"), "live")], ..Bmm::default() };
+    for (n, tip) in ["0b", "0c", "0d", "0e", "1e"].iter().enumerate() {
+        let t = h(tip);
+        let (e, _) = stub::serve_paths(move |_, m, _| match m {
+            "getbestblockhash" => Ok(json!(t)),
+            "gettransaction" => Ok(json!({"confirmations": 0, "details": [{"abandoned": false}]})),
+            "getmempoolentry" => Ok(json!({"vsize": 190})),
+            _ => Err((-32601, "Method not found".into())),
+        });
+        let bw = Bids { name: "bw", key: &bids };
+        for pass in 0..8 {
+            bmm::tick(&mut b, &conn_for(&e), &fb, &bw, 1_000_600 + pass, &no_stop, &no_keep).await.unwrap();
+        }
+        assert_eq!(b.rounds[0].tries, n as u32 + 1, "after tip {}", n + 1);
+        assert_eq!(b.rounds[0].outcome, if n < 4 { "live" } else { "failed" }, "after tip {}", n + 1);
+    }
+}
+
+/// A round's bid that confirmed keeps its block until the FreeBank node answers connect_block, as the node asks; it
+/// goes when the node answers, or once the FreeBank chain has a block at its height.
+#[tokio::test]
+async fn a_confirmed_bids_block_is_kept_until_the_freebank_node_answers() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (_, bids) = keys(Chain::Regtest);
+    let (e, _) = stub::serve_paths(|_, m, _| match m {
+        "getbestblockhash" => Ok(json!(h("0c"))),
+        "gettransaction" => Ok(json!({"confirmations": 1, "blockhash": h("0b")})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let height = std::sync::Arc::new(AtomicU64::new(8));
+    let hh = height.clone();
+    let (fb, _) = stub::serve(move |m, _| match m {
+        "connect_block" => Err((-1, "busy".into())),
+        "getblockcount" => Ok(json!(hh.load(Ordering::SeqCst))),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let mut b = Bmm { on: false, rounds: vec![round(&h("0a"), "failed")], ..Bmm::default() };
+    let bw = Bids { name: "bw", key: &bids };
+    bmm::tick(&mut b, &conn_for(&e), &fb, &bw, 1_000_600, &no_stop, &no_keep).await.unwrap();
+    let r = &b.rounds[0];
+    assert_eq!((r.outcome.as_str(), r.paid, r.freed, r.block.is_null()), ("failed", true, false, false));
+    // The FreeBank chain has a block at its height now: nothing more to connect.
+    height.store(9, Ordering::SeqCst);
+    bmm::tick(&mut b, &conn_for(&e), &fb, &bw, 1_000_610, &no_stop, &no_keep).await.unwrap();
+    let r = &b.rounds[0];
+    assert_eq!((r.outcome.as_str(), r.paid, r.freed, r.block.is_null()), ("failed", true, true, true));
+    // An answer, even "no", settles it at once.
+    let (fb, _) = stub::serve(|m, _| match m {
+        "connect_block" => Ok(json!(false)),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let mut b = Bmm { on: false, rounds: vec![round(&h("0a"), "lost")], ..Bmm::default() };
+    bmm::tick(&mut b, &conn_for(&e), &fb, &bw, 1_000_600, &no_stop, &no_keep).await.unwrap();
+    let r = &b.rounds[0];
+    assert_eq!((r.outcome.as_str(), r.paid, r.freed, r.block.is_null()), ("lost", true, true, true));
+}
+
+/// Only the wallet's own "not a wallet transaction" frees a decided round; no answer leaves its bid watched (to be
+/// replaced or abandoned), so its coin isn't stranded.
+#[tokio::test]
+async fn only_the_wallet_not_knowing_a_bid_frees_its_round() {
+    let (_, bids) = keys(Chain::Regtest);
+    let (fb, _) = stub::serve(|_, _| Err((-32601, "Method not found".into())));
+    let bw = Bids { name: "bw", key: &bids };
+    let mut b = Bmm { on: false, rounds: vec![round(&h("0a"), "lost")], ..Bmm::default() };
+    for (code, freed) in [(-28i64, false), (-18, false), (-1, false), (-5, true)] {
+        let (e, _) = stub::serve_paths(move |_, m, _| match m {
+            "getbestblockhash" => Ok(json!(h("0b"))),
+            "gettransaction" => Err((code, "no".into())),
+            _ => Err((-32601, "Method not found".into())),
+        });
+        bmm::tick(&mut b, &conn_for(&e), &fb, &bw, 1_000_600, &no_stop, &no_keep).await.unwrap();
+        assert_eq!(b.rounds[0].freed, freed, "gettransaction {code}");
+    }
+}
+
+/// A replacement the eCash node refuses leaves the old bid watched: it still holds its coin, to be replaced or abandoned
+/// later. The two rounds spend one coin and count once.
+#[tokio::test]
+async fn a_refused_replacement_leaves_the_old_bid_watched() {
+    let (_, bids) = keys(Chain::Regtest);
+    let tip = h("0b");
+    let p = bids.public.clone();
+    let change = p.address(1, 4).unwrap();
+    let change_desc = format!("wpkh([{}/84h/1h/1h/1/4]{})#x", p.fingerprint, p.pubkey(1, 4).unwrap());
+    let t = tip.clone();
+    let (e, _) = stub::serve_paths(move |_, m, a| match m {
+        "getbestblockhash" => Ok(json!(t)),
+        "gettransaction" => Ok(json!({"confirmations": 0, "details": []})),
+        "getmempoolentry" => Ok(json!({"fees": {"base": 0.0002}, "vsize": 190})),
+        "getrawchangeaddress" => Ok(json!(change)),
+        "getaddressinfo" if a[0] == change => Ok(json!({"desc": change_desc})),
+        "sendrawtransaction" => Err((-26, "insufficient fee".into())),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let (fb, _) = freebank_template(tip.clone());
+    let mut lost = round(&h("09"), "lost");
+    lost.fee = 20_000;
+    let mut b = Bmm { on: true, bid: 20_000, rounds: vec![lost], ..Bmm::default() };
+    let err = bmm::tick(&mut b, &conn_for(&e), &fb, &Bids { name: "bw", key: &bids }, 1_000_000, &no_stop, &no_keep).await.unwrap_err();
+    assert!(err.contains("insufficient fee"), "{err}");
+    assert_eq!((b.rounds[0].outcome.as_str(), b.rounds[0].freed), ("lost", false));
+    assert_eq!((b.rounds[1].outcome.as_str(), b.rounds[1].fee), ("live", 20_191));
+    assert_eq!(b.spent_today(1_000_000), 20_191);
+}
+
+/// A record of bids that can't be read is never taken for a fresh one: nothing bids, and the settings aren't saved over
+/// it (the day's cap would start again). No record yet is the defaults.
+#[tokio::test]
+async fn an_unreadable_record_of_bids_is_never_replaced() {
+    let d = std::env::temp_dir().join(format!("fb-bmm-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(bmm::load(&d).unwrap(), Bmm::default());
+    std::fs::create_dir_all(d.join("wallet")).unwrap();
+    std::fs::write(bmm::path(&d), b"{\"on\": true, \"rounds\": [{\"main_tip\"").unwrap();
+    let err = bmm::load(&d).unwrap_err();
+    assert!(err.starts_with("FreeBank can't read its record of bids ("), "{err}");
+    assert!(err.ends_with(". It won't bid, or change the bidding settings, until it can."), "{err}");
+    let runner = bmm::Runner::new();
+    assert!(runner.get(&d).await.is_err());
+    assert!(runner.set(&d, true, 10_000, 500_000).await.is_err());
+    assert_eq!(std::fs::read(bmm::path(&d)).unwrap(), b"{\"on\": true, \"rounds\": [{\"main_tip\"");
+    // Put right, it is read.
+    bmm::save(&d, &Bmm { daily_cap: 7, ..Bmm::default() }).unwrap();
+    assert_eq!(runner.get(&d).await.unwrap().daily_cap, 7);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A round still open for the template's height (its block not connected, so the node offers the height again) gets no
+/// second bid: one of the two would be paid for nothing.
+#[tokio::test]
+async fn no_second_bid_for_a_height_still_being_decided() {
+    let (_, bids) = keys(Chain::Regtest);
+    let tip = h("0b");
+    let (e, ecalls) = ecash_for_bid(tip.clone(), &bids);
+    let (fb, _) = stub::serve(move |m, _| match m {
+        "get_bmm_inclusions" => Ok(json!([h("0a")])),
+        "connect_block" => Err((-1, "busy".into())),
+        "get_block_template" => Ok(json!({"critical_hash": h("cd"), "block": {"prev_main_hash": tip, "height": 9, "hex": "00"}})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let mut b = Bmm { on: true, rounds: vec![round(&h("0a"), "live")], ..Bmm::default() };
+    let did = bmm::tick(&mut b, &conn_for(&e), &fb, &Bids { name: "bw", key: &bids }, 1_000_600, &no_stop, &no_keep).await.unwrap();
+    assert_eq!(did, Did::Waiting("Waiting for the bid on block 9 to be decided.".into()));
+    assert!(params_of(&ecalls, "sendrawtransaction").is_empty());
+    assert_eq!(b.rounds.len(), 1);
+}
+
+/// A one-coin bidding wallet whose coin is in a lost bid too dear to replace at this bid is told so, and what frees it.
+#[tokio::test]
+async fn a_coin_held_by_a_lost_bid_too_dear_to_replace_is_explained() {
+    let (_, bids) = keys(Chain::Regtest);
+    let tip = h("0b");
+    let t = tip.clone();
+    let (e, ecalls) = stub::serve_paths(move |_, m, _| match m {
+        "getbestblockhash" => Ok(json!(t)),
+        "gettransaction" => Ok(json!({"confirmations": 0, "details": []})),
+        "getmempoolentry" => Ok(json!({"vsize": 190})),
+        "listunspent" => Ok(json!([])),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let (fb, _) = freebank_template(tip.clone());
+    let mut lost = round(&h("09"), "lost");
+    lost.height = 8;
+    lost.fee = 19_900;
+    let mut b = Bmm { on: true, bid: 10_000, rounds: vec![lost], ..Bmm::default() };
+    let did = bmm::tick(&mut b, &conn_for(&e), &fb, &Bids { name: "bw", key: &bids }, 1_000_600, &no_stop, &no_keep).await.unwrap();
+    assert_eq!(did, Did::Waiting(bmm::STALE_HOLDS.into()));
+    assert!(bmm::STALE_HOLDS.starts_with("Your last bid still holds the bidding wallet's coin, and replacing it would cost more than twice your bid."));
+    assert!(params_of(&ecalls, "sendrawtransaction").is_empty());
+}
+
+/// The eCash files are written as the seed file is: nothing left beside them, owner-only.
+#[test]
+fn the_ecash_files_leave_nothing_beside_them() {
+    let d = std::env::temp_dir().join(format!("fb-ecash-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    bmm::save(&d, &Bmm::default()).unwrap();
+    bmm::save(&d, &Bmm { bid: 5, ..Bmm::default() }).unwrap();
+    let names: Vec<String> = std::fs::read_dir(d.join("wallet")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["bmm.json"]);
+    assert_eq!(bmm::load(&d).unwrap().bid, 5);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A replacement bid's coin counts once against the cap, at the larger fee: with a cap of a bid and a half, a lost bid
+/// still held by the eCash node is replaced, not left for a day.
+#[tokio::test]
+async fn a_replacement_counts_its_coin_once_against_the_cap() {
+    let (_, bids) = keys(Chain::Regtest);
+    let tip = h("0b");
+    let p = bids.public.clone();
+    let change = p.address(1, 4).unwrap();
+    let change_desc = format!("wpkh([{}/84h/1h/1h/1/4]{})#x", p.fingerprint, p.pubkey(1, 4).unwrap());
+    let t = tip.clone();
+    let (e, ecalls) = stub::serve_paths(move |_, m, a| match m {
+        "getbestblockhash" => Ok(json!(t)),
+        "gettransaction" => Ok(json!({"confirmations": 0, "details": []})),
+        "getmempoolentry" => Ok(json!({"vsize": 190})),
+        "getrawchangeaddress" => Ok(json!(change)),
+        "getaddressinfo" if a[0] == change => Ok(json!({"desc": change_desc})),
+        "sendrawtransaction" => {
+            let tx: Transaction = encode::deserialize_hex(a[0].as_str().unwrap()).unwrap();
+            Ok(json!(tx.compute_txid().to_string()))
+        }
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let (fb, _) = freebank_template(tip.clone());
+    let mut lost = round(&h("09"), "lost");
+    lost.height = 8;
+    let mut b = Bmm { on: true, bid: 10_000, daily_cap: 15_000, rounds: vec![lost], ..Bmm::default() };
+    let did = bmm::tick(&mut b, &conn_for(&e), &fb, &Bids { name: "bw", key: &bids }, 1_000_600, &no_stop, &no_keep).await.unwrap();
+    assert!(matches!(did, Did::Bid { .. }), "{did:?}");
+    assert_eq!(params_of(&ecalls, "sendrawtransaction").len(), 1);
+    assert_eq!((b.rounds[0].outcome.as_str(), b.rounds[1].fee), ("replaced", 10_191));
+    assert_eq!(b.spent_today(1_000_600), 10_191);
+}
+
 // ---- Real nodes (ignored) ----
 
 /// Against a real eCash node on regtest (FB_ECASH_RPC=host:port, FB_ECASH_DIR=the folder with its .cookie): set up both
@@ -824,7 +1141,7 @@ async fn ecash_real_node() {
     assert_eq!(wallet::balance(&conn, &bname).await.unwrap().trusted, 100_000_000);
 
     let back = wallet::new_address(&conn, &mname, &main.public).await.unwrap();
-    let q = wallet::quote(&conn, &bname, &back, None).await.unwrap();
+    let q = wallet::quote_from(&conn, &bname, &back, None, true).await.unwrap();
     assert_eq!(q.sats + q.fee, 100_000_000);
     wallet::sign_and_send(&conn, &q, &bids, None).await.unwrap();
     mine_to(main_addr, 1).await;
@@ -1431,4 +1748,270 @@ async fn changer_notes_real_stack() {
     assert!(after < before, "the house paid the changer's demand at par: minted {before} -> {after}");
     eprintln!("reflux: {} units back to the house at par", before - after);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- The eCash node's login ----
+
+/// A fresh app folder, and a manager for it.
+fn login_mgr(tag: &str) -> (std::path::PathBuf, crate::node::NodeManager) {
+    let d = std::env::temp_dir().join(format!("fb-ecash-login-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let mgr = crate::node::NodeManager::new(d.join("app"));
+    (d, mgr)
+}
+
+/// The logins the app would offer the eCash node it points at now.
+async fn offered(mgr: &crate::node::NodeManager) -> Vec<(String, String, bool)> {
+    let s = mgr.settings.lock().await.clone();
+    let at = super::conn::rpc_endpoint(&s).unwrap();
+    super::conn::candidates(&s, Some(&mgr.app_dir), &at)
+}
+
+/// A login typed for one eCash node is never offered to another host: saving another address with the password box left
+/// empty forgets it, the password file too.
+#[tokio::test]
+async fn another_address_never_gets_the_saved_login() {
+    use super::commands::save_login;
+    let (d, mgr) = login_mgr("set");
+    save_login(&mgr, "10.0.0.1:8332".into(), String::new(), "u".into(), Some("pw".into())).await.unwrap();
+    assert_eq!(offered(&mgr).await, [("u".to_string(), "pw".to_string(), false)]);
+    save_login(&mgr, "10.0.0.2:8332".into(), String::new(), "u".into(), None).await.unwrap();
+    assert!(!super::conn::password_path(&mgr.app_dir).exists(), "the password file is gone");
+    assert!(offered(&mgr).await.is_empty(), "the new host gets no login");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The same host keeps its login whatever the port or the letters' case; a new password typed with a new address is kept
+/// for it; any save that moves the app's eCash wallet to another host (setup's address, another computer's node, the
+/// app's own) forgets the login.
+#[tokio::test]
+async fn only_the_host_a_login_was_typed_for_keeps_it() {
+    use super::commands::save_login;
+    let (d, mgr) = login_mgr("class");
+    let pw = || std::fs::read_to_string(super::conn::password_path(&mgr.app_dir)).ok();
+    save_login(&mgr, "Box-A:8332".into(), String::new(), "u".into(), Some("pw".into())).await.unwrap();
+    save_login(&mgr, "box-a:18332".into(), String::new(), "u".into(), None).await.unwrap();
+    assert_eq!(offered(&mgr).await, [("u".to_string(), "pw".to_string(), false)], "the same host keeps it");
+    save_login(&mgr, "box-b:8332".into(), String::new(), "v".into(), Some("pw2".into())).await.unwrap();
+    assert_eq!(offered(&mgr).await, [("v".to_string(), "pw2".to_string(), false)], "typed with the new address, kept");
+    // Some("") forgets it, on the same host too.
+    save_login(&mgr, "box-b:8332".into(), String::new(), "v".into(), Some(String::new())).await.unwrap();
+    assert_eq!(pw(), None);
+    save_login(&mgr, "box-b:8332".into(), String::new(), "v".into(), Some("pw2".into())).await.unwrap();
+    // Setup's address, with no address under Settings, eCash: the wallet goes with it.
+    let mut s = mgr.settings.lock().await.clone();
+    s.l1_rpc = None;
+    s.rest = "box-b:18303".into();
+    mgr.save_settings(s).await.unwrap();
+    assert_eq!((pw().as_deref(), mgr.settings.lock().await.l1_user.as_deref()), (Some("pw2"), Some("v")), "same host");
+    let mut s = mgr.settings.lock().await.clone();
+    s.rest = "box-c:18303".into();
+    mgr.save_settings(s).await.unwrap();
+    assert_eq!((pw(), mgr.settings.lock().await.l1_user.clone()), (None, None), "another host forgets it");
+    // An address under Settings, eCash decides, whatever setup's says.
+    save_login(&mgr, "box-d:8332".into(), String::new(), "w".into(), Some("pw3".into())).await.unwrap();
+    let mut s = mgr.settings.lock().await.clone();
+    s.rest = "box-e:18303".into();
+    mgr.save_settings(s).await.unwrap();
+    assert_eq!(offered(&mgr).await, [("w".to_string(), "pw3".to_string(), false)]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+// ---- Fee rates ----
+
+/// Core reads fee_rate with at most 3 decimals and answers -3 "Invalid amount" to more. An estimate of 0.00007 BTC/kvB
+/// times 100,000 is 6.999999999999999 as a float.
+#[tokio::test]
+async fn a_fee_rate_goes_out_as_core_reads_it() {
+    let (c, calls) = stub::serve_paths(|_, m, p| match m {
+        "validateaddress" => Ok(json!({"isvalid": true})),
+        "estimatesmartfee" => Ok(json!({"feerate": 0.00007, "blocks": 6})),
+        "walletcreatefundedpsbt" => {
+            let text = serde_json::to_string(&p[3]["fee_rate"]).unwrap();
+            if text.split_once('.').is_some_and(|(_, d)| d.len() > 3) {
+                return Err((-3, "Invalid amount".into()));
+            }
+            Ok(json!({"psbt": "cHNidP8=", "fee": 0.0000141, "changepos": 1}))
+        }
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let q = wallet::quote(&conn_for(&c), "w", "bcrt1qexample", Some(50_000)).await.unwrap();
+    assert_eq!(q.rate, 7);
+    assert_eq!(params_of(&calls, "/wallet/w walletcreatefundedpsbt")[0][3]["fee_rate"], json!(7.0));
+}
+
+// ---- A payment that may have gone out ----
+
+/// A payment that may have gone out still guards the next one after a restart: that one is refused unless it spends one
+/// of its coins.
+#[tokio::test]
+async fn a_payment_that_may_have_gone_out_is_remembered_across_a_restart() {
+    use super::uncertain::{after_send, forget_this_run, must_spend, path};
+    let d = std::env::temp_dir().join(format!("fb-ecash-uncertain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (main, bids) = keys(Chain::Regtest);
+    let psbt = funded(&main, bids.public.script(0, 0).unwrap(), 300_000, 1_410, None);
+    let q = Quote { psbt, address: bids.public.address(0, 0).unwrap(), sats: 300_000, fee: 1_410, rate: 10 };
+    // The node takes nothing and doesn't show the earlier payment.
+    let (c, _) = stub::serve_paths(|_, m, _| match m {
+        "sendrawtransaction" => Err((-26, "bad-txns".into())),
+        "gettransaction" => Err((-5, "Invalid or non-wallet transaction id".into())),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let conn = conn_for(&c);
+    let f = wallet::sign_and_send(&conn, &q, &main, None).await.unwrap_err();
+    assert!(f.sent);
+    let ours = f.inputs.clone();
+    let other = OutPoint::from_str(&format!("{}:0", h("cd"))).unwrap();
+
+    // One recorded that spent another coin: after a restart the next payment, spending its own, is refused.
+    let app = d.join("a");
+    let earlier = wallet::SendFail { sent: true, message: String::new(), txid: Some(h("ef")), inputs: vec![other] };
+    after_send(&app, "w-main", &Err(earlier), &None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path(&app)).unwrap().permissions().mode() & 0o777, 0o600, "this user's only");
+    }
+    forget_this_run();
+    let must = must_spend(&conn, &app, "w-main").await;
+    assert_eq!(must, Some(vec![other]), "the next payment must spend one of its coins");
+    let refused = wallet::sign_and_send(&conn, &q, &main, must.as_deref()).await.unwrap_err();
+    assert!(!refused.sent && refused.message.contains("may still go out"), "{refused:?}");
+    assert_eq!(must_spend(&conn, &app, "w-bids").await, None, "another wallet isn't held back");
+
+    // One recorded that spent the same coin: the next payment goes on to the node.
+    let app = d.join("b");
+    after_send(&app, "w-main", &Err(f), &None);
+    forget_this_run();
+    let must = must_spend(&conn, &app, "w-main").await;
+    assert_eq!(must.as_deref(), Some(&ours[..]));
+    assert!(wallet::sign_and_send(&conn, &q, &main, must.as_deref()).await.unwrap_err().sent);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// How an entry is cleared: when it shows, when a payment held against it goes through, after half an hour; two held
+/// back at once need a coin both spent; a record that can't be read holds every payment back for half an hour.
+#[tokio::test]
+async fn a_payment_that_may_have_gone_out_is_cleared_when_it_can_no_longer_double() {
+    use super::uncertain::{after_send, forget_this_run, must_spend, path, Entry, LIFE};
+    let d = std::env::temp_dir().join(format!("fb-ecash-uncertain-clear-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let coin = |n: &str| OutPoint::from_str(&format!("{}:0", h(n))).unwrap();
+    let fail = |txid: &str, coins: Vec<OutPoint>| -> Result<String, wallet::SendFail> {
+        Err(wallet::SendFail { sent: true, message: String::new(), txid: Some(h(txid)), inputs: coins })
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    // The node shows payment "11" confirmed, and no other.
+    let (c, _) = stub::serve_paths(|_, m, p| match m {
+        "gettransaction" if p[0] == json!(h("11")) => Ok(json!({"confirmations": 1})),
+        "gettransaction" => Err((-5, "Invalid or non-wallet transaction id".into())),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let conn = conn_for(&c);
+
+    // It shows: cleared, and the file goes.
+    let app = d.join("shows");
+    after_send(&app, "w", &fail("11", vec![coin("a1")]), &None);
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, None);
+    assert!(!path(&app).exists());
+
+    // A payment held against it went through: cleared.
+    let app = d.join("through");
+    after_send(&app, "w", &fail("22", vec![coin("a1")]), &None);
+    let must = must_spend(&conn, &app, "w").await;
+    after_send(&app, "w", &Ok(h("33")), &must);
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, None);
+
+    // Half an hour on: cleared. Just short of it: still held.
+    let app = d.join("old");
+    let entry = |txid: &str, at: u64| Entry { wallet: "w".into(), txid: h(txid), inputs: vec![format!("{}:0", h("a1"))], at };
+    crate::seed::write_private(&path(&app), &serde_json::to_vec(&[entry("44", now - LIFE.as_secs() - 1), entry("55", now - 60)]).unwrap()).unwrap();
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, Some(vec![coin("a1")]));
+    let kept: Vec<Entry> = serde_json::from_slice(&std::fs::read(path(&app)).unwrap()).unwrap();
+    assert_eq!(kept.iter().map(|e| e.txid.clone()).collect::<Vec<_>>(), [h("55")], "only the old one goes");
+
+    // Two held back at once: the next payment must spend a coin both spent; with none in common, nothing will do.
+    let app = d.join("two");
+    after_send(&app, "w", &fail("66", vec![coin("a1"), coin("b1")]), &None);
+    after_send(&app, "w", &fail("77", vec![coin("b1"), coin("c1")]), &None);
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, Some(vec![coin("b1")]));
+    after_send(&app, "w", &fail("88", vec![coin("d1")]), &None);
+    assert_eq!(must_spend(&conn, &app, "w").await, Some(vec![]));
+
+    // A record that can't be read holds every payment back, until half an hour after it was written; then it goes.
+    let app = d.join("unreadable");
+    crate::seed::write_private(&path(&app), b"not a record").unwrap();
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, Some(vec![]));
+    after_send(&app, "w", &fail("99", vec![coin("e1")]), &None);
+    assert_eq!(std::fs::read(path(&app)).unwrap(), b"not a record", "left as it is");
+    let long_ago = std::time::SystemTime::now() - LIFE - std::time::Duration::from_secs(1);
+    std::fs::File::options().write(true).open(path(&app)).unwrap().set_modified(long_ago).unwrap();
+    forget_this_run();
+    assert_eq!(must_spend(&conn, &app, "w").await, None);
+    assert!(!path(&app).exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Two payments ending together, from different wallets, keep both their records: a payment from one wallet, asking the
+/// node about that wallet's earlier payment, doesn't write back a list that misses the other wallet's new entry.
+#[tokio::test]
+async fn a_payment_recorded_while_another_wallet_asks_the_node_is_kept() {
+    use super::uncertain::{after_send, must_spend, path, Entry};
+    let d = std::env::temp_dir().join(format!("fb-ecash-uncertain-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let app = d.join("app");
+    let coin = |n: &str| OutPoint::from_str(&format!("{}:0", h(n))).unwrap();
+    let fail = |txid: &str, coins: Vec<OutPoint>| -> Result<String, wallet::SendFail> {
+        Err(wallet::SendFail { sent: true, message: String::new(), txid: Some(h(txid)), inputs: coins })
+    };
+    // main's earlier payment "11" shows, but the node takes its time to say so: until the test lets it answer.
+    let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let (c, _) = stub::serve_paths(move |_, m, p| match m {
+        "gettransaction" if p[0] == json!(h("11")) => {
+            let _ = asked_tx.send(());
+            let _ = wait.lock().unwrap().recv();
+            Ok(json!({"confirmations": 1}))
+        }
+        "gettransaction" => Err((-5, "Invalid or non-wallet transaction id".into())),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    let conn = conn_for(&c);
+    after_send(&app, "main", &fail("11", vec![coin("a1")]), &None);
+    let (main_must, _) = tokio::join!(must_spend(&conn, &app, "main"), async {
+        asked.recv().await.unwrap();
+        // Meanwhile a withdrawal from the bids wallet may have gone out.
+        after_send(&app, "bids", &fail("22", vec![coin("b1")]), &None);
+        go.send(()).unwrap();
+    });
+    assert_eq!(main_must, None, "main's own payment showed");
+    let kept: Vec<Entry> = serde_json::from_slice(&std::fs::read(path(&app)).unwrap()).unwrap();
+    assert_eq!(kept.iter().map(|e| (e.wallet.as_str(), e.txid.clone())).collect::<Vec<_>>(), [("bids", h("22"))]);
+    assert_eq!(must_spend(&conn, &app, "bids").await, Some(vec![coin("b1")]), "a retry of the withdrawal is held");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Every estimate gives a rate Core reads: at most 3 decimals as sent, between 1 and 500, and within a thousandth of the
+/// estimate. Core's estimates have 8 decimals (whole sats per kvB); a node that answers with more is read the same way.
+#[test]
+fn every_estimate_gives_a_rate_core_reads() {
+    let core = (0..2_000_000u64).step_by(7).chain([u64::MAX / 4]).map(|sat_per_kvb| sat_per_kvb as f64 / 1e8);
+    let finer = (0..20_000_000u64).step_by(1_009).map(|n| n as f64 / 1e11);
+    for btc_per_kvb in core.chain(finer) {
+        let r = wallet::rate_of(Some(btc_per_kvb));
+        let text = serde_json::to_string(&json!(r)).unwrap();
+        assert!(text.split_once('.').map_or(true, |(_, d)| d.len() <= 3), "{btc_per_kvb} gave {text}");
+        assert!((1.0..=500.0).contains(&r));
+        let want = (btc_per_kvb * 100_000.0).clamp(1.0, 500.0);
+        assert!((r - want).abs() <= 0.0005 + 1e-9, "{btc_per_kvb} gave {r}");
+    }
+    assert_eq!(wallet::rate_of(None), 2.0);
+    assert_eq!(wallet::rate_of(Some(f64::NAN)), 2.0);
 }

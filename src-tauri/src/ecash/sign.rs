@@ -37,6 +37,11 @@ pub struct Expect {
     pub max_rate: u64,
 }
 
+/// A change output's size, vbytes (P2WPKH).
+const CHANGE_OUTPUT_VB: u64 = 31;
+/// What a change output would cost to spend, and its dust, at Core's discard rate (10 sat/vB unless set), with room.
+const DISCARD_SPEND: u64 = 1_000;
+
 /// The sequence every input must have: replaceable (BIP125), no relative timelock.
 pub const SEQUENCE: u32 = 0xffff_fffd;
 
@@ -125,7 +130,10 @@ pub fn check(psbt: &str, acct: &AccountPub, expect: &Expect) -> Result<Checked, 
     if fee != expect.fee || fee > expect.max_fee {
         return Err("The eCash node's payment has another fee than the one shown. Nothing was sent.".into());
     }
-    if fee > signed_vsize(&tx).saturating_mul(expect.max_rate) {
+    // With no change output, Core adds a leftover too small to be worth one to the fee: up to a change output at the
+    // rate, and its spending and dust at the discard rate. That much more is allowed, never past max_fee.
+    let margin = if tx.output.len() > to_recipient { 0 } else { CHANGE_OUTPUT_VB * expect.max_rate + DISCARD_SPEND };
+    if fee > signed_vsize(&tx).saturating_mul(expect.max_rate).saturating_add(margin) {
         return Err("The eCash node's payment pays a higher fee rate than FreeBank asked for. Nothing was sent.".into());
     }
     Ok(Checked { tx, spends, fee })

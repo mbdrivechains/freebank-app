@@ -582,4 +582,29 @@ check("a stopped node's screens say what is so", () => {
   assert.equal((ns.match(/<dt>Started by<\/dt>/g) ?? []).length, 1);
 });
 
+check("a round of automatic attests that doesn't finish says so in the banner, with no update line", () => {
+  const box = src("src/components/NodeAlerts.svelte");
+  const flat = box.replace(/\s+/g, " ");
+  // The words as agreed, both of them, with the minutes whole and at least 5.
+  assert.ok(flat.includes('if (a.kind === "attest-stuck") return `Automatic attests have been waiting for ${stuckFor(a)} minutes`;'), "the title");
+  assert.ok(
+    flat.includes(
+      '{:else if a.kind === "attest-stuck"} <p data-testid="node-attest-stuck"> FreeBank\'s last round of automatic attests started ' +
+        "{stuckFor(a)} minutes ago and hasn't finished, so your houses haven't attested since. A house that hasn't attested " +
+        "for about 12 hours can't settle or exchange notes at par, and a suspended one that goes about a month without " +
+        "attesting fails. If this stays, restart FreeBank, then use Attest now on Home. </p>",
+    ),
+    "the body",
+  );
+  assert.match(box, /return Math\.max\(5, Math\.floor\(a\.minutes \?\? 5\)\);/);
+  // "Attest now" is Home's button for a house that's due.
+  assert.match(src("src/components/HouseDue.svelte"), /<button on:click=\{\(\) => attestNow\(h\)\} disabled=\{busy\}>Attest now<\/button>/);
+  // Its own block comes before the catch-all that quotes a node's warning text.
+  assert.ok(box.indexOf('{:else if a.kind === "attest-stuck"}') < box.indexOf('<p class="said">'));
+  assert.match(box, /\$: attestOnly = !behind && shownAlerts\.length > 0 && shownAlerts\.every\(\(a\) => a\.kind === "attest-stuck"\);/);
+  const chain = box.slice(box.indexOf("{:else if lonelyOnly}"), box.indexOf("{:else if $update?.available}\n      <p>"));
+  assert.match(chain, /\{:else if attestOnly\}/, "no update line when it's the only alert");
+  assert.match(src("src/lib/alerts.ts"), /\| "attest-stuck";/);
+});
+
 console.log(`nodedown: ${n} checks passed`);

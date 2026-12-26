@@ -438,7 +438,7 @@ pub async fn changer_pay(
         if key.public != r.public(Account::Main)? {
             return Err("These words don't give this eCash wallet's key.".into());
         }
-        if crate::ecash::commands::must_spend(&c, &r.main_name).await.is_some() {
+        if crate::ecash::commands::must_spend(&c, &mgr.app_dir, &r.main_name).await.is_some() {
             return Err("Your last payment from this eCash wallet may still go out. Wait until it shows under Payments, or half an hour.".into());
         }
         let ec_quote = crate::ecash::wallet::quote(&c, &r.main_name, &q.pay_in, Some(q.amount)).await?;
@@ -474,13 +474,25 @@ pub async fn changer_pay(
             ph.uncount(cl);
         }
     };
-    // After the phone's approval, which can take minutes: the quote must still stand (review L7).
-    let height = if q.side == "out" {
+    // After the phone's approval, which can take minutes: the quote must still stand (review L7). Nothing is paid if the
+    // node can't say, so the allowance gets it back.
+    let height: Result<u64, String> = if q.side == "out" {
         let c = client.lock().await;
-        c.call_typed("getblockcount", vec![]).await.map_err(|e| e.for_ui())?.as_u64().unwrap_or(u64::MAX)
+        c.call_typed("getblockcount", vec![]).await.map_err(|e| e.for_ui()).map(|v| v.as_u64().unwrap_or(u64::MAX))
     } else {
-        let (c, _) = crate::ecash::commands::ready(&mgr).await?;
-        c.node().call_typed("getblockcount", vec![]).await.map_err(|e| e.for_ui())?.as_u64().unwrap_or(u64::MAX)
+        match crate::ecash::commands::ready(&mgr).await {
+            Ok((c, _)) => {
+                c.node().call_typed("getblockcount", vec![]).await.map_err(|e| e.for_ui()).map(|v| v.as_u64().unwrap_or(u64::MAX))
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let height = match height {
+        Ok(h) => h,
+        Err(e) => {
+            give_back();
+            return Err(e);
+        }
     };
     if height >= q.expires {
         give_back();
@@ -535,7 +547,7 @@ pub async fn changer_pay(
                     _ => {
                         let fail =
                             crate::ecash::wallet::SendFail { sent: true, message: String::new(), txid: Some(txid.clone()), inputs: inputs.clone() };
-                        crate::ecash::commands::after_send(&r.main_name, &Err(fail), &None);
+                        crate::ecash::commands::after_send(&mgr.app_dir, &r.main_name, &Err(fail), &None);
                         Err((true, "The eCash node didn't say it took the payment.".into()))
                     }
                 }
