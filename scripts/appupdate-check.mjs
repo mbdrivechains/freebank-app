@@ -7,7 +7,9 @@
 // app stops reading what is in place when its window comes back or when Settings checks, if Update and restart would
 // install a version that is already in place, if the Debian package stops reading dpkg's record for it (or the
 // AppImage and the Mac app stop reading theirs as before), if a replaced program stops counting as the Debian package,
-// or if the failed-update line doubles its colon again.
+// or if the failed-update line doubles its colon again, or if the check takes SHA256SUMS.sig from GitHub's latest
+// again instead of from the release its SHA256SUMS names (the two latest redirects can point at two releases for
+// minutes while latest moves).
 import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -158,6 +160,29 @@ await check("a replaced program still counts as the Debian package, and the rest
   // Tauri's restart starts the path the app was started from (/usr/bin/freebank), which apt has filled with the new
   // version; the app keeps to that restart.
   assert.match(body(rs, "async fn restart_when_free("), /app\.request_restart\(\);/);
+});
+
+await check("the check takes the signature from the release its checksums name, by tag, never from latest", () => {
+  const f = body(rs, "async fn latest(");
+  assert.match(f, /install::download_bytes\(http, &format!\("\{\}\/SHA256SUMS", src\.latest\)\)\.await\? else \{ return Ok\(None\) \};/);
+  assert.match(f, /let version = release_version\(&sums\)\?;/);
+  assert.match(f, /install::download_bytes\(http, &format!\("\{\}\/v\{version\}\/SHA256SUMS\.sig", src\.by_tag\)\)\.await\? else \{\s*return Ok\(None\);\s*\};/);
+  assert.doesNotMatch(f, /src\.latest\)?[^;]*SHA256SUMS\.sig|SHA256SUMS\.sig[^;]*src\.latest/, "the signature never from latest");
+  const order = ["/SHA256SUMS\", src.latest", "release_version(&sums)", "SHA256SUMS.sig\", src.by_tag", "release_key::verify_with(&src.key, sums.as_bytes(), &sig)", "Ok(Some(Release { version, sums }))"];
+  const at = order.map((x) => f.indexOf(x));
+  assert.ok(at.every((i) => i >= 0), `all of: ${order.filter((x, i) => at[i] < 0)}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "checksums, their version, the tag's signature, the check, then the release");
+  assert.match(
+    f,
+    /release_key::verify_with\(&src\.key, sums\.as_bytes\(\), &sig\)\s*\.map_err\(\|why\| format!\("The latest release's signature didn't check out \(\{why\}\), so it isn't offered\."\)\)\?;/,
+    "a failed check is the error, with no try-again ending: one release's files can't be out of step"
+  );
+  assert.doesNotMatch(rs, /try again in a minute/);
+  // The version only picks the address: three runs of digits.
+  assert.match(body(rs, "fn package_version("), /parse_version\(v\)\.map\(\|_\| v\)/);
+  assert.match(body(rs, "fn parse_version("), /!p\.bytes\(\)\.all\(\|b\| b\.is_ascii_digit\(\)\)/);
+  // The messages stay.
+  assert.ok(f.includes("The latest release's checksums file isn't plain text."));
 });
 
 console.log(`appupdate: ${n} checks passed`);

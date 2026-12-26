@@ -194,10 +194,12 @@ macOS.
     installed the node, at most every 30 minutes; downloads from `github.com/mbdrivechains/freebank/releases`, which
     redirect to GitHub's file host, `*.githubusercontent.com`). A node is installed only if its `SHA256SUMS`
     signature checks against the key pinned in `src-tauri/src/node/release_key.rs`;
-  - the app's own releases (v0.2.4, `src-tauri/src/app_update.rs`): `SHA256SUMS` and `SHA256SUMS.sig` from
-    `github.com/mbdrivechains/freebank-app/releases/latest/download/`, 15 seconds after the app starts and every 12
-    hours while it runs (an answer is reused for 6 hours), and when you press Check for updates; the new package from
-    `github.com/mbdrivechains/freebank-app/releases/download/v<version>/` only when you press Update and restart;
+  - the app's own releases (v0.2.4, `src-tauri/src/app_update.rs`): `SHA256SUMS` from
+    `github.com/mbdrivechains/freebank-app/releases/latest/download/` and `SHA256SUMS.sig` from
+    `github.com/mbdrivechains/freebank-app/releases/download/v<version>/`, the version that `SHA256SUMS` names (v0.7.29),
+    15 seconds after the app starts and every 12 hours while it runs (an answer is reused for 6 hours), and when you
+    press Check for updates; the new package from the same `releases/download/v<version>/` only when you press Update
+    and restart;
   - on easynet (v0.5.0): its eCash node and enforcer from `github.com/mbdrivechains/bitcoin/releases/download/<tag>/`,
     when you press Install or Update, checked as above; FreeBank's easynet node (`freebank-easynet-<version>-...`) from
     the same FreeBank releases, with the same signature check: the newest v0.2.N, or since v0.6.10 v1.x from v1.0.1,

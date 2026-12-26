@@ -4,9 +4,10 @@
 //! The AppImage and the Mac app are built on GitHub's machines and don't rebuild byte for byte yet (VERIFY.md), so the
 //! signature vouches for the release its holder checked and signed, not for more than that build.
 //!
-//! - **Check:** SHA256SUMS and SHA256SUMS.sig from the app's latest GitHub release. The signature is checked first,
-//!   then the version is read from the package names in it (they must all agree). A version newer than this app is
-//!   offered; an unsigned release isn't, yet.
+//! - **Check:** SHA256SUMS from the app's latest GitHub release, and SHA256SUMS.sig from the release it names (by tag,
+//!   v0.7.29: while GitHub's latest moves, the two could otherwise come from two releases). The version is read from
+//!   the package names in it (they must all agree), only to find the signature; the signature is checked before
+//!   anything in it counts. A version newer than this app is offered; an unsigned release isn't, yet.
 //! - **AppImage:** the new AppImage is downloaded beside the running one, checked against its signed line, and renamed
 //!   over it (the running app keeps the old copy it has open); the app then restarts from the same path.
 //! - **Mac:** the new FreeBank.app (`FreeBank_<v>_universal.app.tar.gz`) is unpacked beside the running bundle from the
@@ -151,18 +152,24 @@ struct Release {
 
 /// The latest release, once its SHA256SUMS checks against the release key. Ok(None) while it has no SHA256SUMS.sig:
 /// a release is published first and signed after.
+///
+/// SHA256SUMS comes from the latest release, and its signature from the release that SHA256SUMS names, by tag. While
+/// GitHub's latest moves to a new release, its two redirects can point at different releases for minutes (one still
+/// cached on the old release): taken both from latest, the old checksums met the new signature and looked forged. By
+/// tag, a stale SHA256SUMS is the older release, consistently signed, and the app is simply up to date.
 async fn latest(http: &reqwest::Client, src: &Source) -> Result<Option<Release>, String> {
-    let sums = install::download_bytes(http, &format!("{}/SHA256SUMS", src.latest)).await?;
-    let sig = install::download_bytes(http, &format!("{}/SHA256SUMS.sig", src.latest)).await?;
-    let (Some(sums), Some(sig)) = (sums, sig) else { return Ok(None) };
-    release_key::verify_with(&src.key, &sums, &sig).map_err(|why| {
-        format!(
-            "The latest release's signature didn't check out ({why}), so it isn't offered. If a release came out a moment \
-             ago, try again in a minute."
-        )
-    })?;
+    let Some(sums) = install::download_bytes(http, &format!("{}/SHA256SUMS", src.latest)).await? else { return Ok(None) };
     let sums = String::from_utf8(sums).map_err(|_| "The latest release's checksums file isn't plain text.".to_string())?;
+    // Read before the signature is checked, so only to pick the signature's address: package_version takes a version
+    // only as three runs of digits (parse_version), so this file can't point the request anywhere but a tag. Nothing
+    // else in it counts until the signature below checks out.
     let version = release_version(&sums)?;
+    let Some(sig) = install::download_bytes(http, &format!("{}/v{version}/SHA256SUMS.sig", src.by_tag)).await? else {
+        return Ok(None);
+    };
+    // Both files come from one release now, so a mismatch is a broken release, not timing: no "try again" here.
+    release_key::verify_with(&src.key, sums.as_bytes(), &sig)
+        .map_err(|why| format!("The latest release's signature didn't check out ({why}), so it isn't offered."))?;
     Ok(Some(Release { version, sums }))
 }
 
@@ -1492,7 +1499,7 @@ mod tests {
         let v = "9.0.0";
         let (base, asked) = serve(vec![
             ("/latest/SHA256SUMS".into(), sums.into_bytes()),
-            ("/latest/SHA256SUMS.sig".into(), sig),
+            (format!("/v{v}/SHA256SUMS.sig"), sig),
             (format!("/v{v}/FreeBank_{v}_amd64.AppImage"), served),
         ]);
         let dir = std::env::temp_dir().join(format!("fb-update-{}-{}", std::process::id(), rand::random::<u32>()));
@@ -1528,7 +1535,7 @@ mod tests {
         let (r, now, files, asked) = update_appimage(sums.clone(), sign(&other, &sums), new.clone(), &public, || Ok(())).await;
         assert!(r.unwrap_err().contains("signature"));
         assert_eq!((now.as_slice(), files), (&b"old"[..], 1));
-        assert_eq!(asked, ["/latest/SHA256SUMS", "/latest/SHA256SUMS.sig"], "the package is never asked for");
+        assert_eq!(asked, ["/latest/SHA256SUMS", "/v9.0.0/SHA256SUMS.sig"], "the package is never asked for");
 
         // Signed, but the download differs from its line: nothing changes.
         let (r, now, files, _) = update_appimage(sums.clone(), sign(&key, &sums), b"tampered".to_vec(), &public, || Ok(())).await;
@@ -1541,14 +1548,18 @@ mod tests {
         assert!(r.unwrap_err().contains("removed"));
         assert_eq!((now.as_slice(), files), (&b"old"[..], 1));
 
-        // Not signed yet: not offered.
-        let (base, _) = serve(vec![("/latest/SHA256SUMS".into(), sums.clone().into_bytes())]);
+        // Not signed yet: not offered. Its signature is looked for by its tag only.
+        let (base, asked) = serve(vec![
+            ("/latest/SHA256SUMS".into(), sums.clone().into_bytes()),
+            ("/latest/SHA256SUMS.sig".into(), sign(&key, &sums)),
+        ]);
         assert_eq!(latest(&reqwest::Client::new(), &source(&base, &public)).await, Ok(None));
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS", "/v9.0.0/SHA256SUMS.sig"]);
 
         // A checksums file far too big is never read whole.
         let (base, _) = serve(vec![
             ("/latest/SHA256SUMS".into(), vec![b'0'; 100 * 1024]),
-            ("/latest/SHA256SUMS.sig".into(), sign(&key, &sums)),
+            ("/v9.0.0/SHA256SUMS.sig".into(), sign(&key, &sums)),
         ]);
         assert!(latest(&reqwest::Client::new(), &source(&base, &public)).await.unwrap_err().contains("far bigger"));
     }
@@ -1559,13 +1570,53 @@ mod tests {
         let sums = sums_for("0.2.4", b"a", b"t");
         let (base, asked) = serve(vec![
             ("/latest/SHA256SUMS".into(), sums.clone().into_bytes()),
-            ("/latest/SHA256SUMS.sig".into(), sign(&key, &sums)),
+            ("/v0.2.4/SHA256SUMS.sig".into(), sign(&key, &sums)),
         ]);
         let p = Mutex::new(Progress::default());
         let r = update(&reqwest::Client::new(), &source(&base, &public), &Install::AppImage("/nonexistent/x".into()), &p, "0.2.4", &|| Ok(()))
             .await;
         assert!(r.unwrap_err().contains("already the newest"));
-        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS", "/v0.2.4/SHA256SUMS.sig"]);
+    }
+
+    /// While GitHub's latest moved from 0.2.5 to 0.2.6, its SHA256SUMS redirect stayed on 0.2.5 for minutes and its
+    /// SHA256SUMS.sig redirect already went to 0.2.6. The signature is taken by the tag the checksums name, so that is
+    /// 0.2.5, signed: no error, and nothing newer offered until the checksums move too.
+    #[tokio::test]
+    async fn a_stale_latest_checksums_file_is_its_own_release_signed_not_an_error() {
+        let (key, public) = test_key();
+        let http = reqwest::Client::new();
+        let (old, new) = (sums_for("0.2.5", b"a5", b"t5"), sums_for("0.2.6", b"a6", b"t6"));
+        let by_tag = |v: &str, sums: &str| vec![(format!("/v{v}/SHA256SUMS"), sums.as_bytes().to_vec()), (format!("/v{v}/SHA256SUMS.sig"), sign(&key, sums))];
+        let mut files = vec![("/latest/SHA256SUMS".to_string(), old.clone().into_bytes()), ("/latest/SHA256SUMS.sig".to_string(), sign(&key, &new))];
+        files.extend(by_tag("0.2.5", &old));
+        files.extend(by_tag("0.2.6", &new));
+        let (base, asked) = serve(files.clone());
+        let found = latest(&http, &source(&base, &public)).await;
+        assert_eq!(found, Ok(Some(Release { version: "0.2.5".into(), sums: old.clone() })));
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS", "/v0.2.5/SHA256SUMS.sig"], "never latest's signature");
+        let c = check_result(found, &Install::AppImage("/x".into()));
+        assert_eq!((c.latest.as_deref(), c.error.as_deref()), (Some("0.2.5"), None));
+        assert_eq!(c.available, newer("0.2.5", VERSION));
+
+        // Once the checksums redirect moves too: 0.2.6, signed.
+        files[0].1 = new.clone().into_bytes();
+        let (base, asked) = serve(files);
+        assert_eq!(latest(&http, &source(&base, &public)).await, Ok(Some(Release { version: "0.2.6".into(), sums: new.clone() })));
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS", "/v0.2.6/SHA256SUMS.sig"]);
+
+        // The tag's signature is still checked: one that isn't the checksums' is refused as before.
+        let (base, _) = serve(vec![("/latest/SHA256SUMS".into(), old.clone().into_bytes()), ("/v0.2.5/SHA256SUMS.sig".into(), sign(&key, &new))]);
+        assert_eq!(
+            latest(&http, &source(&base, &public)).await,
+            Err("The latest release's signature didn't check out (the signature doesn't match the checksums), so it isn't offered.".into())
+        );
+
+        // A version that isn't three runs of digits never makes an address: no FreeBank packages, nothing more asked.
+        let odd = format!("{}  FreeBank_0.2.5%2F..%2Fx_amd64.AppImage\n{}  FreeBank_..%2F1.2.3_amd64.AppImage\n", sha(b"a"), sha(b"b"));
+        let (base, asked) = serve(vec![("/latest/SHA256SUMS".into(), odd.into_bytes())]);
+        assert_eq!(latest(&http, &source(&base, &public)).await, Err("The latest release lists no FreeBank packages.".into()));
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS"]);
     }
 
     /// A gzipped tar of a FreeBank.app with this Info.plist (needing macOS 14.0).
@@ -1649,9 +1700,9 @@ mod tests {
         let tarball = bundle_tarball("com.ecxfreebank.freebank", v);
         let name = asset(v).expect("this system has an update package");
         let sums = format!("{}  {name}\n", sha(&tarball));
-        let (base, _) = serve(vec![
+        let (base, asked) = serve(vec![
             ("/latest/SHA256SUMS".into(), sums.clone().into_bytes()),
-            ("/latest/SHA256SUMS.sig".into(), sign(&key, &sums)),
+            (format!("/v{v}/SHA256SUMS.sig"), sign(&key, &sums)),
             (format!("/v{v}/{name}"), tarball),
         ]);
         let dir = std::env::temp_dir().join(format!("fb-bundle-update-{}", std::process::id()));
@@ -1663,6 +1714,7 @@ mod tests {
         let r = update(&reqwest::Client::new(), &source(&base, &public), &Install::Bundle(bundle.clone()), &p, "0.2.4", &|| Ok(()))
             .await;
         assert_eq!(r, Ok(v.to_string()));
+        assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS".to_string(), format!("/v{v}/SHA256SUMS.sig"), format!("/v{v}/{name}")]);
         assert_eq!(std::fs::read(bundle.join("Contents/MacOS/freebank")).unwrap(), b"new program");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the download, the unpacking folder and the old bundle are gone");
         std::fs::remove_dir_all(&dir).unwrap();
