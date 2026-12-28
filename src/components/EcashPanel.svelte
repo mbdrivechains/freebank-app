@@ -16,6 +16,7 @@
   import { L1_TICKER } from "../lib/brand";
   import { ecxInput, fmtEcx, parseEcx } from "../lib/amount";
   import {
+    bmmKeyWarningRead,
     bmmSet,
     bmmStatus,
     type BmmStatus,
@@ -257,6 +258,17 @@
     backBusy = false;
   }
 
+  async function keyWarningRead() {
+    bmmBusy = true;
+    bmmError = "";
+    try {
+      bmm = await bmmKeyWarningRead();
+    } catch (e) {
+      bmmError = say(e);
+    }
+    bmmBusy = false;
+  }
+
   async function saveBmm(on: boolean) {
     bmmBusy = true;
     bmmError = "";
@@ -352,7 +364,9 @@
           </p>
         {:else}
           <p class="muted small">
-            {st.state === "missing"
+            {st.state === "mismatch"
+              ? "Your eCash wallet's record doesn't match your recovery words, so FreeBank won't give out its addresses. Set it up again in the eCash tab."
+              : st.state === "missing"
               ? "If you changed eCash nodes, set them up again here: they come back from your recovery words, with what they hold."
               : $network.freebank_on
                 ? "FreeBank makes two wallets from your recovery words: your eCash wallet, whose payments need your wallet passphrase, and a small bidding wallet for bidding on FreeBank blocks, which pays bids with nobody there. Your eCash node only watches them; FreeBank signs every payment itself."
@@ -557,6 +571,12 @@
             On each new eCash block, FreeBank bids for the next FreeBank block from this wallet. A winning bid goes to
             the eCash miner, and the FreeBank block it wins pays your FreeBank wallet that block's fees, if any. A losing bid costs nothing.
           </p>
+          {#if bmm.key_warning}
+            <div class="ec-key-warning" data-testid="ecash-bmm-key-warning">
+              <p class="soft-error">{bmm.key_warning}</p>
+              <button class="secondary" on:click={keyWarningRead} disabled={bmmBusy}>I've read this</button>
+            </div>
+          {/if}
           <div class="ec-bmm-fields">
             <div class="field">
               <label class="field-label" for="ec-bid">Bid per block (ECX)</label>
@@ -662,6 +682,12 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .ec-key-warning {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
   }
   .ec-bmm-fields {
     display: grid;

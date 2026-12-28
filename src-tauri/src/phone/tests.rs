@@ -3531,3 +3531,96 @@ async fn a_desktop_unlock_and_a_hosted_unlock_both_finish() {
 
 mod hosted;
 mod nostr_link;
+
+/// A round's node for the netting holds: "fund-pays" (house 5 pays 2.5 g), "fund-even" (house 5 pays nothing),
+/// "sign-half" and "sign-more" (house 5 put in 0.5 and 0.6 sECX), "sign-refused" (the node refuses, sending nothing).
+fn netting_node() -> (crate::commands::ClientState, crate::rpc::stub::Calls) {
+    let (client, calls) = crate::rpc::stub::serve(|m, p| match m {
+        "decodenetting" => Ok(match p[0].as_str().unwrap_or("") {
+            "f0" => json!({"houses": [5, 6], "stage": "funding", "nets": [{"house": 5, "pays": 2500}, {"house": 6, "pays": 0}]}),
+            "f1" => json!({"houses": [5, 6], "stage": "funding", "nets": [{"house": 5, "pays": 0}, {"house": 6, "pays": 2500}]}),
+            "a5" => json!({"houses": [5, 6], "stage": "signing", "signed": [], "parts": [{"house": 5, "fundingcoins": 1, "fundingvalue": 0.5}]}),
+            "a6" => json!({"houses": [5, 6], "stage": "signing", "signed": [], "parts": [{"house": 5, "fundingcoins": 1, "fundingvalue": 0.6}]}),
+            "a7" => json!({"houses": [5, 6], "stage": "signing", "signed": [], "parts": [{"house": 5, "fundingcoins": 1, "fundingvalue": 0.3}]}),
+            _ => return Err((-8, "not a round".into())),
+        }),
+        "fundnetting" => Ok(json!({"status": "funded", "round": "next"})),
+        "signnetting" if p[1] == json!("a7") => Err((-4, "Refused: this house's part changed".into())),
+        "signnetting" => Ok(json!({"status": "signed", "round": "next"})),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    (Arc::new(tokio::sync::Mutex::new(client)), calls)
+}
+
+fn called(calls: &crate::rpc::stub::Calls, method: &str) -> usize {
+    calls.lock().unwrap().iter().filter(|(m, _)| m == method).count()
+}
+
+#[tokio::test]
+async fn funding_a_round_the_house_pays_in_goes_to_the_phone_first() {
+    let mut h = harness(None);
+    let mut sim = Sim::new();
+    let fid = Authenticator::new(7);
+    approver(&mut h, &mut sim, &fid).await;
+    h.phone.set_approve_over(Some(ECX), false).await.unwrap();
+    let (client, calls) = netting_node();
+    // Paying nothing: no phone, funded at once.
+    crate::house::fund_held(&client, Some(&h.phone), 5, "f1").await.unwrap();
+    assert_eq!(called(&calls, "fundnetting"), 1);
+    // Paying 2.5 g: the phone is asked, whatever the day's amount left, and nothing is funded until it approves.
+    let (p, c2) = (h.phone.clone(), client.clone());
+    let task = tokio::spawn(async move { crate::house::fund_held(&c2, Some(&p), 5, "f0").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(called(&calls, "fundnetting"), 1, "not funded before the phone says yes");
+    let ap = approve_next(&mut h, &mut sim, &fid, 60).await;
+    assert!(ap["text"].as_str().unwrap_or("").contains("2.500 g"), "{ap}");
+    task.await.unwrap().unwrap();
+    assert_eq!(called(&calls, "fundnetting"), 2);
+    assert_eq!(h.phone.desk_left(), Some(ECX), "funding counts nothing: signing does");
+}
+
+#[tokio::test]
+async fn signing_a_round_counts_its_coins_and_asks_the_phone_over_the_days_amount() {
+    let mut h = harness(None);
+    let mut sim = Sim::new();
+    let fid = Authenticator::new(7);
+    approver(&mut h, &mut sim, &fid).await;
+    h.phone.set_approve_over(Some(ECX), false).await.unwrap();
+    let (client, calls) = netting_node();
+    // 0.5 sECX in: within the day's 1 sECX, so it counts and is signed.
+    crate::house::sign_held(&client, Some(&h.phone), 5, "a5").await.unwrap();
+    assert_eq!(h.phone.desk_left(), Some(ECX / 2));
+    // Refused by the node before anything went: its count comes back.
+    assert!(crate::house::sign_held(&client, Some(&h.phone), 5, "a7").await.unwrap_err().contains("Refused"));
+    assert_eq!(h.phone.desk_left(), Some(ECX / 2));
+    // 0.6 more is over the day's amount: the phone is asked, and nothing is signed until it approves.
+    let (p, c2) = (h.phone.clone(), client.clone());
+    let task = tokio::spawn(async move { crate::house::sign_held(&c2, Some(&p), 5, "a6").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(called(&calls, "signnetting"), 2, "the 0.6 round isn't signed before the phone says yes");
+    approve_next(&mut h, &mut sim, &fid, 61).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(called(&calls, "signnetting"), 3);
+    // Without the phone link on, nothing is held.
+    crate::house::sign_held(&client, None, 5, "a6").await.unwrap();
+    assert_eq!(called(&calls, "signnetting"), 4);
+}
+
+/// A payment that went out costing more than was counted (a fee the wallet set as it built it): the rest counts.
+#[tokio::test]
+async fn a_payment_that_cost_more_than_it_counted_counts_the_rest() {
+    let mut h = harness(None);
+    let mut sim = Sim::new();
+    let fid = Authenticator::new(7);
+    approver(&mut h, &mut sim, &fid).await;
+    h.phone.set_approve_over(Some(ECX), false).await.unwrap();
+    let cl = h.phone.clear_desktop(100_000, a_send(100_000)).await.unwrap();
+    h.phone.count_more(&cl, 50_000);
+    assert_eq!(h.phone.desk_left(), Some(ECX - 150_000));
+    h.phone.count_more(&cl, 0);
+    assert_eq!(h.phone.desk_left(), Some(ECX - 150_000));
+    // Approved on a phone (not counted), or off: nothing to add to.
+    h.phone.count_more(&Cleared::Approved, 50_000);
+    h.phone.count_more(&Cleared::Off, 50_000);
+    assert_eq!(h.phone.desk_left(), Some(ECX - 150_000));
+}

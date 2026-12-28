@@ -96,8 +96,10 @@ pub(crate) async fn save_setup(
     input: SettingsInput,
     net: &crate::network::Network,
 ) -> Result<Settings, String> {
-    let datadir = input.datadir.trim();
-    if datadir.is_empty() || !Path::new(datadir).is_absolute() {
+    // As a path, not as typed: with a slash at the end (common when pasting), the folder's "moved aside" name would
+    // fall inside it.
+    let datadir: std::path::PathBuf = Path::new(input.datadir.trim()).components().collect();
+    if datadir.as_os_str().is_empty() || !datadir.is_absolute() {
         return Err("The data folder must be a full path.".into());
     }
     if input.rpc_port == input.p2p_port || input.rpc_port == 0 || input.p2p_port == 0 {
@@ -108,7 +110,7 @@ pub(crate) async fn save_setup(
     s.enforcer = detect::normalize_endpoint(&input.enforcer);
     // On a network whose node keeps its files in a folder of its own (easynet), that folder inside the chosen one.
     // The form then shows this folder (AdvancedSettings `fill`): saved again, it stays as it is.
-    let fitted = crate::network::fit_datadir(net, Path::new(datadir));
+    let fitted = crate::network::fit_datadir(net, &datadir);
     // Never inside another network's data folder, nor around it: removing one would take the other's wallet (v0.5.0).
     let top = crate::network::top_of(&mgr.app_dir);
     if let Some((name, _)) = crate::network::other_datadirs(&top, net)
@@ -120,7 +122,7 @@ pub(crate) async fn save_setup(
     let fitted = fitted.to_string_lossy().into_owned();
     // Another folder, or no node installed yet: setup shows the install card for what was saved and waits for Install,
     // never installing by itself (v0.7.27).
-    if s.installed_tag.is_none() || fitted != s.datadir {
+    if s.installed_tag.is_none() || Path::new(&fitted) != Path::new(&s.datadir) {
         s.install_waits = true;
     }
     s.datadir = fitted;
@@ -698,6 +700,39 @@ mod network_tests {
         // Settings from before this field: off, so a first run carries on.
         let old: Settings = serde_json::from_str(r#"{"datadir":"/x"}"#).unwrap();
         assert!(!old.install_waits);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A data folder typed or pasted with a slash at the end is saved without it, so its "moved aside" name falls beside
+    /// it; saved again as the same folder, it is the same folder.
+    #[tokio::test]
+    async fn a_data_folder_is_saved_without_a_slash_at_the_end() {
+        use crate::network::{BETA, EASYNET};
+        let d = super::super::testnode::temp("slash");
+        let mgr = NodeManager::new(d.join("beta-app"));
+        let s = mgr.settings.lock().await.clone();
+        let input = |datadir: String| SettingsInput {
+            rest: s.rest.clone(),
+            enforcer: s.enforcer.clone(),
+            datadir,
+            rpc_port: s.rpc_port,
+            p2p_port: s.p2p_port,
+        };
+        let saved = save_setup(&mgr, input(format!("{}/fb/", d.display())), &BETA).await.unwrap();
+        assert_eq!(saved.datadir, format!("{}/fb", d.display()));
+        // easynet's app folder, in a top folder of its own.
+        let mgr = NodeManager::new(crate::network::app_dir(&d.join("top"), &EASYNET));
+        let saved = save_setup(&mgr, input(format!("{}//fb2//easynet/", d.display())), &EASYNET).await.unwrap();
+        assert_eq!(saved.datadir, format!("{}/fb2/easynet", d.display()), "easynet's own folder, kept");
+        // Installed there, and saved again with the slash: the same folder, nothing new to show.
+        let mut put = saved.clone();
+        put.record_install("v1.2.11");
+        mgr.save_settings(put).await.unwrap();
+        let again = save_setup(&mgr, input(format!("{}/fb2/easynet/", d.display())), &EASYNET).await.unwrap();
+        assert_eq!(again.datadir, saved.datadir);
+        assert!(!again.install_waits);
+        assert_eq!(save_setup(&mgr, input("   ".into()), &BETA).await.unwrap_err(), "The data folder must be a full path.");
+        assert_eq!(save_setup(&mgr, input("fb/".into()), &BETA).await.unwrap_err(), "The data folder must be a full path.");
         let _ = std::fs::remove_dir_all(&d);
     }
 

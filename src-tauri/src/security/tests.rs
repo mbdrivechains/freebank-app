@@ -223,6 +223,10 @@ fn conf_lines() {
     assert_eq!(parse_conf("nolisten=1\n").listen, Some(false));
     assert_eq!(parse_conf("nolisten=0\n").listen, Some(true));
     assert_eq!(parse_conf("listen=\n").listen, Some(true));
+    // As the node's atoi reads them.
+    for (v, yes) in [("+1", true), ("1-", true), (" 2", true), ("007", true), ("-1", true), ("-0", false), ("x1", false), ("+-1", false), ("0", false)] {
+        assert_eq!(parse_conf(&format!("listen={v}\n")).listen, Some(yes), "listen={v}");
+    }
     assert_eq!(parse_conf("").listen, None);
     assert_eq!(parse_conf(""), Conf::default());
 }
@@ -444,8 +448,13 @@ fn backups_found_by_name_record_and_session() {
     // All of them, once each (the same file by another path too); a listed backup that is gone is
     // left out.
     let gone = other.join("deleted.dat");
+    // A recorded backup that is now a link isn't counted (as in backups_in).
+    let (target, link) = (other.join("not-a-backup.dat"), other.join("linked.dat"));
+    std::fs::write(&target, b"anything").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
     let known = known_backups(
-        &[a.clone(), chosen.clone(), gone, docs.join("../Documents/FreeBank-wallet-20260927-101010.dat")],
+        &[a.clone(), chosen.clone(), gone, link, docs.join("../Documents/FreeBank-wallet-20260927-101010.dat")],
         &[docs.clone()],
     );
     assert_eq!(known, vec![a.clone(), chosen.clone(), b.clone()]);
@@ -696,6 +705,16 @@ fn the_secrets_on_disk() {
     assert_eq!(s[1].folder.as_deref(), Some(app.join("phone").as_path()));
     assert_eq!(s[3].folder.as_deref(), Some(app.join("wallet").as_path()));
     assert_eq!(s[4].folder.as_deref(), Some(datadir.as_path()));
+    // A wallet the conf's walletdir= keeps elsewhere: the folder to close is that one, not the data folder.
+    let elsewhere = d.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("savings")).unwrap();
+    std::fs::write(elsewhere.join("savings/wallet.dat"), b"w").unwrap();
+    std::fs::write(datadir.join("freebank.conf"), format!("walletdir={}\n", elsewhere.display())).unwrap();
+    let s = secrets(&app, &datadir, &Conf::default());
+    let w = s.iter().find(|x| x.path == elsewhere.join("savings/wallet.dat")).expect("listed");
+    assert_eq!(w.folder.as_deref(), Some(elsewhere.as_path()));
+    let main = s.iter().find(|x| x.path == datadir.join("wallet.dat")).expect("listed");
+    assert_eq!(main.folder.as_deref(), Some(datadir.as_path()));
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -713,6 +732,9 @@ fn files_levels() {
     assert_eq!(c.level, Level::Warn);
     assert!(c.detail.starts_with("Every account on this computer can read /home/u/.freebank/.cookie"), "{}", c.detail);
     assert_eq!(c.fix, "In a terminal, run: chmod 700 '/home/u/.freebank'; chmod 600 '/x/key'");
+    // A quote in a path stays inside the quoting, so the pasted command does only what it says.
+    let quoted = files_check(&[(Secret { path: PathBuf::from("/x/it's; echo hi/key"), folder: None }, "your group")]);
+    assert_eq!(quoted.fix, "In a terminal, run: chmod 600 '/x/it'\\''s; echo hi/key'");
     let group = files_check(&exposed[1..]);
     assert!(group.detail.starts_with("Accounts in your group"));
 }
@@ -721,22 +743,27 @@ fn files_levels() {
 
 #[test]
 fn stack_levels() {
-    let ok = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[], &[]);
+    let ok = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[], &[], &[]);
     assert_eq!((ok.id, ok.level), ("stack", Level::Ok));
-    let remote = stack_check("127.0.0.1:18302", "100.64.0.20:50051", &[], &[]);
+    let remote = stack_check("127.0.0.1:18302", "100.64.0.20:50051", &[], &[], &[]);
     assert_eq!(remote.level, Level::Info);
     assert!(remote.detail.starts_with("The enforcer is at 100.64.0.20:50051."), "{}", remote.detail);
     assert!(remote.detail.contains("Its port belongs to the eCash side, not to FreeBank"), "{}", remote.detail);
     assert!(remote.fix.starts_with("Keep that port behind a firewall"));
     assert!(remote.detail.contains("must not be reachable by strangers"));
-    let both = stack_check("host.lan:18302", "[fd7a::1]:50051", &[], &[]);
+    let both = stack_check("host.lan:18302", "[fd7a::1]:50051", &[], &[], &[]);
     assert!(both.detail.contains("The eCash node is at host.lan:18302; The enforcer is at [fd7a::1]:50051. Their ports belong"));
     assert!(both.fix.starts_with("Keep those ports"));
-    let open = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[], &[addr("192.168.1.5:50051")]);
+    let open = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[], &[], &[addr("192.168.1.5:50051")]);
     assert_eq!(open.level, Level::Warn);
     assert!(open.detail.contains("the enforcer's gRPC port answers at 192.168.1.5:50051"));
     assert!(open.fix.contains("--serve-grpc-addr"));
-    let rest = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[addr("10.0.0.2:18302")], &[]);
+    let rest = stack_check("127.0.0.1:18302", "127.0.0.1:50051", &[], &[addr("10.0.0.2:18302")], &[]);
+    // Set at this computer's own network address: on this computer, so not "another computer".
+    let own: Vec<IpAddr> = vec!["192.168.1.5".parse().unwrap()];
+    let here = stack_check("127.0.0.1:18302", "192.168.1.5:50051", &own, &[], &[]);
+    assert_eq!(here.level, Level::Ok, "{}", here.detail);
+    assert!(on_this_computer("192.168.1.5", &own) && on_this_computer("[::1]", &own) && !on_this_computer("192.168.1.6", &own));
     assert!(rest.detail.contains("the eCash node's RPC port answers at 10.0.0.2:18302"));
 }
 
@@ -1325,9 +1352,14 @@ fn wallets_sharing_the_words_passphrase() {
     assert_eq!((c.id, c.level), ("same-pass", Level::Warn));
     assert_eq!(c.title, "A wallet shares your recovery words' passphrase");
     assert!(c.detail.starts_with("\"Old savings\" opens with the same passphrase as your recovery words"), "{}", c.detail);
+    assert!(c.fix.ends_with("That wallet keeps the old one, which then no longer opens your words."), "{}", c.fix);
     let c = same_pass_check(&["file-old".to_string(), "wallet.dat".to_string()], &labels, None).unwrap();
     assert!(c.detail.starts_with("\"Old savings\", your main wallet open with"), "{}", c.detail);
-    assert!(c.fix.starts_with("Choose each"), "{}", c.fix);
+    assert_eq!(
+        c.fix,
+        "Give your recovery words a new passphrase in Settings › Wallet › Change passphrase. Those wallets keep the old \
+         one, which then no longer opens your words."
+    );
     // A wallet forgotten since isn't called the main wallet, and isn't counted.
     let names = ["file-gone".to_string(), "file-old".to_string()];
     let c = same_pass_check(&names, &labels, Some("wallet.dat")).unwrap();
@@ -1357,4 +1389,16 @@ fn real_wallet_files_by_their_records() {
         assert_eq!(r.encrypted(), Some(want == "enc"), "{path}");
         assert!(r.hdchain, "{path}: the node's wallets are HD");
     }
+}
+
+/// A wallet's node name from its place: freebankd's wallets/<name>/ layout and a named file, never the main one.
+#[test]
+fn a_wallets_node_name_from_its_place() {
+    let d = Path::new("/h/.freebank");
+    assert_eq!(node_wallet_name(d, &d.join("wallets/savings/wallet.dat")).as_deref(), Some("savings"));
+    assert_eq!(node_wallet_name(d, &d.join("wallets/savings")).as_deref(), Some("savings"));
+    assert_eq!(node_wallet_name(d, &d.join("house")).as_deref(), Some("house"));
+    assert_eq!(node_wallet_name(d, &d.join("wallet.dat")), None);
+    assert_eq!(node_wallet_name(d, &d.join("wallets/wallet.dat")), None);
+    assert_eq!(node_wallet_name(d, Path::new("/mnt/w/savings")), None);
 }

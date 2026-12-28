@@ -248,11 +248,7 @@ pub async fn treasury(http: &reqwest::Client, enforcer: &str, conn: &Conn) -> Re
     }
     let v: Value = reply.json().await.map_err(|_| "The enforcer's answer can't be read.".to_string())?;
     let (txid, vout, value) = parse_ctip(&v)?.ok_or("FreeBank has no treasury output on eCash yet, so the app can't deposit.")?;
-    // include_mempool: a deposit waiting in the mempool shows this output as spent.
-    let out = conn.node().call_typed("gettxout", vec![json!(txid.to_string()), json!(vout), json!(true)]).await.map_err(say)?;
-    if out.is_null() {
-        return Err("A deposit is already waiting for the next eCash block. Try again after it.".into());
-    }
+    let out = treasury_out(conn, &txid, vout).await?;
     let node_value = sats_of(&out["value"]).ok_or("The eCash node's answer about the treasury can't be read.")?;
     let script = out["scriptPubKey"]["hex"]
         .as_str()
@@ -268,6 +264,24 @@ pub async fn treasury(http: &reqwest::Client, enforcer: &str, conn: &Conn) -> Re
         return Err("FreeBank's treasury output on eCash isn't the shape a deposit needs. Nothing was done.".into());
     }
     Ok(Ctip { outpoint: OutPoint { txid, vout }, value, script })
+}
+
+/// The treasury output as the eCash node has it, unspent even in its mempool. Spent there: a deposit is waiting. Not
+/// in its chain at all: it and the enforcer don't agree where the treasury is (one behind the other, or on another
+/// chain).
+pub async fn treasury_out(conn: &Conn, txid: &Txid, vout: u32) -> Result<Value, String> {
+    let node = conn.node();
+    let ask = |mempool: bool| node.call_typed("gettxout", vec![json!(txid.to_string()), json!(vout), json!(mempool)]);
+    let out = ask(true).await.map_err(say)?;
+    if !out.is_null() {
+        return Ok(out);
+    }
+    if ask(false).await.map_err(say)?.is_null() {
+        return Err("The eCash node doesn't show FreeBank's treasury where the enforcer says it is: one of them may still \
+                    be catching up, or they're on different chains. Try again once both are up to date."
+            .into());
+    }
+    Err("A deposit is already waiting for the next eCash block. Try again after it.".into())
 }
 
 /// The main wallet's confirmed coins, each checked against its key and its parent transaction.
@@ -341,7 +355,9 @@ pub fn credited_in(list: &Value, address: &str, sats: u64) -> bool {
     })
 }
 
-/// How long a failed deposit is still looked for among FreeBank's credits, in case FreeBank credits it after all.
+/// How long a failed deposit is still looked for among FreeBank's credits, in case FreeBank credits it after all: its
+/// txid can be changed by anyone who relays it (the treasury input carries no signature), so a deposit seen as
+/// conflicted may still be credited (security review L3).
 pub const FAILED_WATCH_SECS: u64 = 3 * 86_400;
 
 /// Whether `deposit_list` asks the FreeBank wallet if a deposit is credited: a sent one once it is in an eCash block,

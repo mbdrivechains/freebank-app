@@ -524,7 +524,7 @@
     busy = true;
     error = "";
     try {
-      const m = await withUnlock(() => walletSeed.moveCoins(), { what: "move your coins to your recovery words" });
+      const m = await withUnlock(() => walletSeed.moveCoins(), { what: "move your coins to your recovery words", main: true });
       moved = m;
       showReceipt({
         txid: m.txid,

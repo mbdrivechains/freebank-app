@@ -169,11 +169,12 @@ pub(crate) async fn must_spend(c: &Conn, app_dir: &Path, wallet_name: &str) -> O
     Some(common)
 }
 
-/// Whether payment `txid` shows: in the wallet, confirmed, or in the node's mempool.
+/// Whether payment `txid` is settled one way or the other: in the wallet, confirmed, or in the node's mempool; or
+/// conflicted (confirmations below 0: a payment spending one of its coins is in a block, so it can't go out).
 async fn shows(c: &Conn, wallet_name: &str, txid: &str) -> bool {
     match c.wallet(wallet_name).call_typed("gettransaction", vec![serde_json::json!(txid)]).await {
         Ok(t) => {
-            t["confirmations"].as_i64().unwrap_or(0) > 0
+            t["confirmations"].as_i64().unwrap_or(0) != 0
                 || c.node().call_typed("getmempoolentry", vec![serde_json::json!(txid)]).await.is_ok()
         }
         Err(_) => false,

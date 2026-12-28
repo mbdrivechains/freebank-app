@@ -30,6 +30,7 @@
   import StartGuide from "./components/StartGuide.svelte";
   import HouseDue from "./components/HouseDue.svelte";
   import WalletBanner from "./components/WalletBanner.svelte";
+  import MembersWaitBanner from "./components/MembersWaitBanner.svelte";
   import WalletSettings from "./components/WalletSettings.svelte";
   import { holdAddresses } from "./lib/walletSeed";
   import { checkForUpdate, downStatus, node, update, versions, type NodeStatus, type Obliterated, type Removed } from "./lib/node";
@@ -749,6 +750,7 @@
       </div>
 
       <WalletBanner />
+      {#if !isPWA}<MembersWaitBanner />{/if}
       {#if $network.faucet && !isPWA}<StartGuide />{/if}
       {#if !isPWA}<button class="link-btn ways-open" on:click={() => waysOpen.set("")} data-testid="ways-open">Ways to use FreeBank ›</button>{/if}
       <HomeTransactions {transactions} {balance} needCoins={needCoins} on:changed={() => refresh()} />

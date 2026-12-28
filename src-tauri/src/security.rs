@@ -70,7 +70,6 @@ pub const RPC_ALLOWED: &[&str] = &[
     // (signnetting) goes through house.rs's netting_sign, which checks the round's stage first.
     "createnetting",
     "joinnetting",
-    "fundnetting",
     "decodenetting",
     // The Deposit panel (a new deposit address; it can't move coins) and the balance card's
     // pending line.
@@ -250,12 +249,25 @@ impl Conf {
 }
 
 /// Core's InterpretBool: empty is true, else the leading number is.
+/// As the node (0.16) reads a yes or no: empty is yes, else atoi(v) != 0, which skips leading spaces, takes one sign,
+/// then the digits up to the first that isn't ("+1" and "1-" are yes, "-0" and "x1" are no).
 fn conf_bool(v: &str) -> bool {
     if v.is_empty() {
         return true;
     }
-    let digits: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-    digits.parse::<i64>().map(|n| n != 0).unwrap_or(false)
+    let t = v.trim_start();
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    t.chars().take_while(|c| c.is_ascii_digit()).any(|c| c != '0')
+}
+
+/// A wallet's name to the node, from its path in the data folder: "savings" for wallets/savings/wallet.dat or
+/// wallets/savings (the layout freebankd makes), or for a named file at the top; None for the main wallet.dat or a
+/// wallet elsewhere.
+fn node_wallet_name(datadir: &Path, w: &Path) -> Option<String> {
+    let rel = w.strip_prefix(datadir.join("wallets")).or_else(|_| w.strip_prefix(datadir)).ok()?;
+    let rel = if rel.file_name().is_some_and(|f| f == "wallet.dat") { rel.parent()? } else { rel };
+    let name = rel.to_string_lossy().into_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 pub fn parse_conf(text: &str) -> Conf {
@@ -300,6 +312,12 @@ pub fn host_part(s: &str) -> &str {
 }
 
 /// Is `host` this computer's loopback (127.0.0.0/8, ::1, localhost)?
+/// The host is this computer: loopback, or one of its own network addresses (`own`, from network_addresses).
+pub fn on_this_computer(host: &str, own: &[IpAddr]) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    is_loopback_host(h) || h.parse::<IpAddr>().is_ok_and(|ip| own.contains(&ip))
+}
+
 pub fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().trim_start_matches('[').trim_end_matches(']');
     if h.eq_ignore_ascii_case("localhost") {
@@ -754,6 +772,11 @@ pub fn backups_in(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// `p` quoted for a POSIX shell, to paste into a terminal: in single quotes, each ' written as '\''.
+fn shell_quoted(p: &Path) -> String {
+    format!("'{}'", p.display().to_string().replace('\'', "'\\''"))
+}
+
 /// Every backup the app knows it made that still exists, once each: listed in backups.json, or found
 /// by name in the folders backups go to. (Obliterate's "Back up wallet" and Settings' backup both save
 /// there, through node/obliterate.rs's backup_wallet.)
@@ -762,7 +785,8 @@ pub fn known_backups(recorded: &[PathBuf], folders: &[PathBuf]) -> Vec<PathBuf> 
     let mut seen = std::collections::HashSet::new();
     let scanned: Vec<PathBuf> = folders.iter().flat_map(|f| backups_in(f)).collect();
     for p in recorded.iter().chain(scanned.iter()) {
-        if !p.is_file() {
+        // A file itself, never a link to one (as backups_in and identical_copy have it).
+        if !p.symlink_metadata().is_ok_and(|m| m.is_file()) {
             continue;
         }
         let key = p.canonicalize().unwrap_or_else(|_| p.clone());
@@ -885,9 +909,9 @@ pub fn same_pass_check(names: &[String], labels: &[crate::wallets::ExtraWallet],
             if one { "it" } else { "one" },
         ),
         format!(
-            "Choose {} at the top of the window, then give it a passphrase of its own in Settings › Wallet › Change \
-             passphrase.",
-            if one { "it" } else { "each" }
+            "Give your recovery words a new passphrase in Settings › Wallet › Change passphrase. {} the old one, which \
+             then no longer opens your words.",
+            if one { "That wallet keeps" } else { "Those wallets keep" }
         ),
     ))
 }
@@ -1416,7 +1440,16 @@ pub fn secrets(app_dir: &Path, datadir: &Path, conf: &Conf) -> Vec<Secret> {
         if conf.rpc_login {
             out.push(Secret { path: datadir.join("freebank.conf"), folder: d.clone() });
         }
-        out.extend(node::wallet_files(datadir).into_iter().map(|path| Secret { path, folder: d.clone() }));
+        // A wallet in the data folder is closed off with it; one in a walletdir= elsewhere, with that folder.
+        let walletdir = node::conf_walletdir(datadir);
+        out.extend(node::wallet_files(datadir).into_iter().map(|path| {
+            let folder = if path.starts_with(datadir) {
+                datadir.to_path_buf()
+            } else {
+                walletdir.clone().filter(|w| path.starts_with(w)).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_else(|| datadir.to_path_buf())
+            };
+            Secret { path, folder: Some(folder) }
+        }));
     }
     out
 }
@@ -1438,8 +1471,8 @@ pub fn files_check(exposed: &[(Secret, &'static str)]) -> Check {
     let mut fixes: Vec<String> = Vec::new();
     for (s, _) in exposed {
         let cmd = match &s.folder {
-            Some(f) => format!("chmod 700 '{}'", f.display()),
-            None => format!("chmod 600 '{}'", s.path.display()),
+            Some(f) => format!("chmod 700 {}", shell_quoted(f)),
+            None => format!("chmod 600 {}", shell_quoted(&s.path)),
         };
         if !fixes.contains(&cmd) {
             fixes.push(cmd);
@@ -1464,11 +1497,12 @@ pub fn files_check(exposed: &[(Secret, &'static str)]) -> Check {
 /// reaches them. On another computer: an info line. On this one but answering on a network
 /// address as well: a warning, since the enforcer's wallet and the eCash node's RPC must not be
 /// reachable by strangers. They are the stack's, not the app's, so the fix is theirs.
-pub fn stack_check(rest: &str, enforcer: &str, rest_open: &[SocketAddr], enforcer_open: &[SocketAddr]) -> Check {
+/// `own`: this computer's network addresses; the eCash side set at one of them runs here, not on another computer.
+pub fn stack_check(rest: &str, enforcer: &str, own: &[IpAddr], rest_open: &[SocketAddr], enforcer_open: &[SocketAddr]) -> Check {
     const ID: &str = "stack";
     let remote: Vec<String> = [("The eCash node", rest), ("The enforcer", enforcer)]
         .iter()
-        .filter(|(_, a)| !is_loopback_host(host_part(a)))
+        .filter(|(_, a)| !on_this_computer(host_part(a), own))
         .map(|(n, a)| format!("{} is at {}", n, a))
         .collect();
     if !enforcer_open.is_empty() || !rest_open.is_empty() {
@@ -1637,7 +1671,7 @@ pub async fn run_checks(
     // node's port when they are on this computer (elsewhere, they aren't ours to probe).
     let addrs = network_addresses();
     let wait = Duration::from_millis(600);
-    let local_port = |e: &str| if is_loopback_host(host_part(e)) { port_of(e).unwrap_or(0) } else { 0 };
+    let local_port = |e: &str| if on_this_computer(host_part(e), &addrs) { port_of(e).unwrap_or(0) } else { 0 };
     let (rpc_open, enforcer_open, rest_open) = tokio::join!(
         answering(&addrs, s.rpc_port, wait),
         answering(&addrs, local_port(&s.enforcer), wait),
@@ -1665,7 +1699,8 @@ pub async fn run_checks(
         for w in crate::node::wallet_files(&datadir).into_iter().skip(1) {
             let label = crate::node::obliterate::wallet_label(&datadir, &w);
             if matches!(wallet_file_cached(&w), Ok(WalletFile::Unencrypted)) {
-                let listed = extra.iter().find(|e| e.name == label);
+                let name = node_wallet_name(&datadir, &w);
+                let listed = extra.iter().find(|e| e.name == label || name.as_deref() == Some(e.name.as_str()));
                 let shown = listed.map_or_else(|| label.clone(), |e| e.label.clone());
                 plain_wallets.push((label.clone(), shown, listed.is_some()));
             }
@@ -1721,7 +1756,7 @@ pub async fn run_checks(
         backups_check(&scanned, &scanned_asides),
         signature_check(mgr, s.installed_tag.as_deref()),
         files_check(&exposed),
-        stack_check(&s.rest, &s.enforcer, &rest_open, &enforcer_open),
+        stack_check(&s.rest, &s.enforcer, &addrs, &rest_open, &enforcer_open),
     ];
     let rec = crate::recovery::Record::load(&mgr.app_dir);
     let asides: Vec<PathBuf> = match rec.wallet_key_at {

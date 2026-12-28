@@ -154,6 +154,8 @@ export interface ChangerQuote {
   payout_to: string;
   expires: number;
   blocks_left: number;
+  /** "In": the eCash payment's own fee, funded with the quote and the one it pays (null for "out"). */
+  ecash_fee: number | null;
 }
 
 export interface ChangerOrder {

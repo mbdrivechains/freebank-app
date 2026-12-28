@@ -269,6 +269,23 @@ pub struct Sweep {
 /// The move: the coins (largest first) to `to`, at `rate` sat/vB, with eCash's replay stamp. Coins worth less than
 /// their own input's fee are left out (they'd lower what arrives, and dust sent to a wallet is a way to trace it); then
 /// as many of the rest as one payment takes, up to MAX_COINS and FreeBank's largest fee.
+/// What the eCash node's answer to a move (`txid`) means: taken; refused, so nothing went out; or anything else (no
+/// answer, a dropped connection, a strange one), when it may have gone out all the same.
+pub fn move_answer(r: Result<serde_json::Value, crate::rpc::RpcError>, txid: &str) -> Result<String, String> {
+    const MAYBE: &str =
+        "The eCash node didn't say it took the payment, so it may have gone out. Look under Payments before trying again.";
+    match r {
+        Ok(v) if v.as_str() == Some(txid) => Ok(txid.to_string()),
+        Err(e) if e.did_nothing() => Err(format!("The eCash node didn't take the payment: {}", e)),
+        _ => Err(MAYBE.into()),
+    }
+}
+
+/// A prepared move pays only the address of `acct` at `place` (branch, index), in its one output.
+pub fn pays_only(tx: &bitcoin::Transaction, acct: &AccountPub, place: (u32, u32)) -> bool {
+    acct.script(place.0, place.1).is_ok_and(|s| tx.output.len() == 1 && tx.output[0].script_pubkey == s)
+}
+
 pub fn sweep(coins: &[Coin], to: ScriptBuf, rate: f64) -> Result<Sweep, String> {
     let rate = rate.max(1.0);
     let worth: Vec<&Coin> = coins.iter().filter(|c| c.value as f64 > INPUT_VSIZE * rate).collect();

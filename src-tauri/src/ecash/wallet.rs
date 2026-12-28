@@ -80,6 +80,33 @@ pub fn bids_key_path(app_dir: &Path) -> PathBuf {
     app_dir.join("wallet").join("ecash-bids.key")
 }
 
+/// Beside the bidding key file while its warning stands: the file was found readable by other users of this computer,
+/// and nobody has yet pressed "I've read this" under the warning.
+pub fn key_warning_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("wallet").join("ecash-bids.key.was-readable")
+}
+
+/// The bidding key file's warning, while it stands: shown in the Bidding card whether bidding is on or off, and what
+/// Turn on says instead of turning it on.
+pub fn key_warning(app_dir: &Path) -> Option<String> {
+    key_warning_path(app_dir).exists().then(|| {
+        format!(
+            "The bidding wallet's key file ({}) could be read by other users of this computer; FreeBank has made it \
+             private again. If someone else uses this computer, move the bidding wallet's eCash back and keep bidding \
+             off: its key may have been copied.",
+            bids_key_path(app_dir).display()
+        )
+    })
+}
+
+/// "I've read this": the warning goes, and bidding may be turned on again.
+pub fn key_warning_read(app_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(key_warning_path(app_dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 pub fn read_record(app_dir: &Path) -> Option<Record> {
     serde_json::from_slice(&std::fs::read(record_path(app_dir)).ok()?).ok()
 }
@@ -91,6 +118,78 @@ pub fn write_record(app_dir: &Path, r: &Record) -> Result<(), String> {
     }
     // Owner-only (re-review L-F): it names every address of both wallets.
     write_private(&p, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?)
+}
+
+/// What the eCash tab and every refusal of an address say while the record's mismatch mark stands.
+pub const MISMATCH: &str = "Your eCash wallet's record doesn't match your recovery words, so FreeBank won't give out its \
+     addresses. Set it up again in the eCash tab.";
+
+/// The mark kept once the record was found not to be the words' own on a passphrase path (a payment, a deposit, the
+/// private keys, a changer payment, a Bring in): while it stands the eCash tab asks to set up again, and no address of
+/// the record's is given out (new_address_placed). Setting up again (keep_record) takes it away.
+pub fn mismatch_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("wallet").join("ecash-mismatch")
+}
+
+pub fn mismatched(app_dir: &Path) -> bool {
+    mismatch_path(app_dir).exists()
+}
+
+/// Whether the record's two accounts are the ones the words give (`root`, opened with the passphrase); when not, the
+/// mark is set.
+pub fn record_is_words(app_dir: &Path, r: &Record, root: &super::keys::Root, chain: Chain) -> Result<bool, String> {
+    let mut same = true;
+    for a in [Account::Main, Account::Bids] {
+        let words = root.account(chain, a)?.public.clone();
+        same = same && r.public(a).is_ok_and(|p| p == words);
+    }
+    if !same {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if let Some(d) = mismatch_path(app_dir).parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        write_private(&mismatch_path(app_dir), at.to_string().as_bytes())?;
+    }
+    Ok(same)
+}
+
+/// Set-up's record. One it replaces that isn't the same is set aside first as `ecash.json.mismatch-<unix ms>`, to see
+/// what was in it (it holds no private keys: the two newest such copies are kept); then the mismatch mark goes.
+pub fn keep_record(app_dir: &Path, r: &Record) -> Result<(), String> {
+    let p = record_path(app_dir);
+    if let Ok(old) = std::fs::read(&p) {
+        if serde_json::from_slice::<Record>(&old).ok().as_ref() != Some(r) {
+            set_aside(&p, &old)?;
+        }
+    }
+    write_record(app_dir, r)?;
+    match std::fs::remove_file(mismatch_path(app_dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn set_aside(p: &Path, bytes: &[u8]) -> Result<(), String> {
+    const PREFIX: &str = "ecash.json.mismatch-";
+    let dir = p.parent().ok_or("The eCash record has no folder.")?;
+    let mut ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    while dir.join(format!("{PREFIX}{ms}")).exists() {
+        ms += 1;
+    }
+    write_private(&dir.join(format!("{PREFIX}{ms}")), bytes)?;
+    let mut copies: Vec<(u128, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let at = e.file_name().to_str()?.strip_prefix(PREFIX)?.parse().ok()?;
+            Some((at, e.path()))
+        })
+        .collect();
+    copies.sort();
+    for (_, old) in copies.iter().rev().skip(2) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 /// Write `bytes` to `p` owner-only, as the seed file is (seed::write_private): a new file beside it, flushed to disk,
@@ -121,15 +220,23 @@ pub fn read_bids_key(app_dir: &Path, r: &Record) -> Result<AccountKey, String> {
             return Err(format!("The bidding wallet's key file ({}) belongs to another user: FreeBank won't use it.", p.display()));
         }
         if meta.mode() & 0o077 != 0 {
-            // Made private again, and said once: the key comes from the words, so a new setup would give the same one.
+            // Made private again, bidding off at once, and the warning kept until it is read (key_warning): the key
+            // comes from the words, so a new setup would give the same one. The key is still used to move the
+            // bidding wallet's eCash back.
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-            return Err(format!(
-                "The bidding wallet's key file ({}) could be read by other users of this computer; FreeBank has made it \
-                 private again. If someone else uses this computer, move the bidding wallet's eCash back and keep bidding \
-                 off: its key may have been copied.",
-                p.display()
+            let was_on = super::bmm::RUNNER.stop();
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let kept = write_private(&key_warning_path(app_dir), at.to_string().as_bytes());
+            crate::activity::note(&format!(
+                "bmm: {}the bidding wallet's key file could be read by other users of this computer, so its key may \
+                 have been copied. FreeBank made the file private again; bidding stays off until you've read the warning \
+                 in the Bidding card.",
+                if was_on { "bidding turned off: " } else { "" }
             ));
+            if let Err(e) = kept {
+                return Err(format!("{} ({e})", key_warning(app_dir).unwrap_or_else(|| p.display().to_string())));
+            }
         }
     }
     #[cfg(not(unix))]
@@ -288,11 +395,31 @@ pub async fn place_of(conn: &Conn, name: &str, acct: &AccountPub, address: &str)
 
 /// A new receive address (branch 0) of the wallet, checked.
 pub async fn new_address(conn: &Conn, name: &str, acct: &AccountPub) -> Result<String, String> {
+    Ok(new_address_placed(conn, name, acct).await?.0)
+}
+
+/// The same, with its place in the account.
+pub async fn new_address_placed(conn: &Conn, name: &str, acct: &AccountPub) -> Result<(String, (u32, u32)), String> {
+    if conn.app_dir.as_deref().is_some_and(mismatched) {
+        return Err(MISMATCH.into());
+    }
     let v = conn.wallet(name).call_typed("getnewaddress", vec![json!(""), json!("bech32")]).await.map_err(say)?;
     let a = v.as_str().ok_or("The eCash wallet gave no address.")?.to_string();
     match place_of(conn, name, acct, &a).await? {
-        (0, _) => Ok(a),
+        (0, i) => {
+            within_reach(conn, acct, (0, i))?;
+            Ok((a, (0, i)))
+        }
         _ => Err("The eCash node gave an address that isn't this wallet's. Nothing was done.".into()),
+    }
+}
+
+/// A new address of the node's at `place` is no further past the ones this wallet has taken than a restore looks
+/// (reach.rs), when the app's folder is known.
+fn within_reach(conn: &Conn, acct: &AccountPub, place: (u32, u32)) -> Result<(), String> {
+    match &conn.app_dir {
+        Some(d) => super::reach::take(d, acct, place),
+        None => Ok(()),
     }
 }
 
@@ -301,7 +428,10 @@ pub async fn change_address(conn: &Conn, name: &str, acct: &AccountPub) -> Resul
     let v = conn.wallet(name).call_typed("getrawchangeaddress", vec![json!("bech32")]).await.map_err(say)?;
     let a = v.as_str().ok_or("The eCash wallet gave no change address.")?.to_string();
     match place_of(conn, name, acct, &a).await? {
-        (1, i) => Ok((a, (1, i))),
+        (1, i) => {
+            within_reach(conn, acct, (1, i))?;
+            Ok((a, (1, i)))
+        }
         _ => Err("The eCash node gave a change address that isn't this wallet's. Nothing was done.".into()),
     }
 }
@@ -488,9 +618,29 @@ impl SendFail {
     }
 }
 
-/// Check the quote's PSBT, sign it here with `key`, and send it with a fee-rate ceiling just above its own.
-/// `must_spend_one_of`: the coins of an earlier payment that may have gone out; this one must spend one of them, so
-/// only one of the two can confirm.
+/// When a coin a prepared payment spends has been spent since: by a bid, another payment, or anything else.
+pub const SPENT: &str = "A coin this payment spends has been spent since it was prepared, so nothing was sent. Prepare it again.";
+
+/// Every coin `tx` spends still unspent, as the eCash node sees it with its mempool: a payment is prepared minutes
+/// before it is signed, and its coins aren't locked meanwhile. No answer about a coin stops it too.
+pub async fn coins_unspent(conn: &Conn, tx: &bitcoin::Transaction) -> Result<(), String> {
+    for i in &tx.input {
+        let o = i.previous_output;
+        let out = conn
+            .node()
+            .call_typed("gettxout", vec![json!(o.txid.to_string()), json!(o.vout), json!(true)])
+            .await
+            .map_err(|e| format!("The eCash node: {}", say(e)))?;
+        if out.is_null() {
+            return Err(SPENT.into());
+        }
+    }
+    Ok(())
+}
+
+/// Check the quote's PSBT and that its coins are still unspent, sign it here with `key`, and send it with a fee-rate
+/// ceiling just above its own. `must_spend_one_of`: the coins of an earlier payment that may have gone out; this one
+/// must spend one of them, so only one of the two can confirm.
 pub async fn sign_and_send(
     conn: &Conn,
     q: &Quote,
@@ -500,6 +650,7 @@ pub async fn sign_and_send(
     let to = conn.script_of(&q.address).map_err(SendFail::before)?;
     let checked =
         sign::check(&q.psbt, &key.public, &q.expect(to)).map_err(SendFail::before)?;
+    super::reach::take_change(conn.app_dir.as_deref(), &key.public, &checked).map_err(SendFail::before)?;
     let inputs: Vec<bitcoin::OutPoint> = checked.tx.input.iter().map(|i| i.previous_output).collect();
     if let Some(earlier) = must_spend_one_of {
         if !inputs.iter().any(|i| earlier.contains(i)) {
@@ -510,6 +661,7 @@ pub async fn sign_and_send(
             ));
         }
     }
+    coins_unspent(conn, &checked.tx).await.map_err(SendFail::before)?;
     let txid = checked.tx.compute_txid().to_string();
     let hex = sign::sign(checked.tx, &checked.spends, key).map_err(SendFail::before)?;
     let ceiling = sign::max_fee_rate(&hex, checked.fee).map_err(SendFail::before)?;

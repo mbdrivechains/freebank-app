@@ -475,3 +475,62 @@ async fn a_move_without_fee_money_stops_after_a_few_top_ups() {
     assert_eq!(h.rpc.sends().len(), real::MOVE_TOPUPS as usize, "three top-ups to the member address");
     assert!(h.rpc.params_of(&format!("{wallet}/transfernote")).is_empty());
 }
+
+/// The day's cap on member fees and fee floats: counted as each goes, given back when nothing went, and freed a day on.
+#[tokio::test]
+async fn the_days_member_fees_and_floats_are_capped() {
+    let h = harness(None);
+    let a = h.phone.float_reserve(real::FLOAT_DAY_CAP - 100).unwrap();
+    assert!(h.phone.float_reserve(100).is_ok(), "up to the cap");
+    assert_eq!(h.phone.float_reserve(1), Err(Some(a + DAY_SECS)), "past it: when the oldest frees");
+    h.phone.float_release(a, real::FLOAT_DAY_CAP - 100);
+    let b = h.phone.float_reserve(1_000_000).unwrap();
+    h.later(DAY_SECS + 1);
+    assert!(h.phone.float_reserve(real::FLOAT_DAY_CAP).is_ok(), "a day on, the earlier counts are gone");
+    let _ = b;
+    // A count that can't be saved isn't made, so a restart can't forget it.
+    h.later(DAY_SECS + 1);
+    use std::os::unix::fs::PermissionsExt;
+    let phone_dir = h.dir.join("phone");
+    std::fs::set_permissions(&phone_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = h.phone.float_reserve(1);
+    std::fs::set_permissions(&phone_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused, Err(None));
+    assert!(h.phone.float_reserve(real::FLOAT_DAY_CAP).is_ok(), "nothing was counted");
+}
+
+/// Past the day's cap, a join waits (said on its card, once in Activity, and on Home) and pays nothing; it goes on
+/// once there's room.
+#[tokio::test]
+async fn a_join_waits_once_the_days_member_fees_and_floats_are_paid() {
+    let mut h = harness(None);
+    h.rpc.hosting.store(true, Ordering::SeqCst);
+    h.rpc.encrypt(PASS);
+    h.phone.phone_send_on(pass(PASS).unwrap()).await.unwrap();
+    let join = (real::MEMBER_FEE * 1e8).round() as u64 + (real::FEE_FLOAT * 1e8).round() as u64;
+    let filler = real::FLOAT_DAY_CAP - join + 1;
+    let at = h.phone.float_reserve(filler).unwrap();
+    h.phone.hosted.lock().unwrap().phones.push(real::HostedPhone {
+        id: "w1".into(),
+        name: "Shop".into(),
+        house: 5,
+        wallet: "hosted-w1".into(),
+        step: Step::Joining,
+        member: Some("Xmember1".into()),
+        ..Default::default()
+    });
+    assert_eq!(h.phone.float_wait(), None, "nothing waits yet");
+    let task = tokio::spawn(h.phone.clone().join("w1".into()));
+    until(&h, "the join to wait", |h| h.phone.hosted_get("w1").unwrap().why.as_deref() == Some(real::WHY_FLOAT_CAP)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let joined = |h: &H| h.rpc.members.lock().unwrap().iter().any(|(a, _)| a == "Xmember1");
+    assert!(!joined(&h), "nothing paid past the cap");
+    assert_eq!(h.phone.float_wait(), Some(at + DAY_SECS), "Home says until when");
+    // Room again (here the filler is given back): the join goes, and counts.
+    h.phone.float_release(at, filler);
+    until(&h, "the join to go", joined).await;
+    until(&h, "the wait to clear", |h| h.phone.hosted_get("w1").unwrap().why.is_none()).await;
+    assert_eq!(h.phone.float_wait(), None, "Home's line goes");
+    assert!(h.phone.float_reserve(real::FLOAT_DAY_CAP - join + 1).is_err(), "the join counted");
+    task.abort();
+}

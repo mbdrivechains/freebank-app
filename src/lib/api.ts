@@ -350,8 +350,8 @@ export const api = {
   // ---- The wallet's lock (v0.2.0: the passphrase is required; lib/wallet.ts withUnlock) ----
 
   /** Encrypted or not, and until when it is unlocked */
-  async walletStatus(): Promise<WalletStatus> {
-    if (isTauri) return tauriInvoke('wallet_status') as Promise<WalletStatus>;
+  async walletStatus(main = false): Promise<WalletStatus> {
+    if (isTauri) return tauriInvoke('wallet_status', main ? { main } : undefined) as Promise<WalletStatus>;
     const info = (await rpcCall('getwalletinfo')) as { unlocked_until?: number };
     return info.unlocked_until === undefined
       ? { encrypted: false, unlocked_until: 0 }
@@ -359,16 +359,16 @@ export const api = {
   },
 
   /** Unlock for `seconds` (clamped to 1..300). A wrong passphrase rejects with "RPC error -14: …". */
-  async walletUnlock(passphrase: string, seconds: number): Promise<WalletStatus> {
-    if (isTauri) return tauriInvoke('wallet_unlock', { passphrase, seconds: Math.round(seconds) }) as Promise<WalletStatus>;
+  async walletUnlock(passphrase: string, seconds: number, main = false): Promise<WalletStatus> {
+    if (isTauri) return tauriInvoke('wallet_unlock', { passphrase, seconds: Math.round(seconds), ...(main ? { main } : {}) }) as Promise<WalletStatus>;
     if (!passphrase) throw new Error('Please enter your wallet passphrase.');
     await rpcCall('walletpassphrase', [passphrase, Math.min(300, Math.max(1, Math.round(seconds)))]);
     return api.walletStatus();
   },
 
   /** Lock now (nothing to do for a wallet without a passphrase) */
-  async walletLock(): Promise<WalletStatus> {
-    if (isTauri) return tauriInvoke('wallet_lock') as Promise<WalletStatus>;
+  async walletLock(main = false): Promise<WalletStatus> {
+    if (isTauri) return tauriInvoke('wallet_lock', main ? { main } : undefined) as Promise<WalletStatus>;
     await rpcCall('walletlock').catch((e) => {
       if (!/RPC error -15:/.test(String(e))) throw e;
     });
@@ -545,9 +545,10 @@ export const api = {
     return fbCall('joinnetting', [ownId, round, fee]) as Promise<NettingAnswer>;
   },
 
-  /** Once everyone has joined: the coins paying this house's net debt at par (nothing, if it owes nothing). */
+  /** Once everyone has joined: the coins paying this house's net debt at par (nothing, if it owes nothing). With
+   *  "Approve sends on my phone" on, a phone approves first whenever the house pays something. */
   async fundNetting(ownId: number, round: string): Promise<NettingAnswer> {
-    return fbCall('fundnetting', [ownId, round]) as Promise<NettingAnswer>;
+    return tauriInvoke('netting_fund', { house: ownId, round }) as Promise<NettingAnswer>;
   },
 
   /** Once everyone has funded: sign for this house, agreeing to every bundle, net and payment; the last one sends. */

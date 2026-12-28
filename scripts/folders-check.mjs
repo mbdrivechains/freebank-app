@@ -128,7 +128,7 @@ check("another node's chain data is never offered the move", () => {
   named(branch, "holds another node's chain data, so FreeBank won't move it. Choose another data folder under Advanced.");
   assert.match(branch, /mk\(\s*"node",\s*format!\([\s\S]*?\),\s*None,\s*\)/, "its words, and no place to move it to");
   // The install refuses it, whatever the screen sent; the move's rule never takes it.
-  assert.match(rsFn(install, "async fn install("), /if dd\.kind == "node" \|\| \(dd\.kind == "other" && !move_aside\) \{\s*return Err\(dd\.message\);/);
+  assert.match(rsFn(install, "async fn install_release("), /if dd\.kind == "node" \|\| \(dd\.kind == "other" && !move_aside\) \{\s*return Err\(dd\.message\);/);
   assert.doesNotMatch(rsFn(install, "fn moves_aside("), /"node"/);
   // The screen: no checkbox (that is only for "other"), the button disabled with its words, said once.
   assert.match(setup, /\$: installBlocked =\s*datadir\?\.kind === "node"\s*\? datadir\.message/, "first, whatever else is open");
@@ -173,13 +173,13 @@ check("Setup lists installStages and marks the stage the backend is in", () => {
 });
 
 check("the backend moves the folder in the aside stage, and says so from the start", () => {
-  const f = rsFn(install, "async fn install(");
+  const f = rsFn(install, "async fn install_release(");
   assert.match(f, /let aside = moves_aside\(&dd, move_aside\);/);
   assert.match(f, /s\.stage = "release"\.into\(\);\s*s\.aside = aside;/, "set with the first stage");
   const stage = f.indexOf(`s.stage = if aside { "aside" } else { "config" }.into();`);
   const settle = f.indexOf("settle_datadir(&d, &dd, &created, move_aside)");
   const config = f.indexOf(`s.stage = "config".into();\n        s.moved_to = moved.clone();`);
-  const write = f.indexOf("std::fs::create_dir_all(&datadir)");
+  const write = f.indexOf("configure(&mut s2, &settings.datadir, creates_datadir, moved, tag_name, &tag)?;");
   assert.ok(stage > 0 && stage < settle && settle < config && config < write, "aside, the move, then config for the rest");
   assert.match(rsFn(install, "fn settle_datadir_with("), /if !moves_aside\(seen, move_aside\) \{\s*return Ok\(None\);/);
   assert.match(
@@ -200,7 +200,7 @@ check("the move goes where the card's \"Move to\" said, while that name is free"
   assert.match(install, /let result = install\(&mgr, &tag_name, move_aside, away\)\.await;/);
   // Used only if it is a name setup gives this folder (beside it, <name>.old-<stamp>): the screen can't send it
   // anywhere else.
-  const f = rsFn(install, "async fn install(");
+  const f = rsFn(install, "async fn install_release(");
   const shown = f.indexOf("if let Some(a) = shown.filter(|a| detect::is_away_name(&datadir, a)) {");
   assert.ok(shown > 0 && shown < f.indexOf("settle_datadir(&d, &dd, &created, move_aside)"), "before the move");
   assert.match(f.slice(shown), /^[^\n]*\n\s*dd\.away = Some\(a\);/);
@@ -218,7 +218,7 @@ check("the move goes where the card's \"Move to\" said, while that name is free"
 check("the step says where the folder went", () => {
   assert.match(install, /\/\/\/ Where the folder went once moved[^\n]*\n    pub moved_to: Option<String>,/);
   assert.match(nodeTs, /\n  moved_to: string \| null;\n/);
-  assert.match(rsFn(install, "async fn install("), /s\.stage = "config"\.into\(\);\s*s\.moved_to = moved\.clone\(\);/);
+  assert.match(rsFn(install, "async fn install_release("), /s\.stage = "config"\.into\(\);\s*s\.moved_to = moved\.clone\(\);/);
   assert.match(
     setup,
     /\{#if id === "aside" && state === "done" && install\?\.moved_to\}\s*(<!--[^>]*-->\s*)?<span class="stage-note">Moved to <PathText path=\{install\.moved_to\} \/><\/span>\s*\{\/if\}/
@@ -226,10 +226,10 @@ check("the step says where the folder went", () => {
 });
 
 check("the moved name reads as a date and time, every reader of moved names takes it, and no tidy deletes keys", () => {
-  assert.match(
-    rsFn(detect, "pub(crate) fn away_path("),
-    /let base = format!\("\{\}\.old-\{\}", datadir\.to_string_lossy\(\), crate::recovery::stamp\(\)\);/
-  );
+  const away = rsFn(detect, "pub(crate) fn away_path(");
+  assert.match(away, /let stamp = crate::recovery::stamp\(\);/);
+  // Beside the folder by its name, a path written with a slash at the end too.
+  assert.match(away, /let mut away = name\.to_os_string\(\);\s*away\.push\(format!\("\.old-\{\}", stamp\)\);\s*datadir\.with_file_name\(away\)/);
   assert.match(rsFn(recovery, "pub(crate) fn stamp("), /"\{:04\}\{:02\}\{:02\}-\{:02\}\{:02\}\{:02\}"/, "YYYYMMDD-HHMMSS");
   assert.match(restart, /real\.join\(format!\("old-chain-\{\}", crate::recovery::stamp\(\)\)\)/);
   // A restore's folder for the wallet it replaced, beside the data folder, is named the same way.
@@ -289,14 +289,20 @@ check("setup waits for Install after Remove FreeBank and after a save under Adva
   assert.match(nodeMod, /\n    pub install_waits: bool,\n/);
   assert.match(nodeMod.slice(nodeMod.indexOf("pub fn on(n: &crate::network::Network) -> Self {")), /^[^]*?install_waits: false,\n        \}\n    \}/);
   assert.match(nodeMod, /pub fn record_install\(&mut self, tag: &str\) \{\s*self\.installed_tag = Some\(tag\.to_owned\(\)\);\s*self\.install_waits = false;\s*\}/);
-  assert.doesNotMatch(install, /installed_tag = Some\(/, "every install through record_install");
-  assert.equal(install.split(".record_install(&tag);").length - 1, 2, "the install and the update");
-  const remove = rsFn(processRs, "pub async fn remove_programs(");
+  // Cleared by every install (configure); an update changes only the release, so a folder saved since still waits
+  // for its card, and the update doesn't start the node there.
+  assert.match(rsFn(install, "fn configure("), /\n    s\.record_install\(tag\);\n/);
+  assert.equal(install.split(".record_install(").length - 1, 1, "only the install's");
+  const upd = rsFn(install, "async fn update_to(");
+  assert.match(upd, /s\.installed_tag = Some\(tag\.clone\(\)\);\s*let waits = s\.install_waits;\s*mgr\.save_settings\(s\)\.await\?;/);
+  assert.match(upd, /if \(running \|\| crate::network::below_min\(net, old\)\) && !waits \{\s*super::process::start\(mgr\)\.await\?;/);
+  assert.equal(install.split("installed_tag = Some(").length - 1, 1, "the update's alone");
+  const remove = rsFn(processRs, "async fn remove_programs_with(");
   const set = remove.indexOf("s.install_waits = true;");
   assert.ok(set > remove.indexOf("s.installed_tag = None;") && set < remove.indexOf("mgr.save_settings(s.clone()).await?;"), "saved with the removal");
   assert.match(commands, /pub async fn setup_save\(mgr: State<'_, Mgr>, input: SettingsInput\) -> Result<Settings, String> \{\s*save_setup\(&mgr, input, crate::network::current\(\)\)\.await\s*\}/);
   const save = rsFn(commands, "pub(crate) async fn save_setup(");
-  const waits = save.indexOf("if s.installed_tag.is_none() || fitted != s.datadir {");
+  const waits = save.indexOf("if s.installed_tag.is_none() || Path::new(&fitted) != Path::new(&s.datadir) {");
   assert.ok(waits > 0 && waits < save.indexOf("s.datadir = fitted;"), "compared with the folder before");
   assert.match(save.slice(waits), /^[^\n]*\n\s*s\.install_waits = true;/);
 });
@@ -316,7 +322,9 @@ check("after a save, Advanced shows the folder as saved, and saving it again kee
   );
   assert.match(adv, /disabled=\{!dirty \|\| saving \|\| !!lockedReason\}/);
   // The backend saves the network's folder inside the one typed only if it isn't that folder already.
-  assert.match(rsFn(commands, "pub(crate) async fn save_setup("), /let fitted = crate::network::fit_datadir\(net, Path::new\(datadir\)\);/);
+  // Saved as a path: a slash at the end (pasted) gone, so the folder's moved-aside name falls beside it.
+  assert.match(rsFn(commands, "pub(crate) async fn save_setup("), /let datadir: std::path::PathBuf = Path::new\(input\.datadir\.trim\(\)\)\.components\(\)\.collect\(\);/);
+  assert.match(rsFn(commands, "pub(crate) async fn save_setup("), /let fitted = crate::network::fit_datadir\(net, &datadir\);/);
   assert.match(
     rsFn(network, "pub fn fit_datadir("),
     /Some\(f\) if chosen\.file_name\(\)\.and_then\(\|x\| x\.to_str\(\)\) != Some\(f\) => chosen\.join\(f\),\s*_ => chosen\.to_path_buf\(\),/
@@ -582,7 +590,7 @@ check("the Node tab keeps saying where FreeBank last moved a folder aside, while
     "straight under Data folder"
   );
   // Each move FreeBank makes is recorded where the tab reads it: setup's, a reset's and a restore's.
-  assert.match(rsFn(install, "fn record_folder("), /s\.moved_aside\.push\(away\);/);
+  assert.match(rsFn(install, "fn configure("), /s\.moved_aside\.push\(away\);/);
   assert.match(processRs, /let mut now = mgr\.settings\.lock\(\)\.await\.clone\(\);\s*now\.moved_aside\.push\(away\);\s*mgr\.save_settings\(now\)\.await\?;/);
   assert.match(rsFn(job, "pub(crate) async fn record_moved_aside("), /s\.moved_aside\.push\(d\);\s*mgr\.save_settings\(s\)\.await/);
 });
@@ -592,7 +600,7 @@ check("Remove's confirmation says what goes in plain words, and no screen or Obl
   // The row's own line says only what goes: the eCash node and enforcer programs stay (stack/).
   assert.ok(nodeSettings.includes(">Stops the FreeBank node and removes the FreeBank node program. Your data folder and wallet stay.<"));
   assert.doesNotMatch(nodeSettings, /removes the programs/);
-  assert.match(rsFn(processRs, "pub async fn remove_programs("), /for name in \["releases", "tools", "tmp"\] \{/, "never stack/");
+  assert.match(rsFn(processRs, "async fn remove_programs_with("), /for name in \["releases", "tools", "tmp"\] \{/, "never stack/");
   const dir = path.resolve(here, "..", "src/components");
   for (const name of readdirSync(dir).filter((x) => x.endsWith(".svelte"))) {
     const words = readFileSync(path.join(dir, name), "utf8").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, "");

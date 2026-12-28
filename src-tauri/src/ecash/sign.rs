@@ -59,6 +59,8 @@ pub struct Checked {
     pub tx: Transaction,
     pub spends: Vec<Spend>,
     pub fee: u64,
+    /// The change outputs' places in the account (branch 1, index), for reach.rs.
+    pub change: Vec<(u32, u32)>,
 }
 
 fn b64(psbt: &str) -> Result<Psbt, String> {
@@ -105,6 +107,7 @@ pub fn check(psbt: &str, acct: &AccountPub, expect: &Expect) -> Result<Checked, 
     let mut paid = 0u64;
     let mut to_recipient = 0;
     let mut total_out = 0u64;
+    let mut change_at = Vec::new();
     for (vout, out) in tx.output.iter().enumerate() {
         let v = out.value.to_sat();
         total_out = total_out.checked_add(v).ok_or("The eCash node's payment adds up to too much.")?;
@@ -114,14 +117,15 @@ pub fn check(psbt: &str, acct: &AccountPub, expect: &Expect) -> Result<Checked, 
             continue;
         }
         // Anything else is change: this account's change branch, its key derived here.
-        let change = p.outputs[vout].bip32_derivation.iter().any(|(pk, (fp, path))| {
-            acct.place(*fp, path).is_some_and(|(b, i)| {
+        let change = p.outputs[vout].bip32_derivation.iter().find_map(|(pk, (fp, path))| {
+            acct.place(*fp, path).filter(|&(b, i)| {
                 b == 1 && acct.pubkey(b, i).is_ok_and(|k| k.0 == *pk) && acct.script(b, i).is_ok_and(|s| s == out.script_pubkey)
             })
         });
-        if !change {
+        let Some(place) = change else {
             return Err("The eCash node's payment pays somewhere it shouldn't. Nothing was sent.".into());
-        }
+        };
+        change_at.push(place);
     }
     if to_recipient != 1 || paid != expect.sats {
         return Err("The eCash node's payment isn't the amount to the address asked for. Nothing was sent.".into());
@@ -136,27 +140,35 @@ pub fn check(psbt: &str, acct: &AccountPub, expect: &Expect) -> Result<Checked, 
     if fee > signed_vsize(&tx).saturating_mul(expect.max_rate).saturating_add(margin) {
         return Err("The eCash node's payment pays a higher fee rate than FreeBank asked for. Nothing was sent.".into());
     }
-    Ok(Checked { tx, spends, fee })
+    Ok(Checked { tx, spends, fee, change: change_at })
 }
 
 /// Sign `spends` of `tx` with `key` (P2WPKH, SIGHASH_ALL) and give the finished transaction, hex.
+/// A coin's private key, erased when it goes, whichever way signing ends (as far as Rust lets: SecretKey is Copy).
+struct Erased(bitcoin::secp256k1::SecretKey);
+
+impl Drop for Erased {
+    fn drop(&mut self) {
+        self.0.non_secure_erase();
+    }
+}
+
 pub fn sign(mut tx: Transaction, spends: &[Spend], key: &AccountKey) -> Result<String, String> {
     let secp = Secp256k1::new();
     let mut witnesses = Vec::new();
     {
         let mut cache = SighashCache::new(&tx);
         for s in spends {
-            let sk = key.secret(s.place.0, s.place.1)?;
-            let pk = bitcoin::CompressedPublicKey(sk.public_key(&secp));
+            let sk = Erased(key.secret(s.place.0, s.place.1)?);
+            let pk = bitcoin::CompressedPublicKey(sk.0.public_key(&secp));
             if ScriptBuf::new_p2wpkh(&pk.wpubkey_hash()) != s.script {
                 return Err("A coin's key isn't the one FreeBank derives for it. Nothing was sent.".into());
             }
             let h = cache
                 .p2wpkh_signature_hash(s.vin, &s.script, Amount::from_sat(s.value), EcdsaSighashType::All)
                 .map_err(|e| e.to_string())?;
-            let mut sk = sk;
-            let sig = secp.sign_ecdsa(&Message::from(h), &sk);
-            sk.non_secure_erase();
+            let sig = secp.sign_ecdsa(&Message::from(h), &sk.0);
+            drop(sk);
             let sig = Signature { signature: sig, sighash_type: EcdsaSighashType::All };
             witnesses.push((s.vin, Witness::p2wpkh(&sig, &pk.0)));
         }

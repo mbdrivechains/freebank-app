@@ -507,6 +507,21 @@ fn z(s: &str) -> Zeroizing<String> {
     Zeroizing::new(s.to_string())
 }
 
+/// A wallet of another seed under the words' passphrase: once the words take a new one, it keeps the old one and no
+/// longer shares the words' passphrase, so Settings › Security's line goes. A change that leaves the words' copy as it
+/// was keeps the mark.
+#[tokio::test]
+async fn a_new_passphrase_for_the_words_ends_the_shared_passphrase_line() {
+    let d = temp("change-same-pass");
+    let (_e, id) = saved_words(&d, "old horse", seed::KDF);
+    let (mut c, _node_pass) = passphrase_node("old horse", &seed::key_id_hex(&id));
+    super::note_same_pass(&d, "shop", true);
+    assert!(change_passphrase(&d, &mut c, z("old hors"), z("new horse"), &[]).await.is_err());
+    assert_eq!(Record::load(&d).same_pass, vec!["shop".to_string()], "nothing changed: the mark stays");
+    assert_eq!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.unwrap().seed_file, "updated");
+    assert!(Record::load(&d).same_pass.is_empty());
+}
+
 #[tokio::test]
 async fn changing_the_passphrase_reseals_the_words() {
     let d = temp("change");
@@ -548,6 +563,47 @@ async fn changing_the_passphrase_reseals_the_words() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// The wallet folder is the one the FreeBank node reads: walletdir= when the conf sets it, else wallets/, else the data
+/// folder.
+#[test]
+fn the_wallet_folder_follows_walletdir() {
+    let d = temp("walletdir-conf");
+    assert_eq!(super::wallet_dir(&d), d);
+    std::fs::create_dir_all(d.join("wallets")).unwrap();
+    assert_eq!(super::wallet_dir(&d), d.join("wallets"));
+    let elsewhere = d.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(d.join("freebank.conf"), format!("server=1\nwalletdir={}\n", elsewhere.display())).unwrap();
+    assert_eq!(super::wallet_dir(&d), elsewhere);
+    assert_eq!(super::default_wallet(&d), elsewhere.join("wallet.dat"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A failed change removes the new copy of the words only when it wrote that copy and the FreeBank node refused:
+/// an earlier copy, or one the node may have acted on, stays.
+#[tokio::test]
+async fn a_failed_change_keeps_a_copy_it_didnt_write_or_the_node_may_have_used() {
+    let d = temp("changekeep");
+    let (_e, id) = saved_words(&d, "old horse", QUICK);
+    let pending = d.join("wallet/seed.enc.new");
+    // A typo, with an earlier call's copy left beside the words: this call wrote nothing, so the copy stays.
+    std::fs::write(&pending, b"an earlier call's copy").unwrap();
+    let (mut c, _) = passphrase_node("old horse", &seed::key_id_hex(&id));
+    assert_eq!(change_passphrase(&d, &mut c, z("old hors"), z("new horse"), &[]).await.unwrap_err(), "That isn't your current passphrase.");
+    assert_eq!(std::fs::read(&pending).unwrap(), b"an earlier call's copy");
+    std::fs::remove_file(&pending).unwrap();
+    // The node took the change and the answer never came: the new copy, written by this call, stays.
+    let hd = seed::key_id_hex(&id);
+    let (mut c, _) = stub::serve(move |m, _| match m {
+        "getwalletinfo" => Ok(json!({"unlocked_until": 0, "hdmasterkeyid": hd})),
+        "walletpassphrasechange" => Err((stub::HANG_UP, String::new())),
+        _ => Err((-32601, "Method not found".into())),
+    });
+    assert!(change_passphrase(&d, &mut c, z("old horse"), z("new horse"), &[]).await.is_err());
+    assert!(pending.exists(), "the copy under the passphrase the node may now hold");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[tokio::test]
 async fn a_wallet_of_another_seed_under_the_words_passphrase() {
     // The words open with the passphrase typed, but the wallet isn't theirs: only the wallet changes, and it stops
@@ -568,10 +624,13 @@ async fn a_wallet_of_another_seed_under_the_words_passphrase() {
 #[tokio::test]
 async fn a_node_that_refuses_the_change_leaves_the_words_alone() {
     let d = temp("refuse");
-    saved_words(&d, "old horse", QUICK);
+    // The wallet is the words' own (its hdmasterkeyid is theirs), so the change writes the words' new copy before it
+    // asks the node, and the refusal must take that copy away.
+    let (_, id) = saved_words(&d, "old horse", QUICK);
+    let hd = seed::key_id_hex(&id);
     let before = std::fs::read(seed::seed_path(&d)).unwrap();
-    let (mut c, _) = stub::serve(|m, _| match m {
-        "getwalletinfo" => Ok(json!({"unlocked_until": 0})),
+    let (mut c, _) = stub::serve(move |m, _| match m {
+        "getwalletinfo" => Ok(json!({"unlocked_until": 0, "hdmasterkeyid": hd})),
         "walletpassphrasechange" => Err((-4, "Error: The wallet could not be changed.".into())),
         _ => Err((-32601, "Method not found".into())),
     });
@@ -678,6 +737,10 @@ fn backup_files_are_looked_at_before_restoring() {
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
     assert!(ops::claim_upload(&f.token).is_err(), "once");
+    // Put back after a job that didn't start: it can be claimed again, once.
+    ops::put_upload_back(&f.token, path.clone());
+    assert_eq!(ops::claim_upload(&f.token).unwrap(), path);
+    assert!(ops::claim_upload(&f.token).is_err());
     // A newer upload replaces an older one, whose copy goes.
     let a = ops::take_upload(&d, &page).unwrap();
     let b = ops::take_upload(&d, &plain).unwrap();
@@ -726,6 +789,11 @@ fn a_replaced_wallet_moves_beside_the_data_folder() {
 /// A wallet with coins on an old seed's addresses, on the current seed's, an imported key's, and one
 /// it can't spend.
 fn move_node(unlocked: bool, mempool_bytes: u64, twist: bool) -> (FreeBankClient, stub::Calls) {
+    move_node_to(unlocked, mempool_bytes, twist, "Xto")
+}
+
+/// move_node, with `to` the new address the node gives.
+fn move_node_to(unlocked: bool, mempool_bytes: u64, twist: bool, to: &'static str) -> (FreeBankClient, stub::Calls) {
     stub::serve(move |m, p| match m {
         "getwalletinfo" => Ok(json!({"hdmasterkeyid": "new", "unlocked_until": if unlocked { 99 } else { 0 }})),
         "listunspent" => {
@@ -743,10 +811,12 @@ fn move_node(unlocked: bool, mempool_bytes: u64, twist: bool) -> (FreeBankClient
         "getaddressinfo" => Ok(match p[0].as_str().unwrap() {
             "Xold1" | "Xold2" => json!({"ismine": true, "hdmasterkeyid": "old"}),
             "Xnew1" | "Xto" => json!({"ismine": true, "hdmasterkeyid": "new"}),
+            // The seed's key id, but not this wallet's to spend (a watched address).
+            "Xwatched" => json!({"ismine": false, "iswatchonly": true, "hdmasterkeyid": "new"}),
             _ => json!({"ismine": true}),
         }),
         "listmynotes" => Ok(json!([{"house_id": 1}])),
-        "getnewaddress" => Ok(json!("Xto")),
+        "getnewaddress" => Ok(json!(to)),
         "createrawtransaction" => Ok(json!("raw")),
         "getmempoolinfo" => Ok(json!({"size": 10, "bytes": mempool_bytes})),
         "estimatesmartfee" => Ok(json!({"feerate": 0.00004321, "blocks": 2})),
@@ -804,6 +874,13 @@ async fn a_locked_wallet_is_asked_to_unlock_before_anything_is_made() {
 async fn a_transaction_that_isnt_what_was_asked_for_is_never_signed() {
     let (mut c, calls) = move_node(true, 1_000, true);
     assert!(move_coins(&mut c).await.unwrap_err().contains("different transaction"));
+    assert!(calls.lock().unwrap().iter().all(|(m, _)| m != "signrawtransactionwithwallet" && m != "sendrawtransaction"));
+}
+
+#[tokio::test]
+async fn coins_move_only_to_an_address_this_wallet_owns() {
+    let (mut c, calls) = move_node_to(true, 1_000, false, "Xwatched");
+    assert!(move_coins(&mut c).await.unwrap_err().contains("nothing was moved"));
     assert!(calls.lock().unwrap().iter().all(|(m, _)| m != "signrawtransactionwithwallet" && m != "sendrawtransaction"));
 }
 
@@ -977,6 +1054,113 @@ async fn a_passphrase_change_moves_every_wallet_from_the_words() {
         unlock(&mut c, &guard, Some(&d), "new horse", 5).await.unwrap();
         std::fs::remove_dir_all(&d).unwrap();
     }
+}
+
+/// A wallet set aside goes back across disks too (the data folder may be a disk of its own): copied, then the set-aside
+/// one removed.
+/// After a backup the node couldn't use: the wallet's place is named only when it isn't back, and a wallet back in
+/// place whose node didn't start again is said to be back.
+#[test]
+fn a_wallet_put_back_is_named_only_when_it_isnt_back() {
+    use super::job::{not_back_words, PutBack};
+    let m = std::path::Path::new("/h/.freebank/aside-1/wallet.dat");
+    let started = not_back_words("bad file", &PutBack::NotStarted("it didn't answer".into()), Some(m));
+    assert_eq!(started, "Your FreeBank node couldn't use that backup (bad file). FreeBank put your wallet back, but couldn't start the FreeBank node again: it didn't answer");
+    assert!(!started.contains("aside-1"));
+    let not_back = not_back_words("bad file", &PutBack::NotBack("Couldn't move it.".into()), Some(m));
+    assert!(not_back.ends_with("Couldn't move it. Your wallet is kept at /h/.freebank/aside-1/wallet.dat."), "{not_back}");
+    let never_moved = not_back_words("bad file", &PutBack::NotBack("Couldn't remove it.".into()), None);
+    assert!(never_moved.ends_with("couldn't put your wallet back: Couldn't remove it."), "{never_moved}");
+}
+
+#[test]
+fn a_wallet_set_aside_goes_back_across_disks() {
+    let d = temp("back-across");
+    let (m, wallet) = (d.join("aside.dat"), d.join("wallet.dat"));
+    std::fs::write(&m, b"the wallet").unwrap();
+    let other_disk = |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::Error::from_raw_os_error(18)) };
+    super::job::move_back_with(&m, &wallet, &other_disk).unwrap();
+    assert_eq!(std::fs::read(&wallet).unwrap(), b"the wallet");
+    assert!(!m.exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A wallet found on its key with no move recorded (a record that couldn't be written) gets its move recorded, and a
+/// mark that it shares the words' passphrase, left from before its move, goes.
+#[tokio::test]
+async fn a_wallet_found_on_its_key_gets_its_move_recorded_and_loses_a_shared_passphrase_mark() {
+    let d = temp("found-on-key");
+    let (e, _) = saved_words(&d, "a horse", QUICK);
+    confirmed(&d, &e);
+    super::note_same_pass(&d, "words-1", true);
+    let (k0, k1) = (crate::wallet_pass::key(&e, 0), crate::wallet_pass::key(&e, 1));
+    let (mut c, _, _) = wallets_node(&[("", &hd_id(&e, 0), k0.as_str()), ("words-1", &hd_id(&e, 1), k1.as_str())]);
+    let guard = RelockGuard::default();
+    assert_eq!(*unlock(&mut c, &guard, Some(&d), "a horse", 5).await.unwrap(), *k0);
+    let rec = Record::load(&d);
+    assert!(rec.wallet_key_at.is_some() && rec.key_seed_id == Some(hd_id(&e, 0)), "main's move recorded");
+    let mut w = c.for_main();
+    w.set_wallet(Some("words-1".into()));
+    assert_eq!(*unlock(&mut w, &guard, Some(&d), "a horse", 5).await.unwrap(), *k1);
+    let rec = Record::load(&d);
+    assert!(rec.words_key_at.contains_key("words-1"));
+    assert!(rec.same_pass.is_empty(), "on its key, it doesn't share the passphrase");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The main wallet's move to the words' key is timed for the seed that moved: a later move of the same seed keeps the
+/// first time, another seed's gets its own, and new words clear it until they move.
+#[tokio::test]
+async fn a_move_to_the_words_key_is_timed_for_the_seed_that_moved() {
+    let d = temp("key-times");
+    super::note_wallet_key(&d, Some("aa"));
+    let first = Record::load(&d).wallet_key_at.unwrap();
+    let mut r = Record::load(&d);
+    r.wallet_key_at = Some(first - 100);
+    r.save(&d).unwrap();
+    super::note_wallet_key(&d, Some("aa"));
+    assert_eq!(Record::load(&d).wallet_key_at, Some(first - 100), "the first time for a seed stays");
+    super::note_wallet_key(&d, Some("bb"));
+    let rec = Record::load(&d);
+    assert!(rec.wallet_key_at.unwrap() >= first && rec.key_seed_id.as_deref() == Some("bb"), "another seed's move: {rec:?}");
+    let e = seed::new_entropy();
+    let id = seed::key_id(&seed::freebank_hd_seed(&e).unwrap()).unwrap();
+    super::job::save_words(&d, &e, &id, "a horse", false).await.unwrap();
+    let rec = Record::load(&d);
+    assert_eq!((rec.wallet_key_at, rec.key_seed_id), (None, None), "new words: the old words' move no longer stands");
+    super::note_wallet_key(&d, Some(&seed::key_id_hex(&id)));
+    let t = Record::load(&d).wallet_key_at;
+    super::job::save_words(&d, &e, &id, "a horse", false).await.unwrap();
+    assert_eq!(Record::load(&d).wallet_key_at, t, "the same words saved again keep it");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A copy of other words beside the saved ones (a passphrase change stopped half way, then new words saved) is set
+/// aside, never put in their place; saving new words sets aside any copy left too.
+#[tokio::test]
+async fn a_stale_copy_of_other_words_never_replaces_the_saved_ones() {
+    let d = temp("stale-new");
+    let (wb, idb) = saved_words(&d, "third horse", QUICK);
+    let wa = seed::new_entropy();
+    let ida = seed::key_id(&seed::freebank_hd_seed(&wa).unwrap()).unwrap();
+    let pending = seed::seed_path(&d).with_file_name("seed.enc.new");
+    std::fs::write(&pending, seed::seal(&wa, &ida, "second horse", QUICK).unwrap()).unwrap();
+    assert!(open_saved(&d, "second horse").is_err());
+    let (opened, oid) = open_saved(&d, "third horse").unwrap();
+    assert_eq!((*opened, oid), (*wb, idb), "the saved words are still there");
+    assert!(!pending.exists());
+    let aside = |d: &Path| {
+        std::fs::read_dir(d.join("wallet")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("seed.enc.new.old-")).count()
+    };
+    assert_eq!(aside(&d), 1, "set aside, not deleted");
+    std::fs::write(&pending, seed::seal(&wa, &ida, "second horse", QUICK).unwrap()).unwrap();
+    let wc = seed::new_entropy();
+    let idc = seed::key_id(&seed::freebank_hd_seed(&wc).unwrap()).unwrap();
+    super::job::save_words(&d, &wc, &idc, "fourth horse", true).await.unwrap();
+    assert!(!pending.exists());
+    assert_eq!(aside(&d), 2, "both copies kept");
+    assert!(open_saved(&d, "second horse").is_err());
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 /// A words wallet the node can't change (it doesn't answer for it): nothing changes, the ones changed already go back.

@@ -922,9 +922,12 @@ pub async fn set_tag(mgr: &NodeManager, tag: &str) -> Result<&'static str, Strin
     mgr.still_here()?;
     install::validate_tag(tag)?;
     let s = mgr.settings.lock().await.clone();
+    // The node claimed before the name is written: a restart refused (another operation holds the node) leaves the old
+    // name on disk, so the node doesn't take the new one by itself at its next start.
+    let running = child_alive(mgr).await;
+    let busy = if running { Some(mgr.busy("Restarting FreeBank with the new name…")?) } else { None };
     install::write_conf(Path::new(&s.datadir), tag)?;
-    if child_alive(mgr).await {
-        let _busy = mgr.busy("Restarting FreeBank with the new name…")?;
+    if let Some(_busy) = busy {
         stop(mgr).await?;
         start(mgr).await?;
         return Ok("restarted");
@@ -951,11 +954,20 @@ pub struct Removed {
 /// "Remove FreeBank": stop the app's node and delete what the app downloaded (releases, grpcurl).
 /// Only paths inside the app's own data folder are touched; the node's data folder and wallet stay.
 pub async fn remove_programs(mgr: &NodeManager) -> Result<Removed, String> {
+    remove_programs_with(mgr, |app_dir| crate::phone::login_item::set(app_dir, false)).await
+}
+
+/// `remove_programs`, with the step that turns off "Start when I log in" given, so that a test can see whether it ran.
+async fn remove_programs_with(
+    mgr: &NodeManager,
+    login_off: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Removed, String> {
     mgr.still_here()?;
-    // Nothing to start at login once the programs are gone.
-    crate::phone::login_item::set(&mgr.app_dir, false)?;
+    // Claimed and stopped first: a refusal ("Please wait: …") or a node that won't stop leaves everything as it was.
     let _busy = mgr.busy("Removing FreeBank's programs…")?;
     stop(mgr).await?;
+    // Nothing to start at login once the programs are gone.
+    login_off(&mgr.app_dir)?;
     for name in ["releases", "tools", "tmp"] {
         super::remove_inside(&mgr.app_dir, &mgr.app_dir.join(name))?;
     }
@@ -1331,6 +1343,53 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         mgr.settings.lock().await.moved_aside.push(inside.to_string_lossy().into_owned());
         assert_eq!(status(&mgr).await.unwrap().moved_aside.as_deref(), Some(&*inside.to_string_lossy()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A new name while another operation holds the running node: refused with that operation's words, and the old
+    /// name stays on disk, so the node doesn't take the new one by itself at its next start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_rename_leaves_the_old_name_on_disk() {
+        let (d, mgr) = super::super::testnode::manager("rename-busy", false).await;
+        let datadir = PathBuf::from(&mgr.settings.lock().await.datadir);
+        install::write_conf(&datadir, "first name").unwrap();
+        *mgr.child.lock().await = Some(tokio::process::Command::new("sleep").arg("60").spawn().unwrap());
+        let other = mgr.busy("Deleting chain data…").unwrap();
+        assert_eq!(set_tag(&mgr, "second name").await, Err("Please wait: Deleting chain data…".to_string()));
+        assert_eq!(super::super::conf_tag(&datadir).as_deref(), Some("first name"));
+        drop(other);
+        mgr.child.lock().await.as_mut().unwrap().kill().await.unwrap();
+        // Not running: saved for the next start, as before.
+        assert_eq!(set_tag(&mgr, "second name").await, Ok("saved"));
+        assert_eq!(super::super::conf_tag(&datadir).as_deref(), Some("second name"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Remove FreeBank while another operation holds the node: refused with that operation's words before "Start when
+    /// I log in" is touched, so the phone's background part still starts at login; once it goes ahead, it is turned off.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_remove_leaves_start_at_login_as_it_was() {
+        let (d, mgr) = super::super::testnode::manager("remove-busy", false).await;
+        let other = mgr.busy("Updating to v0.2.17…").unwrap();
+        let mut turned_off = false;
+        let r = remove_programs_with(&mgr, |_| {
+            turned_off = true;
+            Ok(())
+        })
+        .await;
+        assert_eq!(r.err().as_deref(), Some("Please wait: Updating to v0.2.17…"));
+        assert!(!turned_off, "start at login untouched");
+        assert!(mgr.release_dir("v0.2.16").is_dir(), "nothing removed");
+        drop(other);
+        let r = remove_programs_with(&mgr, |_| {
+            turned_off = true;
+            Ok(())
+        })
+        .await;
+        assert!(r.is_ok() && turned_off);
+        assert!(!mgr.release_dir("v0.2.16").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

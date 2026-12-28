@@ -48,6 +48,10 @@ const DAY: u64 = 86_400;
 const MAX_TRIES: u32 = 5;
 /// New tips with no inclusion before a round counts as lost.
 const MISSES_FOR_LOST: u32 = 3;
+/// New tips a paid round's block, still to connect, holds back another bid for its height (about three hours of eCash
+/// blocks): long enough for a FreeBank node to come back, short enough that one block it never takes doesn't stop
+/// bidding for good when no one else bids.
+const MAX_WAITS: u32 = 18;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -106,6 +110,11 @@ pub struct Round {
     pub misses: u32,
     #[serde(default)]
     pub last_tip: String,
+    /// New tips on which a bid for its height waited on its block (paid, still to connect), and the last one counted.
+    #[serde(default)]
+    pub waits: u32,
+    #[serde(default)]
+    pub waited_tip: String,
     /// The bid was seen confirmed: paid, whatever the outcome.
     #[serde(default)]
     pub paid: bool,
@@ -352,37 +361,77 @@ async fn bid_coin(conn: &Conn, bids: &Bids<'_>, bid: u64) -> Result<Option<Coin>
         }
         coins.push(Coin { txid: txid.into(), vout: vout as u32, value, branch, index });
     }
+    // Not one a prepared move back spends: a bid with it would leave the move to fail.
+    let held = held_coins();
+    coins.retain(|c| !held.iter().any(|o| o.txid.to_string() == c.txid && o.vout == c.vout));
     coins.sort_by_key(|c| c.value);
     Ok(coins.into_iter().next())
 }
 
-/// A lost bid the eCash node still holds, to replace: its recorded coin, the fee the new bid must pay (the bid, or the
-/// old fee plus one sat a vbyte of the old bid, BIP125's least, whichever is more) and its txid. None when there is
-/// none, or replacing it would cost more than twice the bid (a fresh coin then).
-async fn stale_bid(b: &Bmm, conn: &Conn) -> Option<(Coin, u64, String)> {
-    let r = b.rounds.iter().rev().find(|r| (r.outcome == "lost" || r.outcome == "failed") && !r.freed && r.coin.is_some())?;
-    let entry = conn.node().call_typed("getmempoolentry", vec![json!(r.txid)]).await.ok()?;
-    let vsize = entry["vsize"].as_u64()?.min(400);
-    let fee = b.bid.max(r.fee.saturating_add(vsize + 1));
-    let coin = r.coin.clone()?;
-    if fee > 2 * b.bid || coin.value < fee + MIN_CHANGE {
-        return None;
-    }
-    Some((coin, fee, r.txid.clone()))
+/// How long a hold lasts: a prepared payment's life.
+const HOLD_LIFE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Coins of the bidding wallet a prepared move back spends, by the move's id, and since when. The eCash node isn't asked
+/// to lock them: a lock there outlives a move that is given up.
+static HELD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (Vec<OutPoint>, std::time::Instant)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Keep `coins` from bids for a prepared move back, `id`, until it is released or a prepared payment's life has passed.
+pub fn hold(id: &str, coins: Vec<OutPoint>) {
+    hold_since(id, coins, std::time::Instant::now());
 }
 
-/// When the bidding wallet's coin is in a lost bid that replacing would cost more than twice the bid.
-pub const STALE_HOLDS: &str = "Your last bid still holds the bidding wallet's coin, and replacing it would cost more than \
-     twice your bid. A higher bid replaces it; otherwise the eCash node lets it go within about two weeks.";
+pub(crate) fn hold_since(id: &str, coins: Vec<OutPoint>, at: std::time::Instant) {
+    let mut h = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    h.retain(|_, (_, t)| t.elapsed() < HOLD_LIFE);
+    h.insert(id.to_string(), (coins, at));
+}
 
-/// Whether the newest lost bid with a recorded coin is still in the eCash node's mempool, holding that coin.
-async fn held_by_stale_bid(b: &Bmm, conn: &Conn) -> bool {
+/// The move is sent, refused or given up: its coins may bid again.
+pub fn release(id: &str) {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+}
+
+/// The coins held now.
+pub fn held_coins() -> Vec<OutPoint> {
+    let h = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    h.values().filter(|(_, t)| t.elapsed() < HOLD_LIFE).flat_map(|(c, _)| c.iter().copied()).collect()
+}
+
+/// A lost bid the eCash node still holds, and what replacing it takes.
+enum Stale {
+    /// Replace it: its recorded coin, the fee the new bid must pay (the bid, or the old fee plus one sat a vbyte of the
+    /// old bid, BIP125's least, whichever is more) and its txid.
+    Replace(Coin, u64, String),
+    /// Replacing it would cost more than twice the bid, though its coin could pay that: a higher bid replaces it.
+    TooDear,
+    /// None held, or its coin can't pay a replacement at this bid (a fresh coin then).
+    No,
+}
+
+/// The newest lost bid with a recorded coin that the eCash node still holds, and what replacing it takes.
+async fn stale_bid(b: &Bmm, conn: &Conn) -> Stale {
     let Some(r) = b.rounds.iter().rev().find(|r| (r.outcome == "lost" || r.outcome == "failed") && !r.freed && r.coin.is_some())
     else {
-        return false;
+        return Stale::No;
     };
-    conn.node().call_typed("getmempoolentry", vec![json!(r.txid)]).await.is_ok()
+    let Ok(entry) = conn.node().call_typed("getmempoolentry", vec![json!(r.txid)]).await else { return Stale::No };
+    let (Some(vsize), Some(coin)) = (entry["vsize"].as_u64(), r.coin.clone()) else { return Stale::No };
+    let least = r.fee.saturating_add(vsize.min(400) + 1);
+    let fee = b.bid.max(least);
+    if fee <= 2 * b.bid && coin.value >= fee + MIN_CHANGE {
+        Stale::Replace(coin, fee, r.txid.clone())
+    } else if fee > 2 * b.bid && coin.value >= least + MIN_CHANGE {
+        Stale::TooDear
+    } else {
+        Stale::No
+    }
 }
+
+/// When the bidding wallet's coin is in a lost bid that a higher bid would replace, but this one can't: replacing it
+/// would cost more than twice the bid.
+pub const STALE_HOLDS: &str = "Your last bid still holds the bidding wallet's coin, and replacing it would cost more than \
+     twice your bid. A higher bid replaces it; otherwise the eCash node lets it go within about two weeks.";
 
 /// The bid transaction, unsigned: the coin in, the M8 first, the change after.
 fn bid_tx(coin: &Coin, data_hex: &str, change: &ScriptBuf, fee: u64) -> Result<Transaction, String> {
@@ -405,8 +454,9 @@ fn bid_tx(coin: &Coin, data_hex: &str, change: &ScriptBuf, fee: u64) -> Result<T
 }
 
 /// One pass: settle, then bid on the tip if there is room. `now` is unix seconds; `still_on` is asked again just
-/// before a bid goes out (it may have been switched off meanwhile), and `keep` is given the rounds, the new one
-/// included, to record before it does: if they can't be kept, the bid isn't sent.
+/// before a bid goes out (it may have been switched off, or its bid or cap changed, meanwhile: then this pass doesn't
+/// bid), and `keep` is given the rounds, the new one included, to record before it does: if they can't be kept, the
+/// bid isn't sent.
 pub async fn tick(
     b: &mut Bmm,
     conn: &Conn,
@@ -447,19 +497,38 @@ pub async fn tick(
     if let Some(r) = b.rounds.iter().find(|r| r.outcome == "live" && r.height == height) {
         return Ok(Did::Waiting(format!("Waiting for the bid on block {} to be decided.", r.height)));
     }
+    // So does a round for it whose bid was paid and whose block is kept for connect_block (the FreeBank node erred on
+    // it), for MAX_WAITS new tips; then bidding goes on, since a block the node never takes mustn't stop it for good.
+    let paid_waiting = |r: &Round| r.height == height && r.outcome != "live" && r.paid && !r.freed && !r.block.is_null();
+    if let Some(r) = b.rounds.iter_mut().find(|r| paid_waiting(r)) {
+        if r.waited_tip != tip && r.waits <= MAX_WAITS {
+            r.waits += 1;
+            r.waited_tip = tip.clone();
+            if r.waits > MAX_WAITS {
+                crate::activity::note(&format!(
+                    "bmm: stopped waiting on block {}'s connect after {} eCash blocks; bidding for its height again",
+                    r.height, MAX_WAITS
+                ));
+            }
+        }
+        if r.waits <= MAX_WAITS {
+            return Ok(Did::Waiting(format!("Waiting for the bid on block {} to be decided.", r.height)));
+        }
+    }
     let critical = t["critical_hash"].as_str().ok_or("The block template had no h*.")?.to_string();
     let data = m8_data(&critical, &tip)?;
     // The coin: a stale lost bid's (replacing it), else a confirmed one.
-    let (coin, fee, replaces) = match stale_bid(b, conn).await {
-        Some((c, f, old)) => (c, f, Some(old)),
-        None => {
+    let stale = stale_bid(b, conn).await;
+    let (coin, fee, replaces) = match stale {
+        Stale::Replace(c, f, old) => (c, f, Some(old)),
+        held => {
             let Some(c) = bid_coin(conn, bids, b.bid).await? else {
                 // Its coin may be in a bid still being decided.
                 if let Some(r) = b.rounds.iter().rev().find(|r| r.outcome == "live") {
                     return Ok(Did::Waiting(format!("Waiting for the bid on block {} to be decided.", r.height)));
                 }
-                // Or in a lost bid the eCash node still holds, too dear to replace at this bid.
-                if held_by_stale_bid(b, conn).await {
+                // Or in a lost bid the eCash node still holds, too dear to replace at this bid (a higher one would).
+                if matches!(held, Stale::TooDear) {
                     return Ok(Did::Waiting(STALE_HOLDS.into()));
                 }
                 return Ok(Did::Waiting(format!(
@@ -479,7 +548,6 @@ pub async fn tick(
     let spend = Spend { vin: 0, place: (coin.branch, coin.index), value: coin.value, script: bids.key.public.script(coin.branch, coin.index)? };
     let unsigned_txid = tx.compute_txid();
     let hex = sign::sign(tx, &[spend], bids.key)?;
-    let ceiling = sign::max_fee_rate(&hex, fee)?;
     if !still_on() {
         return Ok(Did::Nothing);
     }
@@ -502,6 +570,8 @@ pub async fn tick(
         tried_tip: String::new(),
         misses: 0,
         last_tip: tip,
+        waits: 0,
+        waited_tip: String::new(),
         paid: false,
         freed: false,
         coin: Some(coin),
@@ -511,7 +581,10 @@ pub async fn tick(
         b.rounds = before;
         return Err(format!("The bid couldn't be recorded, so it wasn't sent: {e}"));
     }
-    match conn.node().call_typed("sendrawtransaction", vec![json!(hex), json!(ceiling)]).await {
+    // No fee-rate ceiling at the node (maxfeerate 0): a bid's whole value is its fee, so from about 0.187 ECX its rate
+    // passes the 1 BTC/kvB the node takes as a ceiling at all. Its coin, fee and change are this app's own (bid_tx),
+    // and the fee is the bid, checked against the cap above.
+    match conn.node().call_typed("sendrawtransaction", vec![json!(hex), json!(0)]).await {
         Ok(Value::String(t)) if t == bid_txid => {
             // Taken in place of the old bid: that one can't confirm now.
             if let Some(old) = &replaces {
@@ -536,14 +609,12 @@ pub async fn tick(
 pub struct Runner {
     state: tokio::sync::Mutex<Option<Bmm>>,
     on: std::sync::atomic::AtomicBool,
+    /// How many times the settings have been changed (set): a pass that read them before a change doesn't bid.
+    changes: std::sync::atomic::AtomicU64,
     last: std::sync::Mutex<Option<(u64, String)>>,
 }
 
-pub static RUNNER: std::sync::LazyLock<Runner> = std::sync::LazyLock::new(|| Runner {
-    state: tokio::sync::Mutex::new(None),
-    on: std::sync::atomic::AtomicBool::new(false),
-    last: std::sync::Mutex::new(None),
-});
+pub static RUNNER: std::sync::LazyLock<Runner> = std::sync::LazyLock::new(Runner::fresh);
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -559,28 +630,76 @@ fn loaded<'a>(g: &'a mut Option<Bmm>, app_dir: &Path) -> Result<&'a mut Bmm, Str
 }
 
 impl Runner {
+    fn fresh() -> Runner {
+        Runner {
+            state: tokio::sync::Mutex::new(None),
+            on: std::sync::atomic::AtomicBool::new(false),
+            changes: std::sync::atomic::AtomicU64::new(0),
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
     /// A runner of its own, for tests (the app has the one RUNNER).
     #[cfg(test)]
     pub(crate) fn new() -> Runner {
-        Runner { state: tokio::sync::Mutex::new(None), on: std::sync::atomic::AtomicBool::new(false), last: std::sync::Mutex::new(None) }
+        Runner::fresh()
     }
 
-    /// The settings and rounds now.
+    /// The settings' changes so far: read before the settings a pass works with (`unchanged_since`).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Bidding is on, and the settings haven't changed since `seen` (changes): asked just before a bid goes out, so a
+    /// pass that read the bid and cap before the person changed them doesn't bid with the old ones. The next pass does,
+    /// with the new.
+    pub fn unchanged_since(&self, seen: u64) -> bool {
+        self.on.load(std::sync::atomic::Ordering::SeqCst) && self.changes() == seen
+    }
+
+    /// Keep the rounds (the bidding loop's, a new bid's included, before it goes out): the ones held change only once
+    /// they are saved, so rounds that couldn't be kept aren't shown or saved later as if they had been.
+    pub(crate) async fn keep_rounds(&self, app_dir: &Path, rounds: Vec<Round>) -> Result<(), String> {
+        let mut g = self.state.lock().await;
+        let cur = loaded(&mut g, app_dir)?;
+        let next = Bmm { rounds, ..cur.clone() };
+        save(app_dir, &next)?;
+        *cur = next;
+        Ok(())
+    }
+
+    /// The settings and rounds now. While the bidding key file's warning stands (wallet::key_warning), bidding is off,
+    /// and kept off.
     pub async fn get(&self, app_dir: &Path) -> Result<Bmm, String> {
         let mut g = self.state.lock().await;
         let b = loaded(&mut g, app_dir)?;
+        if b.on && wallet::key_warning(app_dir).is_some() {
+            b.on = false;
+            // Off as held either way; a file that can't be written now is written by the next change.
+            let _ = save(app_dir, b);
+        }
         self.on.store(b.on, std::sync::atomic::Ordering::SeqCst);
         Ok(b.clone())
     }
 
-    /// Change the settings (not the rounds) and keep them.
+    /// Stop any bid about to go out (the check just before one does); the settings follow at the next `get`. Whether
+    /// bidding was on.
+    pub fn stop(&self) -> bool {
+        self.on.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Change the settings (not the rounds) and keep them; held only once kept, so a change that couldn't be saved
+    /// doesn't take effect anyway. Not on while the bidding key file's warning stands: that is what it says instead.
     pub async fn set(&self, app_dir: &Path, on: bool, bid: u64, daily_cap: u64) -> Result<Bmm, String> {
+        if let Some(w) = on.then(|| wallet::key_warning(app_dir)).flatten() {
+            return Err(w);
+        }
         let mut g = self.state.lock().await;
         let b = loaded(&mut g, app_dir)?;
-        b.on = on;
-        b.bid = bid;
-        b.daily_cap = daily_cap;
-        save(app_dir, b)?;
+        let next = Bmm { on, bid, daily_cap, ..b.clone() };
+        save(app_dir, &next)?;
+        *b = next;
+        self.changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.on.store(on, std::sync::atomic::Ordering::SeqCst);
         if !on {
             *self.last.lock().unwrap() = None;
@@ -611,7 +730,9 @@ async fn pass(mgr: &crate::node::NodeManager) {
     if mgr.obliterated.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    // Work on a copy, so changing the settings never waits on a slow connect_block.
+    // Work on a copy, so changing the settings never waits on a slow connect_block; a change meanwhile stops this
+    // pass's bid (unchanged_since).
+    let seen = RUNNER.changes();
     let mut work = match RUNNER.get(&mgr.app_dir).await {
         Ok(b) => b,
         Err(e) => return RUNNER.say(e),
@@ -628,21 +749,21 @@ async fn pass(mgr: &crate::node::NodeManager) {
         Ok(k) => k,
         Err(e) => return RUNNER.say(e),
     };
+    // Found readable just now: bidding is off from here (this pass only settles what is out).
+    if work.on && wallet::key_warning(&mgr.app_dir).is_some() {
+        work.on = false;
+        let _ = RUNNER.get(&mgr.app_dir).await;
+    }
     let s = mgr.settings.lock().await.clone();
     // connect_block may take the node up to 3 minutes.
     let fb = crate::node::detect::local_client(&mgr.http, &s).with_timeout(std::time::Duration::from_secs(200));
     let before = work.rounds.clone();
     let bids = Bids { name: &record.bids_name, key: &key };
-    let still_on = || RUNNER.on.load(std::sync::atomic::Ordering::SeqCst);
+    let still_on = || RUNNER.unchanged_since(seen);
     let dir = mgr.app_dir.clone();
     let keep = move |rounds: Vec<Round>| -> Kept {
         let dir = dir.clone();
-        Box::pin(async move {
-            let mut g = RUNNER.state.lock().await;
-            let cur = loaded(&mut g, &dir)?;
-            cur.rounds = rounds;
-            save(&dir, cur)
-        })
+        Box::pin(async move { RUNNER.keep_rounds(&dir, rounds).await })
     };
     match tick(&mut work, &conn, &fb, &bids, now(), &still_on, &keep).await {
         Ok(Did::Bid { height, .. }) => {

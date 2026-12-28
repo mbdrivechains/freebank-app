@@ -412,21 +412,52 @@ pub async fn withdraw_list(mgr: State<'_, Arc<NodeManager>>, client: State<'_, C
 }
 
 /// Cancel a withdrawal that still waits for a bundle: its amount and eCash fee come back to the refund address in the
-/// next FreeBank block, from the wallet it was made from. Wrap it in withUnlock.
+/// next FreeBank block, from the wallet it was made from. The request is a transaction paying a fee, so with "Approve
+/// sends on my phone" on it counts against the day's amount (at most REFUND_FEE_BOUND), or a phone approves first.
+/// Wrap it in withUnlock.
 #[tauri::command]
-pub async fn withdraw_cancel(mgr: State<'_, Arc<NodeManager>>, client: State<'_, ClientState>, id: String) -> Result<(), String> {
+pub async fn withdraw_cancel(
+    mgr: State<'_, Arc<NodeManager>>,
+    client: State<'_, ClientState>,
+    phone: State<'_, crate::phone::commands::PhoneState>,
+    id: String,
+) -> Result<(), String> {
     crate::send::locked_first(&client).await?;
     let wallet = load(&mgr.app_dir)?.iter().find(|r| r.id == id).and_then(|r| r.fb_wallet.clone());
-    let txid = {
+    {
         let mut c = client.lock().await;
         let wallet = wallet.clone().or_else(|| c.wallet().map(str::to_string));
         let w = in_wallet(&mut c, &wallet, "getwithdrawal", vec![json!(id)]).await.map_err(|e| e.for_ui())?;
         if w["status"].as_str() != Some("Unspent") {
             return Err("This withdrawal is in a bundle already, so it can't be cancelled.".into());
         }
-        let v = in_wallet(&mut c, &wallet, "createwithdrawalrefundrequest", vec![json!(id)]).await.map_err(|e| e.for_ui())?;
-        v["txid"].as_str().unwrap_or_default().to_string()
+    }
+    let guard = phone.guard(&mgr.app_dir)?.filter(|ph| ph.approve_over().is_some());
+    let cleared = match guard {
+        Some(ph) => Some((ph, ph.clear_desktop(REFUND_FEE_BOUND, refund_approve(&id)).await?)),
+        None => None,
     };
+    let txid = {
+        let mut c = client.lock().await;
+        let wallet = wallet.clone().or_else(|| c.wallet().map(str::to_string));
+        match in_wallet(&mut c, &wallet, "createwithdrawalrefundrequest", vec![json!(id)]).await {
+            Ok(v) => v["txid"].as_str().unwrap_or_default().to_string(),
+            Err(e) => {
+                if let (true, Some((ph, cl))) = (e.did_nothing(), cleared) {
+                    ph.uncount(cl);
+                }
+                return Err(e.for_ui());
+            }
+        }
+    };
+    // The wallet set the request's fee as it built it: anything above what was counted counts now.
+    if let Some((ph, cl)) = &cleared {
+        let mut c = client.lock().await;
+        let wallet = wallet.clone().or_else(|| c.wallet().map(str::to_string));
+        let fee = in_wallet(&mut c, &wallet, "gettransaction", vec![json!(txid)]).await.ok().map(|t| refund_fee_sats(&t));
+        // Not readable: counted as the most the node lets one transaction pay by default.
+        ph.count_more(cl, fee.flatten().unwrap_or(MAX_TX_FEE).saturating_sub(REFUND_FEE_BOUND));
+    }
     // The cancel went: a record that can't be written is logged, not shown as a failure (re-review 8).
     let _g = FILE.lock().await;
     let kept = load(&mgr.app_dir).and_then(|mut all| {
@@ -452,9 +483,41 @@ pub async fn withdraw_cancel(mgr: State<'_, Arc<NodeManager>>, client: State<'_,
     Ok(())
 }
 
+/// What a withdrawal's cancel counts against "Approve sends on my phone": its request is one small transaction, whose
+/// fee the wallet sets as it builds it; this is the node's default fee for a credit call, far above it.
+pub(crate) const REFUND_FEE_BOUND: u64 = 100_000;
+
+/// The node's default ceiling on one transaction's fee (-maxtxfee, 0.1): what a refund request's fee counts as when it
+/// can't be read.
+pub(crate) const MAX_TX_FEE: u64 = 10_000_000;
+
+/// A sent refund request's fee in sats, from gettransaction (its "fee" is negative, in sECX). None: not there.
+pub(crate) fn refund_fee_sats(t: &Value) -> Option<u64> {
+    let f = t["fee"].as_f64()?;
+    (f <= 0.0 && f.is_finite()).then(|| (-f * 1e8).round() as u64)
+}
+
+/// What a phone is asked before a withdrawal is cancelled.
+pub(crate) fn refund_approve(id: &str) -> crate::phone::Approve {
+    crate::phone::Approve::Action {
+        text: format!("Cancel withdrawal {}…: its amount comes back, and the request pays a fee", id.chars().take(8).collect::<String>()),
+        sats: Some(REFUND_FEE_BOUND),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refunds_fee_is_read_from_its_transaction() {
+        assert_eq!(refund_fee_sats(&json!({"fee": -0.0015})), Some(150_000));
+        assert_eq!(refund_fee_sats(&json!({"fee": 0.0})), Some(0));
+        assert_eq!(refund_fee_sats(&json!({})), None);
+        assert_eq!(refund_fee_sats(&json!({"fee": 0.5})), None, "a fee is never positive");
+        // validation.h's DEFAULT_TRANSACTION_MAXFEE, 0.1.
+        assert_eq!(MAX_TX_FEE, 10_000_000);
+    }
 
     #[test]
     fn states_from_freebankds_status_and_our_cancel() {

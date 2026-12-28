@@ -131,7 +131,7 @@ check("the app's own stops say busy from the stop to the start", () => {
   const rs = (f) => src(`src-tauri/src/${f}`);
   // The node update: one claim over the stop, the new release, and the start.
   const upd = rs("node/install.rs");
-  const u0 = upd.indexOf("async fn update(mgr: &Arc<NodeManager>)");
+  const u0 = upd.indexOf("async fn update_to(mgr: &NodeManager, old: &str, tag: &str)");
   const uBody = upd.slice(u0, upd.indexOf("\n}\n", u0));
   // At the function's own level (four spaces), so it lasts to the end, past the start.
   assert.match(

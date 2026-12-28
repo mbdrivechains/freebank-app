@@ -16,7 +16,8 @@ export interface EcashStatus {
   problem: string | null;
   /** The eCash node took BitWindow's default login. */
   default_login: boolean;
-  state: "none" | "ready" | "missing";
+  /** "mismatch": the record was found not to be the recovery words' own; set up again. */
+  state: "none" | "ready" | "missing" | "mismatch";
   /** Wallets of other recovery words stay in the eCash node (watch-only). */
   earlier: boolean;
   has_words: boolean;
@@ -92,8 +93,9 @@ export interface OtherFound {
 export const ecashStatus = () => tauriInvoke("ecash_status") as Promise<EcashStatus>;
 export const ecashOtherFind = (words: string, passphrase: string) =>
   tauriInvoke("ecash_other_find", { words, passphrase }) as Promise<OtherFound>;
-export const ecashOtherMove = (id: string, words: string, passphrase: string) =>
-  tauriInvoke("ecash_other_move", { id, words, passphrase }) as Promise<string>;
+/** `passphrase` is the other words' own (empty for none); `walletPassphrase` opens this wallet's words. */
+export const ecashOtherMove = (id: string, words: string, passphrase: string, walletPassphrase: string) =>
+  tauriInvoke("ecash_other_move", { id, words, passphrase, walletPassphrase }) as Promise<string>;
 export const ecashExport = () => tauriInvoke("ecash_export") as Promise<EcashExport>;
 export const ecashExportPrivate = (passphrase: string) =>
   tauriInvoke("ecash_export_private", { passphrase }) as Promise<EcashSecret>;
@@ -131,12 +133,16 @@ export interface BmmStatus {
   /** What the bidding loop said last: [unix time, words]. */
   last: [number, string] | null;
   rounds: BmmRound[];
+  /** The bidding key file was found readable by other users: shown until "I've read this"; Turn on says it meanwhile. */
+  key_warning: string | null;
 }
 
 export const bmmStatus = () => tauriInvoke("bmm_status") as Promise<BmmStatus>;
 /** Amounts in ECX as typed. */
 export const bmmSet = (on: boolean, bid: string, dailyCap: string) =>
   tauriInvoke("bmm_set", { on, bid, dailyCap }) as Promise<BmmStatus>;
+/** "I've read this" under the bidding key file's warning. */
+export const bmmKeyWarningRead = () => tauriInvoke("bmm_key_warning_read") as Promise<BmmStatus>;
 
 export interface EcashLogin {
   /** The RPC address in use, host:port. */

@@ -178,7 +178,46 @@ fn save(app_dir: &Path, all: &[Order]) -> Result<(), String> {
 }
 
 static FILE: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
-static BOOK: LazyLock<Mutex<HashMap<String, (Quote, Option<String>, Instant)>>> = LazyLock::new(Default::default);
+/// Quotes as asked, by id: the quote, the FreeBank wallet it was asked from, when, and for "in" the eCash payment funded
+/// with it (fund_in).
+static BOOK: LazyLock<Mutex<HashMap<String, (Quote, Option<String>, Instant, Option<crate::ecash::wallet::Quote>)>>> =
+    LazyLock::new(Default::default);
+
+/// "In": the eCash payment for a quote, funded from the app's eCash wallet when the quote is asked (watch-only, nothing
+/// signed) and checked, so the quote shows its fee and it is the payment `sign_in` signs. Its change goes through
+/// the same reach check as any new address.
+pub(crate) async fn fund_in(
+    ec: &crate::ecash::conn::Conn,
+    r: &crate::ecash::wallet::Record,
+    pay_in: &str,
+    amount: u64,
+) -> Result<crate::ecash::wallet::Quote, String> {
+    let q = crate::ecash::wallet::quote(ec, &r.main_name, pay_in, Some(amount)).await?;
+    let main = r.public(Account::Main)?;
+    let checked = crate::ecash::sign::check(&q.psbt, &main, &q.expect(ec.script_of(&q.address)?))?;
+    crate::ecash::reach::take_change(ec.app_dir.as_deref(), &main, &checked)?;
+    Ok(q)
+}
+
+/// Sign the eCash payment funded with a quote asked at `at`: never once the quote's life is up; checked again
+/// against the words' key, and every coin it spends still unspent. Its txid, the signed transaction, its fee and its
+/// coins.
+pub(crate) async fn sign_in(
+    ec: &crate::ecash::conn::Conn,
+    key: &crate::ecash::keys::AccountKey,
+    held: &crate::ecash::wallet::Quote,
+    at: Instant,
+) -> Result<(String, String, u64, Vec<bitcoin::OutPoint>), String> {
+    if at.elapsed() >= QUOTE_LIFE {
+        return Err(EXPIRED.into());
+    }
+    let checked = crate::ecash::sign::check(&held.psbt, &key.public, &held.expect(ec.script_of(&held.address)?))?;
+    crate::ecash::wallet::coins_unspent(ec, &checked.tx).await?;
+    let inputs = checked.tx.input.iter().map(|i| i.previous_output).collect();
+    let txid = checked.tx.compute_txid().to_string();
+    let hex = crate::ecash::sign::sign(checked.tx, &checked.spends, key)?;
+    Ok((txid, hex, checked.fee, inputs))
+}
 
 async fn update(app_dir: &Path, id: &str, f: impl FnOnce(&mut Order)) -> Result<(), String> {
     let _g = FILE.lock().await;
@@ -300,6 +339,8 @@ pub struct QuoteView {
     pub expires: u64,
     /// Blocks of the pay-in chain left to pay in.
     pub blocks_left: u64,
+    /// "In": the eCash payment's own fee (funded with the quote, and the one it pays).
+    pub ecash_fee: Option<u64>,
 }
 
 /// The FreeBank fee reckoned for paying in on FreeBank ("out"), for the phone's count: freebankd's wallet sets it.
@@ -381,6 +422,13 @@ pub async fn changer_quote(
             return Err("The changer's quote names the house otherwise than the chain does. Nothing was done.".into());
         }
     }
+    let held = match side.as_str() {
+        "in" => {
+            let (ec, r) = ecash.as_ref().map_err(|_| "Set up your eCash wallet first.".to_string())?;
+            Some(fund_in(ec, r, &q.pay_in, q.amount).await?)
+        }
+        _ => None,
+    };
     let view = QuoteView {
         id: q.id.clone(),
         side: q.side.clone(),
@@ -393,10 +441,11 @@ pub async fn changer_quote(
         payout_to: q.payout_to.clone(),
         expires: q.expires,
         blocks_left: q.expires - height,
+        ecash_fee: held.as_ref().map(|h| h.fee),
     };
     let mut book = BOOK.lock().unwrap();
-    book.retain(|_, (_, _, at)| at.elapsed() < QUOTE_LIFE);
-    book.insert(q.id.clone(), (q, fb_wallet, Instant::now()));
+    book.retain(|_, (_, _, at, _)| at.elapsed() < QUOTE_LIFE);
+    book.insert(q.id.clone(), (q, fb_wallet, Instant::now(), held));
     Ok(view)
 }
 
@@ -420,34 +469,34 @@ pub async fn changer_pay(
     passphrase: Option<String>,
 ) -> Result<Order, String> {
     let (url, _) = conf(&mgr).await?;
-    let (q, fb_wallet) = {
+    let (q, fb_wallet, held) = {
         let book = BOOK.lock().unwrap();
-        let (q, w, at) = book.get(&id).ok_or(EXPIRED)?;
+        let (q, w, at, held) = book.get(&id).ok_or(EXPIRED)?;
         if at.elapsed() >= QUOTE_LIFE {
             return Err(EXPIRED.into());
         }
-        (q.clone(), w.clone())
+        (q.clone(), w.clone(), held.clone().map(|h| (h, *at)))
     };
-    // "In": the words open, and the eCash payment is built, checked and signed, before anything counts.
+    // "In": the words open, and the eCash payment funded with the quote is checked and signed, before anything counts.
     let mut signed: Option<(String, String, u64, Vec<bitcoin::OutPoint>)> = None;
     if q.side == "in" {
         let pass = Zeroizing::new(passphrase.unwrap_or_default());
         let (c, r) = crate::ecash::commands::ready(&mgr).await?;
         let (entropy, _) = crate::recovery::ops::open_saved_blocking(&mgr.app_dir, &pass).await?;
-        let key = crate::ecash::keys::Root::from_words(&entropy, c.chain)?.account(c.chain, Account::Main)?;
-        if key.public != r.public(Account::Main)? {
+        let root = crate::ecash::keys::Root::from_words(&entropy, c.chain)?;
+        let same = crate::ecash::wallet::record_is_words(&mgr.app_dir, &r, &root, c.chain)?;
+        let key = root.account(c.chain, Account::Main)?;
+        drop(root);
+        if !same || key.public != r.public(Account::Main)? {
             return Err("These words don't give this eCash wallet's key.".into());
         }
         if crate::ecash::commands::must_spend(&c, &mgr.app_dir, &r.main_name).await.is_some() {
             return Err("Your last payment from this eCash wallet may still go out. Wait until it shows under Payments, or half an hour.".into());
         }
-        let ec_quote = crate::ecash::wallet::quote(&c, &r.main_name, &q.pay_in, Some(q.amount)).await?;
-        let to = c.script_of(&ec_quote.address)?;
-        let checked = crate::ecash::sign::check(&ec_quote.psbt, &key.public, &ec_quote.expect(to))?;
-        let inputs = checked.tx.input.iter().map(|i| i.previous_output).collect();
-        let txid = checked.tx.compute_txid().to_string();
-        let hex = crate::ecash::sign::sign(checked.tx, &checked.spends, &key)?;
-        signed = Some((txid, hex, checked.fee, inputs));
+        let (held, at) = held.ok_or(EXPIRED)?;
+        signed = Some(sign_in(&c, &key, &held, at).await?);
+        // Not kept through the phone's approval: signed already.
+        drop(key);
     } else {
         crate::send::locked_first(&client).await?;
     }

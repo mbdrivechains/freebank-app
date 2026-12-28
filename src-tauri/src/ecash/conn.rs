@@ -27,6 +27,9 @@ pub struct Conn {
     pub chain: Chain,
     /// The node took BitWindow's default login.
     pub default_login: bool,
+    /// The app's folder, where what this wallet has taken from the node is kept (reach.rs); None in tests that don't
+    /// need it.
+    pub app_dir: Option<PathBuf>,
 }
 
 impl Conn {
@@ -39,7 +42,14 @@ impl Conn {
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             chain,
             default_login: false,
+            app_dir: None,
         }
+    }
+
+    /// The same, keeping what it takes under `app_dir`.
+    #[cfg(test)]
+    pub fn with_app_dir(self, app_dir: &Path) -> Conn {
+        Conn { app_dir: Some(app_dir.to_path_buf()), ..self }
     }
 
     /// The output script of an address on this node's network, worked out here.
@@ -89,18 +99,51 @@ fn bitwindow_conf() -> PathBuf {
     dir.join("bitwindow-bitcoin.conf")
 }
 
-/// `rpcuser` and `rpcpassword` from a Core config, in any section (the first of each).
-pub fn conf_login(text: &str) -> Option<(String, String)> {
-    let get = |k: &str| {
-        text.lines().find_map(|l| {
-            let l = l.trim();
-            let (key, v) = l.split_once('=')?;
-            // "rpcuser=…", or a section-prefixed "main.rpcuser=…".
-            (key.trim() == k || key.trim().ends_with(&format!(".{}", k))).then(|| v.trim().to_string())
-        })
-    };
-    let (u, p) = (get("rpcuser")?, get("rpcpassword")?);
+/// `rpcuser` and `rpcpassword` from a Core config, read as the node reads it for the network whose section is
+/// `section` ("main", "easynet"): '#' starts a comment anywhere on a line, a value in that network's section
+/// (`[easynet]`, or `easynet.rpcuser=`) comes before one at the top, and other networks' are left out. The first of
+/// each where it is found.
+pub fn conf_login(text: &str, section: &str) -> Option<(String, String)> {
+    let mut found: [[Option<String>; 2]; 2] = Default::default(); // [top, section][user, password]
+    let mut in_section: Option<String> = None;
+    for line in text.lines() {
+        let l = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_section = Some(name.trim().to_string());
+            continue;
+        }
+        let Some((key, v)) = l.split_once('=') else { continue };
+        let (sect, key) = match key.trim().split_once('.') {
+            Some((sect, key)) => (Some(sect.trim().to_string()), key.trim()),
+            None => (in_section.clone(), key.trim()),
+        };
+        let which = match key {
+            "rpcuser" => 0,
+            "rpcpassword" => 1,
+            _ => continue,
+        };
+        let level = match sect.as_deref() {
+            None => 0,
+            Some(n) if n == section => 1,
+            Some(_) => continue,
+        };
+        found[level][which].get_or_insert_with(|| v.trim().to_string());
+    }
+    let pick = |which: usize| found[1][which].clone().or_else(|| found[0][which].clone());
+    let (u, p) = (pick(0)?, pick(1)?);
     (!u.is_empty() && !p.is_empty()).then_some((u, p))
+}
+
+/// Where the node keeps its cookie: its data folder, and the folder there a network keeps its files in when it has one
+/// of its own (`net_folder`, easynet's; regtest's).
+fn cookie_dirs(dir: &Path, net_folder: &str) -> Vec<PathBuf> {
+    let mut v = vec![dir.to_path_buf()];
+    for f in [net_folder, "regtest"] {
+        if !f.is_empty() && !v.contains(&dir.join(f)) {
+            v.push(dir.join(f));
+        }
+    }
+    v
 }
 
 fn cookie(dir: &Path) -> Option<(String, String)> {
@@ -135,16 +178,32 @@ fn typed_login(s: &Settings, app_dir: Option<&Path>) -> Option<(String, String)>
 
 /// The logins to try, in order, with whether each is BitWindow's default.
 fn logins(s: &Settings, app_dir: Option<&Path>) -> Vec<(String, String, bool)> {
+    let net = crate::network::current();
+    let (folder, section) = net.stack.map_or(("", "main"), |st| (st.folder, st.section));
+    logins_from(s, app_dir, &bitwindow_conf(), folder, section)
+}
+
+/// The same, with BitWindow's conf at `bitwindow_conf`, for the network whose files are in `net_folder` and whose
+/// config section is `section`.
+fn logins_from(
+    s: &Settings,
+    app_dir: Option<&Path>,
+    bitwindow_conf: &Path,
+    net_folder: &str,
+    section: &str,
+) -> Vec<(String, String, bool)> {
     let dir = node_dir(s);
     let mut v = Vec::new();
     if let Some((u, p)) = typed_login(s, app_dir) {
         v.push((u, p, false));
     }
-    if let Some((u, p)) = cookie(&dir) {
-        v.push((u, p, false));
+    for d in cookie_dirs(&dir, net_folder) {
+        if let Some((u, p)) = cookie(&d) {
+            v.push((u, p, false));
+        }
     }
-    for f in [dir.join("bitcoin.conf"), bitwindow_conf()] {
-        if let Some((u, p)) = std::fs::read_to_string(&f).ok().as_deref().and_then(conf_login) {
+    for f in [dir.join("bitcoin.conf"), bitwindow_conf.to_path_buf()] {
+        if let Some((u, p)) = std::fs::read_to_string(&f).ok().and_then(|t| conf_login(&t, section)) {
             v.push((u, p, false));
         }
     }
@@ -234,17 +293,22 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
         ));
     }
     for (user, pass, default_login) in candidates {
-        let conn = Conn { base: base.clone(), user, pass, http: http.clone(), chain: Chain::Main, default_login };
+        let conn = Conn {
+            base: base.clone(),
+            user,
+            pass,
+            http: http.clone(),
+            chain: Chain::Main,
+            default_login,
+            app_dir: app_dir.map(Path::to_path_buf),
+        };
         match conn.node().call_typed("getblockchaininfo", vec![]).await {
             Ok(info) => {
                 let net = crate::network::current();
                 let chain = Chain::from_l1_name(info["chain"].as_str().unwrap_or(""))
                     .map_err(|_| format!("The eCash node at {} is on \"{}\", not {}.", at, info["chain"].as_str().unwrap_or("?"), net.l1))?;
                 if chain != Chain::Regtest {
-                    let pinned = conn.node().call_typed("getblockhash", vec![json!(net.pin_height)]).await;
-                    if pinned.ok().and_then(|h| h.as_str().map(String::from)).as_deref() != Some(net.pin_hash) {
-                        return Err(format!("The eCash node at {} isn't on {} (it lacks {}'s pinned block).", at, net.l1, net.l1));
-                    }
+                    on_pinned_chain(&conn, &at, &info, net).await?;
                 }
                 return Ok(Conn { chain, ..conn });
             }
@@ -262,51 +326,125 @@ pub async fn connect(_http: &reqwest::Client, s: &Settings, app_dir: Option<&Pat
     ))
 }
 
+/// The node (`info`, its getblockchaininfo) has `net`'s pinned block: still catching up to it is said as such, not as
+/// another chain.
+pub(crate) async fn on_pinned_chain(conn: &Conn, at: &str, info: &serde_json::Value, net: &crate::network::Network) -> Result<(), String> {
+    if let Some(blocks) = info["blocks"].as_u64().filter(|&b| b < net.pin_height) {
+        return Err(format!(
+            "The eCash node at {} is still catching up (block {} of at least {}), so FreeBank can't check yet that it's on {}.",
+            at, blocks, net.pin_height, net.l1
+        ));
+    }
+    let pinned = conn.node().call_typed("getblockhash", vec![json!(net.pin_height)]).await;
+    if pinned.ok().and_then(|h| h.as_str().map(String::from)).as_deref() != Some(net.pin_hash) {
+        return Err(format!("The eCash node at {} isn't on {} (it lacks {}'s pinned block).", at, net.l1, net.l1));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A folder of its own, gone when the test ends, failed or not.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(what: &str) -> Folder {
+            let d = std::env::temp_dir().join(format!("fb-ecash-{}-{}-{}", what, std::process::id(), rand::random::<u32>()));
+            std::fs::create_dir_all(&d).unwrap();
+            Folder(d)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_conf_gives_its_login_from_any_section() {
-        assert_eq!(conf_login("server=1\nrpcuser=alice\nrpcpassword=s3cret\n"), Some(("alice".into(), "s3cret".into())));
-        assert_eq!(conf_login("[main]\nrpcuser = bob\nrpcpassword = pw\n"), Some(("bob".into(), "pw".into())));
-        assert_eq!(conf_login("main.rpcuser=c\nmain.rpcpassword=d"), Some(("c".into(), "d".into())));
+        assert_eq!(conf_login("server=1\nrpcuser=alice\nrpcpassword=s3cret\n", "main"), Some(("alice".into(), "s3cret".into())));
+        assert_eq!(conf_login("[main]\nrpcuser = bob\nrpcpassword = pw\n", "main"), Some(("bob".into(), "pw".into())));
+        assert_eq!(conf_login("main.rpcuser=c\nmain.rpcpassword=d", "main"), Some(("c".into(), "d".into())));
         // rpcauth alone holds only a hash: nothing to log in with.
-        assert_eq!(conf_login("rpcauth=user:abc$def\n"), None);
-        assert_eq!(conf_login("rpcuser=x\n"), None);
+        assert_eq!(conf_login("rpcauth=user:abc$def\n", "main"), None);
+        assert_eq!(conf_login("rpcuser=x\n", "main"), None);
+    }
+
+    /// As the node reads its conf: comments are left out, a commented-out line's login isn't taken, the network's own
+    /// section comes before the top, and another network's isn't used.
+    #[test]
+    fn a_conf_is_read_as_the_node_reads_it() {
+        assert_eq!(conf_login("#main.rpcuser=old\nrpcuser=alice\nrpcpassword=pw\n", "main"), Some(("alice".into(), "pw".into())));
+        assert_eq!(conf_login("# rpcuser=old\nrpcuser=alice\nrpcpassword=pw\n", "main"), Some(("alice".into(), "pw".into())));
+        assert_eq!(conf_login("rpcuser=alice # mine\nrpcpassword=pw#old\n", "main"), Some(("alice".into(), "pw".into())));
+        let conf = "rpcuser=top\nrpcpassword=tp\n[easynet]\nrpcuser=e\nrpcpassword=ep\n[main]\nrpcuser=m\nrpcpassword=mp\n";
+        assert_eq!(conf_login(conf, "easynet"), Some(("e".into(), "ep".into())));
+        assert_eq!(conf_login(conf, "main"), Some(("m".into(), "mp".into())));
+        assert_eq!(conf_login(conf, "regtest"), Some(("top".into(), "tp".into())));
+        assert_eq!(conf_login("test.rpcuser=t\ntest.rpcpassword=tp\nrpcuser=a\nrpcpassword=b\n", "main"), Some(("a".into(), "b".into())));
+        assert_eq!(conf_login("[test]\nrpcuser=t\nrpcpassword=tp\n", "main"), None);
+        // The section's user with the top's password, as the node takes each setting on its own.
+        assert_eq!(conf_login("rpcpassword=tp\n[easynet]\nrpcuser=e\n", "easynet"), Some(("e".into(), "tp".into())));
     }
 
     #[test]
     fn the_logins_come_in_bitwindows_order() {
-        let dir = std::env::temp_dir().join(format!("fb-ecash-logins-{}-{}", std::process::id(), rand::random::<u32>()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".cookie"), "__cookie__:abc\n").unwrap();
-        std::fs::write(dir.join("bitcoin.conf"), "rpcuser=user\nrpcpassword=password\n").unwrap();
-        let s = Settings { l1_datadir: Some(dir.to_string_lossy().into_owned()), ..Settings::default() };
-        let l = logins(&s, None);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = Folder::new("logins");
+        std::fs::write(dir.0.join(".cookie"), "__cookie__:abc\n").unwrap();
+        std::fs::write(dir.0.join("bitcoin.conf"), "rpcuser=user\nrpcpassword=password\n").unwrap();
+        let s = Settings { l1_datadir: Some(dir.0.to_string_lossy().into_owned()), ..Settings::default() };
+        // BitWindow's conf: this test's own, never the computer's.
+        let bw = dir.0.join("bitwindow-bitcoin.conf");
+        std::fs::write(&bw, "rpcuser=user\nrpcpassword=password\n").unwrap();
+        let l = logins_from(&s, None, &bw, "", "main");
         assert_eq!(l[0], ("__cookie__".into(), "abc".into(), false));
         // The conf's login is BitWindow's default, said as such, and not tried twice.
         assert_eq!(l[1], ("user".into(), "password".into(), true));
         assert_eq!(l.iter().filter(|x| x.0 == "user").count(), 1);
+        // BitWindow's conf with another password for "user": both are tried, each once.
+        std::fs::write(&bw, "rpcuser=user\nrpcpassword=other\n").unwrap();
+        let l = logins_from(&s, None, &bw, "", "main");
+        assert_eq!(l.iter().filter(|x| x.0 == "user").count(), 2);
+    }
+
+    /// A node of a network whose files are in a folder of their own (easynet's, regtest's) writes its cookie there:
+    /// found from the data folder above it, after one at the top.
+    #[test]
+    fn the_cookie_is_found_in_the_networks_folder() {
+        let dir = Folder::new("netcookie");
+        let s = Settings { l1_datadir: Some(dir.0.to_string_lossy().into_owned()), ..Settings::default() };
+        let none = dir.0.join("no-bitwindow.conf");
+        std::fs::create_dir_all(dir.0.join("easynet")).unwrap();
+        std::fs::write(dir.0.join("easynet").join(".cookie"), "__cookie__:easy\n").unwrap();
+        assert_eq!(logins_from(&s, None, &none, "easynet", "easynet")[0], ("__cookie__".into(), "easy".into(), false));
+        assert_ne!(logins_from(&s, None, &none, "", "main")[0].1, "easy", "another network's folder isn't looked in");
+        std::fs::create_dir_all(dir.0.join("regtest")).unwrap();
+        std::fs::write(dir.0.join("regtest").join(".cookie"), "__cookie__:reg\n").unwrap();
+        assert!(logins_from(&s, None, &none, "", "main").iter().any(|l| l.1 == "reg"));
+        std::fs::write(dir.0.join(".cookie"), "__cookie__:top\n").unwrap();
+        assert_eq!(logins_from(&s, None, &none, "easynet", "easynet")[0].1, "top");
     }
 
     #[test]
     fn a_typed_login_comes_first_and_its_password_is_this_users_only() {
-        let app = std::env::temp_dir().join(format!("fb-ecash-typed-{}-{}", std::process::id(), rand::random::<u32>()));
-        save_password(&app, Some("s3cret")).unwrap();
+        let app = Folder::new("typed");
+        save_password(&app.0, Some("s3cret")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(password_path(&app)).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(password_path(&app.0)).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        let s = Settings { l1_user: Some("alice".into()), ..Settings::default() };
-        assert_eq!(logins(&s, Some(&app))[0], ("alice".into(), "s3cret".into(), false));
+        // The node's folder and BitWindow's conf: this test's own, never the computer's.
+        let s = Settings { l1_user: Some("alice".into()), l1_datadir: Some(app.0.to_string_lossy().into_owned()), ..Settings::default() };
+        let none = app.0.join("no-bitwindow.conf");
+        assert_eq!(logins_from(&s, Some(&app.0), &none, "", "main")[0], ("alice".into(), "s3cret".into(), false));
         // Forgotten: back to the usual order.
-        save_password(&app, Some("")).unwrap();
-        assert!(!password_path(&app).exists());
-        assert_ne!(logins(&s, Some(&app))[0].0, "alice");
-        let _ = std::fs::remove_dir_all(&app);
+        save_password(&app.0, Some("")).unwrap();
+        assert!(!password_path(&app.0).exists());
+        assert_ne!(logins_from(&s, Some(&app.0), &none, "", "main")[0].0, "alice");
     }
 }

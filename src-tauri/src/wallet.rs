@@ -145,9 +145,17 @@ pub(crate) async fn opened_with(
     if let Saved::Key { key, may_move } = &saved {
         match pass_once(c, guard, key, secs).await {
             Ok(()) => {
-                // On its key already: a words wallet that moved under v0.7.20 gets its time recorded now.
-                if let (Some(dir), Some(n)) = (app_dir, crate::recovery::is_words_wallet(c.wallet())) {
-                    crate::recovery::note_words_key(dir, n);
+                // On its key already: a wallet whose move has no time recorded (a words wallet that moved under v0.7.20,
+                // or a record that couldn't be written) gets it now. It opens with its key, not the words' passphrase,
+                // so it isn't listed as sharing that passphrase (a mark left from before the move goes).
+                if let Some(dir) = app_dir {
+                    if is_main(c.wallet()) {
+                        crate::recovery::note_wallet_key(dir, info.as_ref().and_then(|i| i["hdmasterkeyid"].as_str()));
+                    } else if let Some(n) = crate::recovery::is_words_wallet(c.wallet()) {
+                        crate::recovery::note_words_key(dir, n);
+                    }
+                    let name = c.wallet().map(String::from).or_else(crate::rpc::main_wallet).unwrap_or_else(|| "wallet.dat".into());
+                    crate::recovery::note_same_pass(dir, &name, false);
                 }
                 return Ok(key.clone());
             }
@@ -164,6 +172,8 @@ pub(crate) async fn opened_with(
                     } else if let Some(n) = crate::recovery::is_words_wallet(c.wallet()) {
                         crate::recovery::note_words_key(dir, n);
                     }
+                    let name = c.wallet().map(String::from).or_else(crate::rpc::main_wallet).unwrap_or_else(|| "wallet.dat".into());
+                    crate::recovery::note_same_pass(dir, &name, false);
                 }
                 pass_once(c, guard, key, secs).await.map_err(|e| e.for_ui())?;
                 return Ok(key.clone());
@@ -232,10 +242,14 @@ pub async fn lock(c: &mut FreeBankClient) -> Result<WalletStatus, String> {
     status(c).await
 }
 
-/// `{encrypted, unlocked_until}`
+/// `{encrypted, unlocked_until}`. `main`: of the main wallet, whichever wallet the screens chose (an action that works on
+/// main, such as moving coins to the words' key).
 #[tauri::command]
-pub async fn wallet_status(client: State<'_, ClientState>) -> Result<WalletStatus, String> {
+pub async fn wallet_status(client: State<'_, ClientState>, main: Option<bool>) -> Result<WalletStatus, String> {
     let mut c = client.lock().await;
+    if main == Some(true) {
+        return status(&mut c.for_main()).await;
+    }
     status(&mut c).await
 }
 
@@ -247,15 +261,22 @@ pub async fn wallet_unlock(
     mgr: State<'_, Arc<crate::node::NodeManager>>,
     passphrase: String,
     seconds: i64,
+    main: Option<bool>,
 ) -> Result<WalletStatus, String> {
     let mut c = client.lock().await;
+    if main == Some(true) {
+        return unlock(&mut c.for_main(), &guard, Some(&mgr.app_dir), passphrase, seconds).await;
+    }
     unlock(&mut c, &guard, Some(&mgr.app_dir), passphrase, seconds).await
 }
 
 /// Lock the wallet now; returns the new status.
 #[tauri::command]
-pub async fn wallet_lock(client: State<'_, ClientState>) -> Result<WalletStatus, String> {
+pub async fn wallet_lock(client: State<'_, ClientState>, main: Option<bool>) -> Result<WalletStatus, String> {
     let mut c = client.lock().await;
+    if main == Some(true) {
+        return lock(&mut c.for_main()).await;
+    }
     lock(&mut c).await
 }
 

@@ -45,6 +45,8 @@ struct Kept {
     pass: Zeroizing<String>,
     wallet: Option<String>,
     url: Option<String>,
+    /// The app's folder, where the saved words are: a kept passphrase the wallet no longer takes may give their key.
+    dir: Option<std::path::PathBuf>,
 }
 
 /// An automatic attest sent: at what height, and its txid.
@@ -81,7 +83,7 @@ impl AutoAttest {
 impl AutoAttest {
     /// Automatic attests on, with a round under way since `since`.
     pub(crate) fn under_way_since(&self, since: std::time::Instant) {
-        *self.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url: None });
+        *self.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url: None, dir: None });
         *self.under_way.lock().unwrap() = Some(since);
     }
 }
@@ -262,7 +264,8 @@ pub async fn auto_attest_on(
     if relock {
         let _ = wallet::lock(&mut c).await;
     }
-    *state.kept.lock().unwrap() = Some(Kept { pass, wallet: c.wallet().map(String::from), url: c.url().map(String::from) });
+    *state.kept.lock().unwrap() =
+        Some(Kept { pass, wallet: c.wallet().map(String::from), url: c.url().map(String::from), dir: Some(mgr.app_dir.clone()) });
     crate::activity::note("automatic house attests on");
     Ok(true)
 }
@@ -287,10 +290,10 @@ pub struct Attested {
 /// left as it was if someone had it unlocked. Err when the passphrase no longer opens it, or FreeBank now talks to
 /// another node: it is dropped.
 pub async fn round(c: &mut FreeBankClient, guard: &RelockState, state: &AutoAttest) -> Result<Vec<Attested>, String> {
-    let (pass, wallet, url) = {
+    let (pass, wallet, url, dir) = {
         let k = state.kept.lock().unwrap();
         let Some(k) = k.as_ref() else { return Ok(vec![]) };
-        (k.pass.clone(), k.wallet.clone(), k.url.clone())
+        (k.pass.clone(), k.wallet.clone(), k.url.clone(), k.dir.clone())
     };
     if c.url() != url.as_deref() {
         state.kept.lock().unwrap().take();
@@ -298,12 +301,35 @@ pub async fn round(c: &mut FreeBankClient, guard: &RelockState, state: &AutoAtte
     }
     let screens = c.wallet().map(String::from);
     c.set_wallet(wallet.clone());
-    let r = round_on(c, guard, state, &pass, &wallet_key(wallet.as_deref())).await;
+    let w = wallet_key(wallet.as_deref());
+    let mut r = round_on(c, guard, state, &pass, &w).await;
+    if r.as_ref().is_err_and(|e| e == ERR_PASS_CHANGED) {
+        // The kept passphrase may be the words' one from before the wallet moved to their key (the next screen unlock
+        // after the words are confirmed moves it): the key it gives is tried once, and kept from then on.
+        if let Some(key) = moved_key(c, dir.as_deref(), &pass).await {
+            r = round_on(c, guard, state, &key, &w).await;
+            if r.is_ok() {
+                if let Some(k) = state.kept.lock().unwrap().as_mut().filter(|k| k.wallet == wallet && *k.pass == *pass) {
+                    k.pass = key;
+                }
+            }
+        }
+    }
     c.set_wallet(screens);
     if r.as_ref().is_err_and(|e| e == ERR_PASS_CHANGED) {
         state.kept.lock().unwrap().take();
     }
     r
+}
+
+/// The words' key a kept passphrase gives for the client's wallet, when that's not the passphrase itself.
+async fn moved_key(c: &mut FreeBankClient, dir: Option<&std::path::Path>, pass: &str) -> Option<Zeroizing<String>> {
+    let dir = dir?;
+    let info = c.call_ui("getwalletinfo", vec![]).await.ok()?;
+    match crate::wallet_pass::for_wallet(dir, pass, &info).await {
+        crate::wallet_pass::Saved::Key { key, .. } if *key != *pass => Some(key),
+        _ => None,
+    }
 }
 
 async fn round_on(c: &mut FreeBankClient, guard: &RelockState, state: &AutoAttest, pass: &str, w: &str) -> Result<Vec<Attested>, String> {
@@ -461,6 +487,51 @@ mod tests {
         assert!(!due(&v("deferred", 5400, 1425), AUTO_WITHIN));
     }
 
+    /// Automatic attests kept the words' passphrase, and the wallet has since moved to the words' key: the round tries
+    /// the key that passphrase gives, attests, and keeps the key, rather than turning automatic attests off.
+    #[tokio::test]
+    async fn a_wallet_moved_to_the_words_key_keeps_attesting() {
+        let dir = crate::node::testnode::temp("attest-moved");
+        let e = crate::seed::new_entropy();
+        let hd = crate::seed::freebank_hd_seed(&e).unwrap();
+        let id = crate::seed::key_id(&hd).unwrap();
+        let sealed = crate::seed::seal(&e, &id, "pw", crate::seed::Kdf { m_kib: 64, t: 1, p: 1 }).unwrap();
+        let path = crate::seed::seed_path(&dir);
+        crate::seed::private_dir(path.parent().unwrap()).unwrap();
+        crate::seed::write_private(&path, &sealed).unwrap();
+        let key = crate::wallet_pass::key(&e, 0);
+        let (k, hdid) = (key.to_string(), crate::seed::key_id_hex(&id));
+        let pk = format!("02{}", "11".repeat(32));
+        let (c, calls) = crate::rpc::stub::serve(move |m, p| match m {
+            "getblockcount" => Ok(json!(100)),
+            "listhouses" => Ok(json!([{"id": 7, "classid": "x", "effective_status": "deferred", "lastattestheight": 90,
+                "attest_deadline": 378, "defer_silence_insolvent_height": 105, "partners": [{"pubkey": pk}]}])),
+            "getaddressinfo" => Ok(json!({"ismine": true})),
+            "listunspent" => Ok(json!([])),
+            "getwalletinfo" => Ok(json!({"unlocked_until": 0, "hdmasterkeyid": hdid})),
+            "walletpassphrase" if p[0] == json!(k) => Ok(Value::Null),
+            "walletpassphrase" => Err((-14, "Error: The wallet passphrase entered was incorrect.".into())),
+            "walletlock" => Ok(Value::Null),
+            "attesthouse" => Ok(json!({"txid": "t1"})),
+            _ => Err((-32601, "Method not found".into())),
+        });
+        let url = c.url().map(String::from);
+        let mut c = c;
+        let guard = RelockState::default();
+        let state = AutoAttest::default();
+        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url, dir: Some(dir.clone()) });
+        let done = round(&mut c, &guard, &state).await.unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].result, Ok(json!("t1")));
+        assert_eq!(state.kept.lock().unwrap().as_ref().map(|k| k.pass.to_string()), Some(key.to_string()), "the key is kept");
+        assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "attesthouse"));
+        // Neither the key nor the passphrase opens it: automatic attests go off, as before.
+        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("other".into()), wallet: None, url: c.url().map(String::from), dir: Some(dir.clone()) });
+        state.tried.lock().unwrap().clear();
+        assert_eq!(round(&mut c, &guard, &state).await.unwrap_err(), ERR_PASS_CHANGED);
+        assert!(state.kept.lock().unwrap().is_none());
+    }
+
     /// A round that hasn't finished after STUCK is noticed, counted from when it started waiting for the wallet's
     /// client (held here, as a long screen action or a stuck call would); once it's done, or with automatic attests
     /// off, nothing is said.
@@ -477,7 +548,7 @@ mod tests {
         let client = Arc::new(Mutex::new(c));
         let guard = RelockState::default();
         let state = Arc::new(AutoAttest::default());
-        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url });
+        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("pw".into()), wallet: None, url, dir: None });
         let later = |m: u64| Instant::now() + Duration::from_secs(m * 60);
         assert_eq!(state.stuck_minutes(later(6)), None, "no round under way");
         let held = client.clone().lock_owned().await;
@@ -511,7 +582,7 @@ mod tests {
         let house: u64 = env("FB_TEST_HOUSE").parse().unwrap();
         let guard = RelockState::default();
         let state = AutoAttest::default();
-        let keep = |pass: &str| Kept { pass: Zeroizing::new(pass.into()), wallet: Some(wallet.clone()), url: Some(env("FB_TEST_RPC")) };
+        let keep = |pass: &str| Kept { pass: Zeroizing::new(pass.into()), wallet: Some(wallet.clone()), url: Some(env("FB_TEST_RPC")), dir: None };
         // The screens look at the node's default wallet: the round still runs on the kept one, and puts theirs back.
         c.set_wallet(None);
         assert!(round(&mut c, &guard, &state).await.unwrap().is_empty(), "nothing without the passphrase");
@@ -528,7 +599,7 @@ mod tests {
         c.set_wallet(Some(wallet.clone()));
         assert_eq!(wallet::status(&mut c).await.unwrap().unlocked_until, 0, "the wallet is locked again");
         // Another node: dropped.
-        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("x".into()), wallet: Some(wallet), url: Some("http://elsewhere".into()) });
+        *state.kept.lock().unwrap() = Some(Kept { pass: Zeroizing::new("x".into()), wallet: Some(wallet), url: Some("http://elsewhere".into()), dir: None });
         assert_eq!(round(&mut c, &guard, &state).await.unwrap_err(), ERR_OTHER_NODE);
     }
 }

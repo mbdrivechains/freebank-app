@@ -127,34 +127,40 @@ pub const NUMBERS_ASTRAY: &str =
 /// across its rows). Anything else is refused rather than guessed at. The same rule is `wordsIn` in
 /// `src/lib/walletSeed.ts`.
 fn tokens(text: &str) -> Result<Vec<String>, String> {
-    let mut numbered: Vec<(Option<usize>, String)> = Vec::new();
+    // The words sit in a vector wiped on every return, their numbers apart, so a refusal part way leaves no copy of
+    // them behind; each word, lower-cased, is wiped unless it moves into that vector.
+    let mut words: Zeroizing<Vec<String>> = Zeroizing::new(Vec::new());
+    let mut nums: Vec<Option<usize>> = Vec::new();
     let mut number = None;
     let mut numbers = 0;
     for t in text.split(|c: char| c.is_whitespace() || c == ',' || c == '\u{feff}') {
-        let t = t.trim().to_lowercase();
+        let mut t = Zeroizing::new(t.trim().to_lowercase());
         let n = t.trim_start_matches(['(', '#']).trim_end_matches(['.', ')', ':']);
+        let listed = (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).then(|| n.parse::<usize>().unwrap_or(0));
         if t.is_empty() {
             continue;
-        } else if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+        } else if let Some(n) = listed {
             if number.is_some() {
                 return Err(NUMBERS_ASTRAY.into());
             }
-            number = Some(n.parse::<usize>().unwrap_or(0));
+            number = Some(n);
             numbers += 1;
         } else {
-            numbered.push((number.take(), t));
+            nums.push(number.take());
+            words.push(std::mem::take(&mut *t));
         }
     }
     if numbers == 0 {
-        return Ok(numbered.into_iter().map(|(_, t)| t).collect());
+        return Ok(std::mem::take(&mut *words));
     }
-    let mut order: Vec<usize> = numbered.iter().filter_map(|(n, _)| *n).collect();
+    let mut order: Vec<usize> = nums.iter().filter_map(|n| *n).collect();
     order.sort_unstable();
-    if number.is_some() || order.len() != numbered.len() || !order.iter().enumerate().all(|(i, &n)| n == i + 1) {
+    if number.is_some() || order.len() != words.len() || !order.iter().enumerate().all(|(i, &n)| n == i + 1) {
         return Err(NUMBERS_ASTRAY.into());
     }
-    numbered.sort_by_key(|(n, _)| *n);
-    Ok(numbered.into_iter().map(|(_, t)| t).collect())
+    let mut at: Vec<usize> = (0..words.len()).collect();
+    at.sort_by_key(|&i| nums[i]);
+    Ok(at.into_iter().map(|i| std::mem::take(&mut words[i])).collect())
 }
 
 /// What the restore screen says while the words are typed.

@@ -89,8 +89,9 @@ fn clean_label(label: &str) -> Result<String, String> {
     Ok(l)
 }
 
-/// A file name for a wallet from its label: lowercase letters, digits and dashes, not one already taken.
-fn file_name(label: &str, taken: &[String]) -> String {
+/// A file name for a wallet from its label: lowercase letters, digits and dashes, not one already taken nor one whose
+/// file is in the wallet folder already (`on_disk`: a wallet taken off the list leaves its file there).
+fn file_name(label: &str, taken: &[String], on_disk: impl Fn(&str) -> bool) -> String {
     let mut slug: String = label
         .to_lowercase()
         .chars()
@@ -103,7 +104,7 @@ fn file_name(label: &str, taken: &[String]) -> String {
     }
     let mut name = format!("file-{}", slug);
     let mut n = 2;
-    while taken.contains(&name) {
+    while taken.contains(&name) || on_disk(&name) {
         name = format!("file-{}-{}", slug, n);
         n += 1;
     }
@@ -308,8 +309,8 @@ pub async fn wallet_add_file(
     }
     let mut s = mgr.settings.lock().await.clone();
     let taken: Vec<String> = s.extra_wallets.iter().map(|w| w.name.clone()).collect();
-    let name = file_name(&label, &taken);
     let dir = crate::recovery::wallet_dir(std::path::Path::new(&s.datadir));
+    let name = file_name(&label, &taken, |n| dir.join(n).exists());
     let path = dir.join(&name);
     if path.exists() {
         return Err(format!("{} already exists; FreeBank won't replace it.", path.display()));
@@ -318,6 +319,7 @@ pub async fn wallet_add_file(
         let mut f = crate::node::install::private_file(&path).map_err(|e| format!("Couldn't write {}: {}", path.display(), e))?;
         f.write_all(&bytes).map_err(|e| e.to_string())?;
     }
+    let saved_main = s.main_wallet.clone();
     if s.main_wallet.is_none() {
         s.main_wallet = Some(main_name(&mgr, &s).await);
     }
@@ -326,9 +328,7 @@ pub async fn wallet_add_file(
     crate::rpc::set_main_wallet(s.main_wallet.clone());
     let opened = root.call_root("loadwallet", vec![json!(name)]).await;
     if let Err(e) = opened {
-        if s.extra_wallets.is_empty() {
-            crate::rpc::set_main_wallet(None);
-        }
+        crate::rpc::set_main_wallet(main_after_failed_open(saved_main, s.extra_wallets.is_empty(), crate::rpc::main_wallet()));
         let _ = std::fs::remove_file(&path);
         return Err(format!("The FreeBank node couldn't open that wallet: {}", say(e)));
     }
@@ -338,18 +338,43 @@ pub async fn wallet_add_file(
     Ok(views(&mgr, &s).await)
 }
 
+/// The main wallet's name for unnamed calls after a wallet file didn't open: with no other wallet of the list open, what
+/// settings held before (a name add-words or a hosted wallet set stays, since those wallets are open too); else as it
+/// is (`now`).
+fn main_after_failed_open(saved: Option<String>, alone: bool, now: Option<String>) -> Option<String> {
+    if alone {
+        saved
+    } else {
+        now
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wallet_file_that_wont_open_leaves_the_main_wallets_name_as_settings_had_it() {
+        // Named before (a hosted wallet or words wallet is open beside it): it stays named.
+        assert_eq!(main_after_failed_open(Some("wallet.dat".into()), true, Some("wallet.dat".into())), Some("wallet.dat".into()));
+        // Unnamed before: unnamed again.
+        assert_eq!(main_after_failed_open(None, true, Some("wallet.dat".into())), None);
+        // Other wallets of the list open: as it is.
+        assert_eq!(main_after_failed_open(None, false, Some("wallet.dat".into())), Some("wallet.dat".into()));
+    }
 
     #[test]
     fn names_and_indexes() {
         let w = |name: &str, index: Option<u32>| ExtraWallet { name: name.into(), label: "x".into(), kind: "words".into(), index };
         assert_eq!(next_index(&[]), 1);
         assert_eq!(next_index(&[w("words-1", Some(1)), w("file-a", None), w("words-3", Some(3))]), 4);
-        assert_eq!(file_name("My Savings!", &[]), "file-my-savings");
-        assert_eq!(file_name("My Savings!", &["file-my-savings".into()]), "file-my-savings-2");
-        assert_eq!(file_name("ŧ", &[]), "file-wallet");
+        let none = |_: &str| false;
+        assert_eq!(file_name("My Savings!", &[], none), "file-my-savings");
+        assert_eq!(file_name("My Savings!", &["file-my-savings".into()], none), "file-my-savings-2");
+        assert_eq!(file_name("ŧ", &[], none), "file-wallet");
+        // A file left in the wallet folder (its wallet taken off the list) is skipped too, never refused as there.
+        let left = |n: &str| n == "file-my-savings" || n == "file-my-savings-2";
+        assert_eq!(file_name("My Savings!", &[], left), "file-my-savings-3");
         assert!(clean_label("").is_err());
         assert!(clean_label(&"x".repeat(33)).is_err());
         assert_eq!(clean_label("  House\n ").unwrap(), "House");

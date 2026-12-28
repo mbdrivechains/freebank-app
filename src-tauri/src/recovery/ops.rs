@@ -26,6 +26,12 @@ pub(crate) fn open_saved(app_dir: &Path, pass: &str) -> Result<(seed::Entropy, [
                 return Err(OpenError::WrongPassphrase.for_ui());
             };
             let v = seed::open(&newer, pass).map_err(|_| OpenError::WrongPassphrase.for_ui())?;
+            // Only a copy of these same words is finished. One of other words (a change stopped half way, then new
+            // words saved) is set aside, never put in place of the words saved since.
+            if seed::file_key_id(&newer).ok() != seed::file_key_id(&bytes).ok() {
+                let _ = super::job::keep_aside(&pending);
+                return Err(OpenError::WrongPassphrase.for_ui());
+            }
             std::fs::rename(&pending, &path).map_err(|e| format!("Couldn't finish updating {}: {}", path.display(), e))?;
             Ok(v)
         }
@@ -204,7 +210,12 @@ pub(crate) async fn change_passphrase(
     }
     drop(key);
     if let Err(e) = r {
-        let _ = std::fs::remove_file(&pending_path);
+        // The new copy goes only if this call wrote it and the FreeBank node certainly changed nothing. After an answer
+        // that never came the node may hold the new passphrase, and an earlier call's copy may be the words' only one
+        // under the node's passphrase: both stay.
+        if sealed.is_some() && e.did_nothing() {
+            let _ = std::fs::remove_file(&pending_path);
+        }
         put_words_back(moved, &old).await;
         return Err(if is_code(&e, RPC_WALLET_PASSPHRASE_INCORRECT) {
             "That isn't your current passphrase.".into()
@@ -248,6 +259,8 @@ pub(crate) async fn change_passphrase(
     if let Some(dir) = path.parent() {
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
+    // The words open with the new passphrase now: a wallet of another seed left on the old one no longer shares it.
+    super::clear_same_pass(app_dir);
     Ok(Changed { seed_file: "updated", note })
 }
 
@@ -440,6 +453,14 @@ pub(crate) fn claim_upload(token: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// An upload claimed for a job that didn't start, put back for the next try, unless a newer one has taken its place.
+pub(crate) fn put_upload_back(token: &str, path: PathBuf) {
+    let mut u = UPLOAD.lock().unwrap();
+    if u.is_none() {
+        *u = Some((token.to_string(), path));
+    }
+}
+
 // ---- Move coins onto the new words ----
 
 /// Coins the wallet holds on addresses the current HD seed doesn't cover (an older seed's, or keys
@@ -559,7 +580,8 @@ pub(crate) async fn move_coins(c: &mut FreeBankClient) -> Result<Moved, String> 
     let to = c.call_ui("getnewaddress", vec![json!(""), json!("legacy")]).await?;
     let to = to.as_str().ok_or("Your FreeBank node didn't give a new address.")?.to_string();
     let a = c.call_ui("getaddressinfo", vec![json!(to)]).await?;
-    if current.is_none() || a["hdmasterkeyid"].as_str().map(String::from) != current {
+    // The coins go only to this wallet: an address it owns (ismine), from the recovery words' seed.
+    if current.is_none() || a["hdmasterkeyid"].as_str().map(String::from) != current || a["ismine"].as_bool() != Some(true) {
         return Err("Your FreeBank node's new address isn't from your recovery words' seed, so nothing was moved.".into());
     }
     let inputs: Vec<Value> = old.picked.iter().map(|u| json!({"txid": u["txid"], "vout": u["vout"]})).collect();

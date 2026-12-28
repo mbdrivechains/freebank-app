@@ -3037,6 +3037,19 @@ impl Phone {
         Ok(Cleared::Approved)
     }
 
+    /// A payment `clear_desktop` counted went out costing `sats` more than it counted (a fee the wallet set as it built
+    /// the transaction): the rest counts now. It has gone, so there is nothing to ask.
+    pub fn count_more(&self, cleared: &Cleared, sats: u64) {
+        let Cleared::Counted { .. } = cleared else { return };
+        if sats == 0 {
+            return;
+        }
+        let now = self.now();
+        let mut c = self.config.lock().unwrap();
+        c.desk_spent.push((now, sats));
+        let _ = self.store.save_config(&c);
+    }
+
     /// A payment `clear_desktop` counted didn't go out: it no longer counts.
     pub fn uncount(&self, cleared: Cleared) {
         let Cleared::Counted { at, sats } = cleared else { return };
@@ -3461,6 +3474,10 @@ pub const CREDIT_PAYMENTS: &[&str] = &[
     // fee; nothing else leaves the wallet.
     "sethouseratekey",
     "posthouserate",
+    // Settlement between houses (node v0.2.22): starting and joining a round, each paying a fee. Funding and signing a
+    // round have their own commands (house.rs netting_fund, netting_sign), held there.
+    "createnetting",
+    "joinnetting",
 ];
 
 /// The node's fee for a token or house-rate call that leaves it out (0.001 sECX, the node's ParseFee default).
@@ -3595,6 +3612,11 @@ pub fn credit_payment_with(method: &str, p: &[Value], f: &CreditFacts) -> Option
             (pledged, format!("Register a house, pledging {} sECX", e(pledged)))
         }
         "attesthouse" => (Some(0), format!("Attest house #{}'s reserves", id(0))),
+        // Settlement between houses: starting or joining a round pays fees (moving the house's notes onto one key
+        // first, and the round's own fee for the house that starts it); what a house pays in the round counts when it
+        // funds and signs (house.rs).
+        "createnetting" => (Some(0), format!("Start a netting round as house #{}", id(0))),
+        "joinnetting" => (Some(0), format!("Join a netting round as house #{}", id(0))),
         "registertokenkeyset" => (Some(0), format!("Record house #{}'s token keyset", id(0))),
         "removepoolliquidity" => (Some(0), format!("Take liquidity out of pool #{}", id(0))),
         "claimbillescrow" => (Some(0), format!("Claim bill #{}'s bond", id(0))),
@@ -3669,6 +3691,11 @@ fn gram_payment(method: &str, p: &[Value], f: &CreditFacts) -> (u64, Approve) {
             (pledged, format!("Register a house, pledging {} sECX", e(pledged)))
         }
         "attesthouse" => (Some(0), format!("Attest house #{}'s reserves", id(0))),
+        // Settlement between houses: starting or joining a round pays fees (moving the house's notes onto one key
+        // first, and the round's own fee for the house that starts it); what a house pays in the round counts when it
+        // funds and signs (house.rs).
+        "createnetting" => (Some(0), format!("Start a netting round as house #{}", id(0))),
+        "joinnetting" => (Some(0), format!("Join a netting round as house #{}", id(0))),
         "registertokenkeyset" => (Some(0), format!("Record house #{}'s token keyset", id(0))),
         "claimbillescrow" => (Some(0), format!("Claim bill #{}'s bond", id(0))),
         "addhousemembers" | "removehousemembers" => {

@@ -346,12 +346,14 @@ pub fn phone_approve_cancel_scheduled(phone: State<'_, PhoneState>) -> Result<()
 pub struct HostedInfo {
     pub phones: Vec<super::hosted::HostedView>,
     pub asks: Vec<super::hosted::HostedAsk>,
+    /// While the day's cap on member fees and fee floats holds a join or a move back: when it frees (unix seconds).
+    pub members_wait: Option<u64>,
 }
 
 #[tauri::command]
 pub fn phone_hosted(phone: State<'_, PhoneState>) -> Result<HostedInfo, String> {
     let p = phone.get()?;
-    Ok(HostedInfo { phones: p.hosted_list(), asks: p.hosted_pending() })
+    Ok(HostedInfo { phones: p.hosted_list(), asks: p.hosted_pending(), members_wait: p.float_wait() })
 }
 
 /// Allow or refuse an invited phone from the desktop (the inviting phone can too).

@@ -378,8 +378,18 @@ pub(crate) async fn save_words(app_dir: &Path, entropy: &Entropy, id: &[u8; 20],
             keep_aside(&path)?;
         }
     }
+    // A copy a passphrase change left half way is of the words before these: set aside, it never replaces them.
+    let pending = path.with_file_name("seed.enc.new");
+    if pending.exists() {
+        keep_aside(&pending)?;
+    }
     seed::write_private(&path, &sealed)?;
     let mut r = Record::load(app_dir);
+    // Other words: the main wallet's move to the old words' key no longer stands for these (it moves to theirs).
+    if r.seed_id.as_deref() != Some(seed::key_id_hex(id).as_str()) {
+        r.wallet_key_at = None;
+        r.key_seed_id = None;
+    }
     r.seed_id = Some(seed::key_id_hex(id));
     r.seed_set_at = Some(now());
     r.words_confirmed_at = confirmed.then(now);
@@ -525,11 +535,22 @@ pub(crate) async fn replace_wallet(mgr: &NodeManager, s: &Settings, with: Option
     let moved = if wallet.exists() { Some(move_wallet_aside(&datadir, &wallet)?) } else { None };
     if let Some(src) = with {
         if let Err(e) = copy_private(src, &wallet) {
-            // Put the wallet back where it was.
+            // Put the wallet back where it was (across disks too: the data folder may be a disk of its own). If it
+            // can't go back, its folder is recorded and named, so it is neither lost nor taken for a stranger's.
             if let Some(m) = &moved {
-                let _ = std::fs::rename(m, &wallet);
-                if let Some(d) = m.parent() {
-                    let _ = std::fs::remove_dir(d);
+                let _ = std::fs::remove_file(&wallet);
+                match move_back(m, &wallet) {
+                    Ok(()) => {
+                        if let Some(d) = m.parent() {
+                            let _ = std::fs::remove_dir(d);
+                        }
+                    }
+                    Err(back) => {
+                        if let Some(d) = m.parent() {
+                            let _ = record_moved_aside(mgr, d).await;
+                        }
+                        return Err(format!("{e}. {back}. Your wallet is kept at {}.", m.display()));
+                    }
                 }
             }
             return Err(e);
@@ -587,6 +608,15 @@ pub(crate) fn move_wallet_aside(datadir: &Path, wallet: &Path) -> Result<PathBuf
         std::fs::remove_file(wallet).map_err(|e| format!("Couldn't move {}: {}", wallet.display(), e))?;
     }
     Ok(dest)
+}
+
+/// Move the wallet set aside at `m` back to `wallet`, across disks too (copied, then the set-aside one removed).
+fn move_back(m: &Path, wallet: &Path) -> Result<(), String> {
+    move_back_with(m, wallet, &|a, b| std::fs::rename(a, b))
+}
+
+pub(super) fn move_back_with(m: &Path, wallet: &Path, rename: &crate::fsmove::Rename) -> Result<(), String> {
+    crate::fsmove::move_with(m, wallet, rename).map_err(|e| format!("Couldn't move {} back: {}", m.display(), e))
 }
 
 /// Copy `from` to a new file `to`, readable by this user only, flushed to disk.
@@ -704,11 +734,37 @@ async fn wallet_back(mgr: &NodeManager, s: &Settings, to: &Back<'_>, report: &Re
             let _ = note_unscanned(&mgr.app_dir, to.was);
             back
         }
-        Err(b) => format!(
-            "Your FreeBank node couldn't use that backup ({}), and FreeBank couldn't put your wallet back: {} Your wallet is kept at {}.",
-            why,
-            b,
-            moved.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default()
+        Err(b) => {
+            if matches!(b, PutBack::NotStarted(_)) {
+                let _ = note_unscanned(&mgr.app_dir, to.was);
+            }
+            not_back_words(why, &b, moved)
+        }
+    }
+}
+
+/// How putting the wallet back fell short.
+#[derive(Debug)]
+pub(super) enum PutBack {
+    /// The wallet isn't back in place: it stays where it was moved to (if it was moved).
+    NotBack(String),
+    /// The wallet is back in place, but the FreeBank node didn't start again.
+    NotStarted(String),
+}
+
+/// What the holder is told when putting the wallet back fell short after a backup the node couldn't use (`why`): where
+/// the wallet is only when it isn't back.
+pub(super) fn not_back_words(why: &str, b: &PutBack, moved: Option<&Path>) -> String {
+    match (b, moved) {
+        (PutBack::NotBack(e), Some(m)) => format!(
+            "Your FreeBank node couldn't use that backup ({why}), and FreeBank couldn't put your wallet back: {e} Your \
+             wallet is kept at {}.",
+            m.display()
+        ),
+        (PutBack::NotBack(e), None) => format!("Your FreeBank node couldn't use that backup ({why}), and FreeBank couldn't put your wallet back: {e}"),
+        (PutBack::NotStarted(e), _) => format!(
+            "Your FreeBank node couldn't use that backup ({why}). FreeBank put your wallet back, but couldn't start the \
+             FreeBank node again: {e}"
         ),
     }
 }
@@ -739,12 +795,12 @@ pub(crate) async fn open_restored(
 }
 
 /// After a backup the node couldn't use: the wallet goes back in its place and the node starts.
-async fn put_back(mgr: &NodeManager, s: &Settings, wallet: &Path, moved: Option<&Path>, report: &Report) -> Result<(), String> {
-    process::stop(mgr).await?;
+async fn put_back(mgr: &NodeManager, s: &Settings, wallet: &Path, moved: Option<&Path>, report: &Report) -> Result<(), PutBack> {
+    process::stop(mgr).await.map_err(PutBack::NotBack)?;
     // The copy of the backup goes; the user still has the file they chose.
-    std::fs::remove_file(wallet).map_err(|e| format!("Couldn't remove {}: {}", wallet.display(), e))?;
+    std::fs::remove_file(wallet).map_err(|e| PutBack::NotBack(format!("Couldn't remove {}: {}", wallet.display(), e)))?;
     if let Some(m) = moved {
-        std::fs::rename(m, wallet).map_err(|e| format!("Couldn't move {} back: {}", m.display(), e))?;
+        move_back(m, wallet).map_err(PutBack::NotBack)?;
         if let Some(d) = m.parent() {
             let _ = std::fs::remove_dir(d);
             if !d.exists() {
@@ -753,7 +809,7 @@ async fn put_back(mgr: &NodeManager, s: &Settings, wallet: &Path, moved: Option<
         }
     }
     report.aside(None);
-    start_and_wait(mgr, s, report).await
+    start_and_wait(mgr, s, report).await.map_err(PutBack::NotStarted)
 }
 
 // ---- The scan ----

@@ -16,6 +16,7 @@
   let words = "";
   let hasPass = false;
   let pass = "";
+  let walletPass = "";
   let busy: "" | "find" | "move" = "";
   let error = "";
   let note = "";
@@ -31,6 +32,7 @@
   function forget() {
     words = "";
     pass = "";
+    walletPass = "";
     hasPass = false;
     found = null;
     note = "";
@@ -84,7 +86,7 @@
     busy = "move";
     error = "";
     try {
-      sent = await ecashOtherMove(found.id, words, hasPass ? pass : "");
+      sent = await ecashOtherMove(found.id, words, hasPass ? pass : "", walletPass);
       forget();
       dispatch("moved", sent);
     } catch (e) {
@@ -172,9 +174,13 @@
           {coins(found.arrives)} arrives in this eCash wallet, at <span class="mono bi-wrap">{found.to}</span>; the fee is
           {coins(found.fee)}.
         </p>
-        <div class="row-actions">
-          <button on:click={move} disabled={!!busy} data-testid="ecash-bring-in-move">{busy === "move" ? "Moving…" : "Move them in"}</button>
-        </div>
+        <form class="bi-form" on:submit|preventDefault={move}>
+          <label class="field-label" for="bi-wallet-pass">Wallet passphrase</label>
+          <input id="bi-wallet-pass" type="password" bind:value={walletPass} autocomplete="current-password" />
+          <div class="row-actions">
+            <button type="submit" disabled={!!busy || !walletPass} data-testid="ecash-bring-in-move">{busy === "move" ? "Moving…" : "Move them in"}</button>
+          </div>
+        </form>
       {/if}
     {/if}
   {/if}

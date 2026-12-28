@@ -27,16 +27,35 @@ struct Pending {
     to_bids: bool,
     /// From the bidding wallet back to the main one (signed with the key file; confirmed with no passphrase).
     from_bids: bool,
+    /// A move into the bidding wallet: its address's place there, so the confirm can check the address is the words'
+    /// own and not only ecash.json's.
+    to_place: Option<(u32, u32)>,
     at: Instant,
 }
 
 /// Keep a prepared payment for its confirm, and give its id.
 fn book(q: wallet::Quote, to_bids: bool, from_bids: bool) -> String {
+    book_placed(q, to_bids, from_bids, None)
+}
+
+fn book_placed(q: wallet::Quote, to_bids: bool, from_bids: bool, to_place: Option<(u32, u32)>) -> String {
     let id = format!("{:016x}", rand::random::<u64>());
     let mut book = BOOK.lock().unwrap();
     book.retain(|_, p| p.at.elapsed() < QUOTE_LIFE);
-    book.insert(id.clone(), Pending { quote: q, to_bids, from_bids, at: Instant::now() });
+    book.insert(id.clone(), Pending { quote: q, to_bids, from_bids, to_place, at: Instant::now() });
     id
+}
+
+/// A move into the bidding wallet pays the address the words' own bidding key gives at its booked place. ecash.json
+/// alone named it when it was prepared, and the file may have been other then.
+fn to_words_bids(p: &Pending, words_bids: &AccountPub) -> bool {
+    p.to_place.is_some_and(|(b, i)| words_bids.address(b, i).is_ok_and(|a| a == p.quote.address))
+}
+
+/// For tests: whether the prepared payment `id` would pass that check, without using it.
+#[cfg(test)]
+pub(crate) fn booked_to_words_bids(id: &str, words_bids: &AccountPub) -> Option<bool> {
+    BOOK.lock().unwrap().get(id).map(|p| to_words_bids(p, words_bids))
 }
 
 /// Take a prepared payment of the kind asked for (from the bidding wallet or the main one), if still good.
@@ -59,7 +78,8 @@ pub struct Status {
     /// The eCash node took BitWindow's default login, which any program on this computer can use.
     pub default_login: bool,
     /// "none" (not set up for the words this app has), "ready", "missing" (set up, but the eCash node lacks the
-    /// wallets: another node, or they were removed).
+    /// wallets: another node, or they were removed), "mismatch" (the record was found not to be the words' own:
+    /// wallet::mismatched; set up again).
     pub state: &'static str,
     /// FreeBank has the recovery words saved (needed to set up).
     pub has_words: bool,
@@ -121,6 +141,10 @@ pub(crate) async fn status_of(mgr: &NodeManager) -> Status {
         }
     };
     st.default_login = c.default_login;
+    if wallet::mismatched(&mgr.app_dir) {
+        st.state = "mismatch";
+        return st;
+    }
     let Some(r) = record_for(mgr, &c) else {
         st.earlier = wallet::read_record(&mgr.app_dir).is_some();
         return st;
@@ -189,7 +213,9 @@ pub async fn ecash_setup(mgr: State<'_, Arc<NodeManager>>, passphrase: String) -
         main_xpub: main.public.to_record().0,
         bids_xpub: bids.public.to_record().0,
     };
-    wallet::write_record(&mgr.app_dir, &r)?;
+    // A record it replaces is set aside, and the mismatch mark goes (wallet::keep_record). The node's wallets above
+    // are only opened or made, never unloaded or replaced: one of the same name that isn't this one stops set-up.
+    wallet::keep_record(&mgr.app_dir, &r)?;
     crate::activity::note("ecash: wallets set up");
     Ok(status_of(&mgr).await)
 }
@@ -272,8 +298,9 @@ pub async fn ecash_export_private(
     let r = own_record(&mgr)?;
     let chain = r.chain()?;
     let (root, _) = root_from_words(&mgr, &pass, chain).await?;
+    let same = wallet::record_is_words(&mgr.app_dir, &r, &root, chain)?;
     let key = root.account(chain, Account::Main)?;
-    if key.public != r.public(Account::Main)? {
+    if !same || key.public != r.public(Account::Main)? {
         return Err("These words don't give this eCash wallet's key.".into());
     }
     let out = EcashSecret { master_xprv: root.xprv().to_string(), zprv: key.zprv().to_string() };
@@ -312,6 +339,8 @@ pub struct OtherFound {
 
 struct OtherMove {
     public: AccountPub,
+    /// Where in the main account the move pays (branch, index), checked against the words' own key at the move.
+    to_place: (u32, u32),
     tx: bitcoin::Transaction,
     spends: Vec<super::sign::Spend>,
     fee: u64,
@@ -363,7 +392,7 @@ pub async fn ecash_other_find(mgr: State<'_, Arc<NodeManager>>, words: String, p
     if coins.is_empty() {
         return Ok(found);
     }
-    let to = wallet::new_address(&c, &r.main_name, &r.public(Account::Main)?).await?;
+    let (to, to_place) = wallet::new_address_placed(&c, &r.main_name, &r.public(Account::Main)?).await?;
     let m = other::sweep(&coins, c.script_of(&to)?, wallet::fee_rate(&c).await)?;
     found.taking = m.taken;
     found.taking_sats = m.taken_sats;
@@ -376,32 +405,45 @@ pub async fn ecash_other_find(mgr: State<'_, Arc<NodeManager>>, words: String, p
     {
         let mut book = OTHER.lock().unwrap();
         book.retain(|_, m| m.at.elapsed() < QUOTE_LIFE);
-        book.insert(id.clone(), OtherMove { public, tx: m.tx, spends: m.spends, fee: m.fee, at: Instant::now() });
+        book.insert(id.clone(), OtherMove { public, to_place, tx: m.tx, spends: m.spends, fee: m.fee, at: Instant::now() });
     }
     found.id = id;
     crate::activity::note(&format!("ecash: other words: {} coins found", found.coins));
     Ok(found)
 }
 
-/// Sign the prepared move with the same words and send it. It pays only the main eCash wallet's address, checked when
-/// it was prepared, so it needs no wallet passphrase: nothing leaves FreeBank's wallets.
+/// Sign the prepared move with the same words and send it. The wallet passphrase opens this wallet's own words: the
+/// record must be theirs, and the move pay only their main account's address at the place booked when it was prepared.
 #[tauri::command]
 pub async fn ecash_other_move(
     mgr: State<'_, Arc<NodeManager>>,
     id: String,
     words: String,
     passphrase: String,
+    wallet_passphrase: String,
 ) -> Result<String, String> {
     let words = Zeroizing::new(words);
     let seed_pass = Zeroizing::new(passphrase);
-    let (c, _) = ready(&mgr).await?;
-    let public = {
+    let wallet_pass = Zeroizing::new(wallet_passphrase);
+    if wallet_pass.is_empty() {
+        return Err("Please enter your wallet passphrase.".into());
+    }
+    let (c, r) = ready(&mgr).await?;
+    let (public, to_place) = {
         let book = OTHER.lock().unwrap();
         match book.get(&id) {
-            Some(m) if m.at.elapsed() < QUOTE_LIFE => m.public.clone(),
+            Some(m) if m.at.elapsed() < QUOTE_LIFE => (m.public.clone(), m.to_place),
             _ => return Err("Those coins were found too long ago. Look for them again.".into()),
         }
     };
+    let (root, _) = root_from_words(&mgr, &wallet_pass, c.chain).await?;
+    drop(wallet_pass);
+    let same = wallet::record_is_words(&mgr.app_dir, &r, &root, c.chain)?;
+    let words_main = root.account(c.chain, Account::Main)?.public.clone();
+    drop(root);
+    if !same {
+        return Err("These words don't give this eCash wallet's key.".into());
+    }
     // The words must give the account the coins were found on; only then is the prepared move used up.
     let key = other::account_for(&words, &seed_pass, c.chain, &public)?;
     drop(words);
@@ -413,20 +455,19 @@ pub async fn ecash_other_move(
             _ => return Err("Those coins were found too long ago. Look for them again.".into()),
         }
     };
+    if !other::pays_only(&m.tx, &words_main, to_place) {
+        return Err("The eCash node gave an address that isn't this wallet's. Nothing was done.".into());
+    }
     let txid = m.tx.compute_txid().to_string();
     let hex = super::sign::sign(m.tx, &m.spends, &key)?;
     drop(key);
     let ceiling = super::sign::max_fee_rate(&hex, m.fee)?;
-    match c.node().call_typed("sendrawtransaction", vec![serde_json::json!(hex), serde_json::json!(ceiling)]).await {
-        Ok(v) if v.as_str() == Some(txid.as_str()) => {
-            crate::activity::note("ecash: other words' coins moved in");
-            Ok(txid)
-        }
-        Ok(_) => Err("The eCash node didn't say it took the payment, so it may have gone out. Look under Payments before \
-                      trying again."
-            .into()),
-        Err(e) => Err(format!("The eCash node didn't take the payment: {}", e)),
+    let r = c.node().call_typed("sendrawtransaction", vec![serde_json::json!(hex), serde_json::json!(ceiling)]).await;
+    let moved = other::move_answer(r, &txid);
+    if moved.is_ok() {
+        crate::activity::note("ecash: other words' coins moved in");
     }
+    moved
 }
 
 #[tauri::command]
@@ -525,17 +566,25 @@ pub async fn ecash_send_prepare(
 ) -> Result<QuoteView, String> {
     let sats = parse_amount(&amount)?;
     let (c, r) = ready(&mgr).await?;
-    let address = if to_bids {
-        wallet::new_address(&c, &r.bids_name, &r.public(Account::Bids)?).await?
+    prepare_send(&c, &r, &address, sats, to_bids).await
+}
+
+/// A payment from the main eCash wallet, prepared and booked (see ecash_send_prepare).
+pub(crate) async fn prepare_send(c: &Conn, r: &Record, address: &str, sats: Option<u64>, to_bids: bool) -> Result<QuoteView, String> {
+    let (address, to_place) = if to_bids {
+        let (a, place) = wallet::new_address_placed(c, &r.bids_name, &r.public(Account::Bids)?).await?;
+        (a, Some(place))
     } else {
-        address.trim().to_string()
+        (address.trim().to_string(), None)
     };
-    let q = wallet::quote(&c, &r.main_name, &address, sats).await?;
+    let q = wallet::quote(c, &r.main_name, &address, sats).await?;
     // The PSBT is checked now too, so a bad one is said before the passphrase is asked.
     let to = c.script_of(&q.address)?;
-    super::sign::check(&q.psbt, &r.public(Account::Main)?, &q.expect(to))?;
+    let main = r.public(Account::Main)?;
+    let checked = super::sign::check(&q.psbt, &main, &q.expect(to))?;
+    super::reach::take_change(c.app_dir.as_deref(), &main, &checked)?;
     let (sats, fee) = (q.sats, q.fee);
-    let id = book(q, to_bids, false);
+    let id = book_placed(q, to_bids, false, to_place);
     Ok(QuoteView { id, address, to_bids, sats, fee, total: sats + fee })
 }
 
@@ -568,16 +617,20 @@ pub async fn ecash_send_confirm(
     let (c, r) = ready(&mgr).await?;
     let (root, _) = root_from_words(&mgr, &pass, c.chain).await?;
     let key = root.account(c.chain, Account::Main)?;
-    // A move into the bidding wallet went to an address checked against ecash.json's bidding xpub: that must be the
-    // words' too (re-review L-F), or a swapped file could send it elsewhere.
-    let bids_ok = root.account(c.chain, Account::Bids)?.public == r.public(Account::Bids)?;
+    // A move into the bidding wallet went to an address checked against ecash.json's bidding xpub, as the file was when
+    // it was prepared: the record must be the words' now (re-review L-F), and that address the words' own, or a file
+    // swapped meanwhile could send it elsewhere.
+    let words_bids = root.account(c.chain, Account::Bids)?.public.clone();
+    let bids_ok = words_bids == r.public(Account::Bids)?;
+    // Either account not the words': the mark is set (the eCash tab asks to set up again).
+    wallet::record_is_words(&mgr.app_dir, &r, &root, c.chain)?;
     drop(root);
     if key.public != r.public(Account::Main)? {
         return Err("These words don't give this eCash wallet's key.".into());
     }
     // Only now, with the passphrase right: the prepared payment is used once.
     let p = take(&id, false)?;
-    if p.to_bids && !bids_ok {
+    if p.to_bids && !(bids_ok && to_words_bids(&p, &words_bids)) {
         return Err("The bidding wallet on record isn't the one these words give. Nothing was sent; set up eCash again.".into());
     }
     let total = p.quote.sats + p.quote.fee;
@@ -613,24 +666,45 @@ pub async fn ecash_send_confirm(
 pub async fn ecash_bids_withdraw_prepare(mgr: State<'_, Arc<NodeManager>>, amount: Option<String>) -> Result<QuoteView, String> {
     let sats = parse_amount(&amount)?;
     let (c, r) = ready(&mgr).await?;
-    let to = wallet::new_address(&c, &r.main_name, &r.public(Account::Main)?).await?;
-    let q = wallet::quote_from(&c, &r.bids_name, &to, sats, true).await?;
-    super::sign::check(&q.psbt, &r.public(Account::Bids)?, &q.expect(c.script_of(&q.address)?))?;
+    prepare_move_back(&c, &r, sats).await
+}
+
+/// The move back, prepared and booked; its coins are held from the bidding loop while it is good, so a bid doesn't take
+/// one and leave the move to fail.
+pub(crate) async fn prepare_move_back(c: &Conn, r: &Record, sats: Option<u64>) -> Result<QuoteView, String> {
+    let to = wallet::new_address(c, &r.main_name, &r.public(Account::Main)?).await?;
+    let q = wallet::quote_from(c, &r.bids_name, &to, sats, true).await?;
+    let bids = r.public(Account::Bids)?;
+    let checked = super::sign::check(&q.psbt, &bids, &q.expect(c.script_of(&q.address)?))?;
+    super::reach::take_change(c.app_dir.as_deref(), &bids, &checked)?;
+    let coins = checked.tx.input.iter().map(|i| i.previous_output).collect();
     let (sats, fee) = (q.sats, q.fee);
     let id = book(q, false, true);
+    super::bmm::hold(&id, coins);
     Ok(QuoteView { id, address: to, to_bids: false, sats, fee, total: sats + fee })
+}
+
+/// A move back done with, sent or not: its coins may bid again.
+pub(crate) fn release_move_back(id: &str) {
+    super::bmm::release(id);
 }
 
 /// Move it: signed with the bidding key file, so nothing is asked.
 #[tauri::command]
 pub async fn ecash_bids_withdraw_confirm(mgr: State<'_, Arc<NodeManager>>, id: String) -> Result<String, String> {
-    let (c, r) = ready(&mgr).await?;
-    let key: AccountKey = wallet::read_bids_key(&mgr.app_dir, &r)?;
-    let q = take(&id, true)?.quote;
-    let must = must_spend(&c, &mgr.app_dir, &r.bids_name).await;
-    let res = wallet::sign_and_send(&c, &q, &key, must.as_deref()).await;
-    after_send(&mgr.app_dir, &r.bids_name, &res, &must);
-    res.map_err(|f| f.message)
+    let res = async {
+        let (c, r) = ready(&mgr).await?;
+        let key: AccountKey = wallet::read_bids_key(&mgr.app_dir, &r)?;
+        let q = take(&id, true)?.quote;
+        let must = must_spend(&c, &mgr.app_dir, &r.bids_name).await;
+        let res = wallet::sign_and_send(&c, &q, &key, must.as_deref()).await;
+        after_send(&mgr.app_dir, &r.bids_name, &res, &must);
+        res.map_err(|f| f.message)
+    }
+    .await;
+    // Held until its answer is in: a bid between the move's last check and its sending would make it fail.
+    release_move_back(&id);
+    res
 }
 
 // ---- Bidding for FreeBank blocks ----------------------------------------------------------------------------------
@@ -656,11 +730,14 @@ pub struct BmmView {
     pub last: Option<(u64, String)>,
     /// The newest rounds first.
     pub rounds: Vec<RoundView>,
+    /// The bidding key file's warning, while it stands (until "I've read this").
+    pub key_warning: Option<String>,
 }
 
-fn bmm_view(b: &super::bmm::Bmm) -> BmmView {
+fn bmm_view(b: &super::bmm::Bmm, app_dir: &std::path::Path) -> BmmView {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     BmmView {
+        key_warning: wallet::key_warning(app_dir),
         on: b.on,
         bid: b.bid,
         daily_cap: b.daily_cap,
@@ -679,7 +756,15 @@ fn bmm_view(b: &super::bmm::Bmm) -> BmmView {
 
 #[tauri::command]
 pub async fn bmm_status(mgr: State<'_, Arc<NodeManager>>) -> Result<BmmView, String> {
-    Ok(bmm_view(&super::bmm::RUNNER.get(&mgr.app_dir).await?))
+    Ok(bmm_view(&super::bmm::RUNNER.get(&mgr.app_dir).await?, &mgr.app_dir))
+}
+
+/// "I've read this" under the bidding key file's warning: it goes, and bidding may be turned on again.
+#[tauri::command]
+pub async fn bmm_key_warning_read(mgr: State<'_, Arc<NodeManager>>) -> Result<BmmView, String> {
+    wallet::key_warning_read(&mgr.app_dir)?;
+    crate::activity::note("bmm: the bidding key file's warning was read");
+    Ok(bmm_view(&super::bmm::RUNNER.get(&mgr.app_dir).await?, &mgr.app_dir))
 }
 
 /// Bidding on or off, the bid and the daily cap (eCash amounts as typed). Turning it on needs the eCash wallets.
@@ -696,13 +781,13 @@ pub async fn bmm_set(mgr: State<'_, Arc<NodeManager>>, on: bool, bid: String, da
         return Err("The daily cap must be at least one bid.".into());
     }
     if on {
-        // Bids are signed with the bidding key file: it must be there.
+        // Bids are signed with the bidding key file: it must be there, and not found readable by others (set says).
         let (_, r) = ready(&mgr).await?;
         wallet::read_bids_key(&mgr.app_dir, &r)?;
     }
     let b = super::bmm::RUNNER.set(&mgr.app_dir, on, bid, cap).await?;
     crate::activity::note(if on { "bmm: bidding on" } else { "bmm: bidding off" });
-    Ok(bmm_view(&b))
+    Ok(bmm_view(&b, &mgr.app_dir))
 }
 
 // ---- The eCash node's login (Settings › Node & connection) ------------------------------------------------------
@@ -872,6 +957,7 @@ pub async fn deposit_confirm(
     }
     let (c, r) = ready(&mgr).await?;
     let (root, _) = root_from_words(&mgr, &pass, c.chain).await?;
+    wallet::record_is_words(&mgr.app_dir, &r, &root, c.chain)?;
     let key = root.account(c.chain, Account::Main)?;
     drop(root);
     if key.public != r.public(Account::Main)? {
@@ -881,6 +967,8 @@ pub async fn deposit_confirm(
     // Signed before anything counts, so a failure here gives nothing back to give.
     let txid = p.built.tx.compute_txid().to_string();
     let hex = super::sign::sign(p.built.tx.clone(), &p.built.spends, &key)?;
+    // Not kept through the phone's approval: signed already.
+    drop(key);
     let ceiling = super::sign::max_fee_rate(&hex, p.built.fee)?;
     let total = p.sats + p.built.fee;
     let guard = phone.guard(&mgr.app_dir)?.filter(|ph| ph.approve_over().is_some());
@@ -995,10 +1083,6 @@ pub struct DepositView {
     /// eCash confirmations (0 while waiting in the mempool).
     pub confirmations: i64,
 }
-
-/// How long a "failed" deposit is still looked for among FreeBank's credits: its txid can be changed by anyone who
-/// relays it (the treasury input carries no signature), so a deposit seen as conflicted may still be credited
-/// (security review L3).
 
 /// The deposits FreeBank made, newest first, each followed: sent again if it may not have gone out, failed when it
 /// can't confirm, its eCash confirmations, and whether FreeBank has credited it.

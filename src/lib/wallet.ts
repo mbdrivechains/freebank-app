@@ -24,10 +24,11 @@ export type { WalletStatus };
 export const UNLOCK_SECONDS = 30;
 
 export const wallet = {
-  status: (): Promise<WalletStatus> => api.walletStatus(),
+  /** `main`: the main wallet's, whichever wallet the header shows. */
+  status: (main = false): Promise<WalletStatus> => api.walletStatus(main),
   /** Unlock for `seconds` (1..300). A wrong passphrase rejects with "RPC error -14: …". */
-  unlock: (passphrase: string, seconds: number): Promise<WalletStatus> => api.walletUnlock(passphrase, seconds),
-  lock: (): Promise<WalletStatus> => api.walletLock(),
+  unlock: (passphrase: string, seconds: number, main = false): Promise<WalletStatus> => api.walletUnlock(passphrase, seconds, main),
+  lock: (main = false): Promise<WalletStatus> => api.walletLock(main),
 };
 
 /** The prompt withUnlock is showing, or null. App.svelte renders UnlockPrompt from it. */
@@ -42,7 +43,7 @@ export interface UnlockRequest {
 
 export const unlockRequest = writable<UnlockRequest | null>(null);
 
-let pending: { resolve: () => void; reject: (e: unknown) => void } | null = null;
+let pending: { resolve: () => void; reject: (e: unknown) => void; main: boolean } | null = null;
 
 /** The prompt's Unlock. The passphrase goes straight to the node and isn't kept. */
 export async function submitUnlock(passphrase: string): Promise<void> {
@@ -50,7 +51,7 @@ export async function submitUnlock(passphrase: string): Promise<void> {
   if (!r || !pending || r.busy) return;
   unlockRequest.set({ ...r, busy: true, error: "" });
   try {
-    await wallet.unlock(passphrase, UNLOCK_SECONDS);
+    await wallet.unlock(passphrase, UNLOCK_SECONDS, pending.main);
     const p = pending;
     pending = null;
     unlockRequest.set(null);
@@ -72,9 +73,9 @@ export function cancelUnlock(): void {
   p?.reject(new Cancelled());
 }
 
-function askToUnlock(what: string): Promise<void> {
+function askToUnlock(what: string, main: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    pending = { resolve, reject };
+    pending = { resolve, reject, main };
     unlockRequest.set({ what, error: "", busy: false });
   });
 }
@@ -102,11 +103,15 @@ export interface UnlockOptions {
   what?: string;
   /** Ask before running the action instead of after the node refuses it. */
   upfront?: boolean;
+  /** The action works on the main wallet whichever wallet the header shows (moving coins to the words' key): its lock is
+   * the one read, unlocked and locked again. */
+  main?: boolean;
 }
 
 /** Run a signing action, unlocking the wallet for it if the node asks. See the top of this file. */
 export async function withUnlock<T>(action: () => Promise<T>, opts: UnlockOptions = {}): Promise<T> {
   const what = opts.what ?? "sign this transaction";
+  const main = opts.main ?? false;
   let refused: unknown = null;
   if (!opts.upfront) {
     try {
@@ -119,7 +124,7 @@ export async function withUnlock<T>(action: () => Promise<T>, opts: UnlockOption
   return oneAtATime(async () => {
     let st: WalletStatus | null = null;
     try {
-      st = await wallet.status();
+      st = await wallet.status(main);
     } catch (e) {
       if (refused) throw refused;
     }
@@ -130,14 +135,14 @@ export async function withUnlock<T>(action: () => Promise<T>, opts: UnlockOption
     }
     // Unlocked already (someone unlocked it for longer): run it, and leave the lock as it is.
     if (!st || st.unlocked_until > 0) return action();
-    await askToUnlock(what);
+    await askToUnlock(what, main);
     // The first unlock after the words are confirmed moves the wallet to their key: Home's backup box then says a
     // backup is due again, at once rather than on the next visit (ux, v0.7.20).
     void loadProtection();
     try {
       return await action();
     } finally {
-      await wallet.lock().catch(() => undefined);
+      await wallet.lock(main).catch(() => undefined);
     }
   });
 }

@@ -487,7 +487,7 @@ pub fn app_update_start(
         let _lock = lock;
         let how = install_kind().await;
         let result = update(&upd.http, &upd.src, &how, &upd.progress, VERSION, &|| mgr.still_here()).await;
-        match result {
+        match result.map_err(|s| s.why) {
             Ok(version) => {
                 crate::activity::note(&format!("FreeBank app {version} is in place; restarting on it"));
                 restart_when_free(&app, &mgr, &upd.progress).await;
@@ -547,6 +547,34 @@ fn set(p: &Mutex<Progress>, f: impl FnOnce(&mut Progress)) {
     f(&mut p.lock().unwrap());
 }
 
+/// Why an update didn't go ahead, and whether that was the release's own doing (`release`): no package for this system
+/// in its signed checksums, a download that doesn't match them or is far too big, or a new version that couldn't be
+/// put in place. Anything else passes (the network, a server error, the node busy, not signed yet, nothing newer): an
+/// automatic round tries again at the next one.
+#[derive(Debug, Clone, PartialEq)]
+struct Stop {
+    why: String,
+    release: bool,
+}
+
+impl Stop {
+    fn release(why: String) -> Self {
+        Stop { why, release: true }
+    }
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Self {
+        Stop { why, release: false }
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
 /// Fetch the latest signed release and put it in place of this copy; its version. Nothing is changed unless the
 /// download matches its line in the signed SHA256SUMS, and `go_on` (the app is still here) still holds just before.
 async fn update(
@@ -556,7 +584,7 @@ async fn update(
     p: &Mutex<Progress>,
     current: &str,
     go_on: &(dyn Fn() -> Result<(), String> + Sync),
-) -> Result<String, String> {
+) -> Result<String, Stop> {
     let deb = matches!(how, Install::Deb { .. });
     let target = match how {
         Install::AppImage(t) | Install::Bundle(t) => t.clone(),
@@ -567,16 +595,16 @@ async fn update(
                         package: Software Updater or the release page has it."
                 .into())
         }
-        Install::Other(why) => return Err(why.clone()),
+        Install::Other(why) => return Err(why.clone().into()),
     };
     let release = latest(http, src).await?.ok_or("The latest release isn't signed yet. Try again later.")?;
     if !newer(&release.version, current) {
-        return Err(format!("FreeBank {current} is already the newest version."));
+        return Err(format!("FreeBank {current} is already the newest version.").into());
     }
     let name = if deb { deb_asset(&release.version) } else { asset(&release.version) };
-    let name = name.ok_or("FreeBank has no update for this system.")?;
+    let name = name.ok_or_else(|| Stop::release("FreeBank has no update for this system.".into()))?;
     let want = install::listed_hash(&release.sums, &name)
-        .ok_or_else(|| format!("{name} isn't in the release's signed checksums."))?;
+        .ok_or_else(|| Stop::release(format!("{name} isn't in the release's signed checksums.")))?;
     set(p, |s| {
         s.stage = "download".into();
         s.version = Some(release.version.clone());
@@ -584,7 +612,7 @@ async fn update(
 
     let (tmp, mut file) = fresh_beside(&target, if deb { ".deb" } else { "" })?;
     let url = format!("{}/v{}/{}", src.by_tag, release.version, name);
-    let got = download_to(http, &url, &mut file, |bytes, total| {
+    let got = download_to(http, &url, &mut file, install::STALL, |bytes, total| {
         set(p, |s| {
             s.bytes = bytes;
             s.total = total;
@@ -596,13 +624,13 @@ async fn update(
         if got == want {
             Ok(())
         } else {
-            Err(format!(
+            Err(Stop::release(format!(
                 "The download didn't match the release's signed checksums, so nothing was changed. Please try again. \
                  (expected {want}, got {got})"
-            ))
+            )))
         }
     });
-    let result = match checked.and_then(|()| go_on()) {
+    let result = match checked.and_then(|()| go_on().map_err(Stop::from)) {
         Err(e) => Err(e),
         Ok(()) => {
             set(p, |s| s.stage = if deb { "install" } else { "replace" }.into());
@@ -621,6 +649,7 @@ async fn update(
             })
             .await
             .unwrap_or_else(|e| Err(format!("The update stopped: {e}")))
+            .map_err(Stop::release)
         }
     };
     let _ = std::fs::remove_file(&tmp);
@@ -646,31 +675,32 @@ fn fresh_beside(target: &Path, suffix: &str) -> Result<(PathBuf, std::fs::File),
     Err(format!("Couldn't write in {}.", dir.display()))
 }
 
-/// Stream `url` into `f`, reporting bytes as they arrive; the SHA-256 of what was written.
+/// Stream `url` into `f`, reporting bytes as they arrive; the SHA-256 of what was written. Asked again after a server
+/// error or a dropped connection, as the node's downloads are (`install::get_retrying`), and given up once nothing has
+/// come for `stall`; a slow link takes as long as it takes.
 async fn download_to(
     http: &reqwest::Client,
     url: &str,
     f: &mut std::fs::File,
+    stall: Duration,
     mut progress: impl FnMut(u64, Option<u64>),
-) -> Result<String, String> {
-    let mut resp = http
-        .get(url)
-        .timeout(Duration::from_secs(3600))
-        .send()
+) -> Result<String, Stop> {
+    let mut resp = install::get_retrying(http, url, install::Limit::Stall(stall))
         .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("Download failed: {url} ({e})"))?;
+        .and_then(|r| r.error_for_status().map_err(|e| e.to_string()))
+        .map_err(|e| install::download_failed(url, &e))?;
     let total = resp.content_length();
     progress(0, total);
     let mut h = Sha256::new();
     let mut got = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download interrupted: {e}"))? {
+    while let Some(chunk) = install::next_chunk(&mut resp, stall).await.map_err(|e| format!("Download interrupted: {e}"))? {
+        let chunk = chunk.as_ref();
         got += chunk.len() as u64;
         if got > MAX_DOWNLOAD {
-            return Err("The download is far bigger than any FreeBank package, so it was stopped.".into());
+            return Err(Stop::release("The download is far bigger than any FreeBank package, so it was stopped.".into()));
         }
-        f.write_all(&chunk).map_err(|e| format!("Couldn't save the download: {e}"))?;
-        h.update(&chunk);
+        f.write_all(chunk).map_err(|e| format!("Couldn't save the download: {e}"))?;
+        h.update(chunk);
         progress(got, total);
     }
     f.sync_all().map_err(|e| format!("Couldn't save the download: {e}"))?;
@@ -1032,7 +1062,15 @@ pub async fn auto_round(
     if auto_failed(app_dir).is_some_and(|f| f.version == release.version) {
         return None;
     }
-    match update(http, &src, &how, p, VERSION, go_on).await {
+    let result = update(http, &src, &how, p, VERSION, go_on).await;
+    after_round(app_dir, &release.version, result)
+}
+
+/// What a round leaves behind. Put in place: the version, recorded. Stopped by the release itself: recorded, so that
+/// version isn't tried again by itself (a newer one is, or a manual update). Stopped by anything passing (the network,
+/// the node busy): nothing recorded, so the next round tries again.
+fn after_round(app_dir: &Path, version: &str, result: Result<String, Stop>) -> Option<String> {
+    match result {
         Ok(v) => {
             if let Err(e) = std::fs::write(app_dir.join(UPDATED_TO), &v) {
                 crate::activity::note(&format!("FreeBank app {v} is in place, but its record couldn't be written: {e}"));
@@ -1041,11 +1079,13 @@ pub async fn auto_round(
             crate::activity::note(&format!("FreeBank app {v} was put in place by itself; it runs from the next start"));
             Some(v)
         }
-        Err(e) => {
-            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let f = AutoFailed { version: release.version.clone(), reason: e.clone(), at };
-            let _ = std::fs::write(app_dir.join(AUTO_FAILED), serde_json::to_vec(&f).unwrap_or_default());
-            crate::activity::note(&format!("Automatic app update to {} didn't go ahead: {e}", release.version));
+        Err(Stop { why, release }) => {
+            if release {
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let f = AutoFailed { version: version.to_string(), reason: why.clone(), at };
+                let _ = std::fs::write(app_dir.join(AUTO_FAILED), serde_json::to_vec(&f).unwrap_or_default());
+            }
+            crate::activity::note(&format!("Automatic app update to {version} didn't go ahead: {why}"));
             None
         }
     }
@@ -1495,7 +1535,7 @@ mod tests {
         served: Vec<u8>,
         key: &str,
         go_on: impl Fn() -> Result<(), String> + Sync,
-    ) -> (Result<String, String>, Vec<u8>, usize, Vec<String>) {
+    ) -> (Result<String, Stop>, Vec<u8>, usize, Vec<String>) {
         let v = "9.0.0";
         let (base, asked) = serve(vec![
             ("/latest/SHA256SUMS".into(), sums.into_bytes()),
@@ -1533,19 +1573,19 @@ mod tests {
         // Another key's signature: refused before any download.
         let other = PrivateKey::from(Ed25519Keypair::from_seed(&[8; 32]));
         let (r, now, files, asked) = update_appimage(sums.clone(), sign(&other, &sums), new.clone(), &public, || Ok(())).await;
-        assert!(r.unwrap_err().contains("signature"));
+        assert!(r.unwrap_err().why.contains("signature"));
         assert_eq!((now.as_slice(), files), (&b"old"[..], 1));
         assert_eq!(asked, ["/latest/SHA256SUMS", "/v9.0.0/SHA256SUMS.sig"], "the package is never asked for");
 
         // Signed, but the download differs from its line: nothing changes.
         let (r, now, files, _) = update_appimage(sums.clone(), sign(&key, &sums), b"tampered".to_vec(), &public, || Ok(())).await;
-        assert!(r.unwrap_err().contains("didn't match"));
+        assert!(r.unwrap_err().why.contains("didn't match"));
         assert_eq!((now.as_slice(), files), (&b"old"[..], 1));
 
         // Obliterate ran meanwhile: the checked download isn't put in place.
         let removed = || Err("FreeBank has been removed from this computer.".to_string());
         let (r, now, files, _) = update_appimage(sums.clone(), sign(&key, &sums), new.clone(), &public, removed).await;
-        assert!(r.unwrap_err().contains("removed"));
+        assert!(r.unwrap_err().why.contains("removed"));
         assert_eq!((now.as_slice(), files), (&b"old"[..], 1));
 
         // Not signed yet: not offered. Its signature is looked for by its tag only.
@@ -1575,7 +1615,7 @@ mod tests {
         let p = Mutex::new(Progress::default());
         let r = update(&reqwest::Client::new(), &source(&base, &public), &Install::AppImage("/nonexistent/x".into()), &p, "0.2.4", &|| Ok(()))
             .await;
-        assert!(r.unwrap_err().contains("already the newest"));
+        assert!(r.unwrap_err().why.contains("already the newest"));
         assert_eq!(*asked.lock().unwrap(), ["/latest/SHA256SUMS", "/v0.2.4/SHA256SUMS.sig"]);
     }
 
@@ -1718,6 +1758,118 @@ mod tests {
         assert_eq!(std::fs::read(bundle.join("Contents/MacOS/freebank")).unwrap(), b"new program");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the download, the unpacking folder and the old bundle are gone");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The node busy at the last step, nothing newer after all, or the package not there: passing, so an automatic
+    /// round tries again at the next one. A download that doesn't match its signed line is the release's own: that
+    /// version isn't tried again by itself.
+    #[tokio::test]
+    async fn only_the_releases_own_failures_keep_automatic_rounds_off_that_version() {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return; // the AppImage is the Linux package
+        }
+        let (key, public) = test_key();
+        let new = b"new appimage".to_vec();
+        let sums = sums_for("9.0.0", &new, b"t");
+        let d = auto_dir("after-round");
+        let busy = || Err("Please wait: The FreeBank node is being updated.".to_string());
+        let (r, now, _, _) = update_appimage(sums.clone(), sign(&key, &sums), new.clone(), &public, busy).await;
+        assert_eq!(r, Err(Stop { why: "Please wait: The FreeBank node is being updated.".into(), release: false }));
+        assert_eq!(now, b"old");
+        assert_eq!(after_round(&d, "9.0.0", r), None);
+        assert_eq!(auto_failed(&d), None, "the next round tries again");
+
+        let p = Mutex::new(Progress::default());
+        let image = Install::AppImage(d.join("FreeBank_0.2.4_amd64.AppImage"));
+        let same = sums_for("0.2.4", b"a", b"t");
+        let (base, _) = serve(vec![("/latest/SHA256SUMS".into(), same.clone().into_bytes()), ("/v0.2.4/SHA256SUMS.sig".into(), sign(&key, &same))]);
+        let r = update(&reqwest::Client::new(), &source(&base, &public), &image, &p, "0.2.4", &|| Ok(())).await;
+        assert!(r.as_ref().is_err_and(|e| e.why.contains("already the newest") && !e.release), "{r:?}");
+        assert_eq!(after_round(&d, "9.0.0", r), None);
+        assert_eq!(auto_failed(&d), None);
+
+        let (base, _) = serve(vec![("/latest/SHA256SUMS".into(), sums.clone().into_bytes()), ("/v9.0.0/SHA256SUMS.sig".into(), sign(&key, &sums))]);
+        let r = update(&reqwest::Client::new(), &source(&base, &public), &image, &p, "0.2.4", &|| Ok(())).await;
+        assert!(r.as_ref().is_err_and(|e| e.why.starts_with("Download failed: ") && !e.release), "{r:?}");
+        assert_eq!(after_round(&d, "9.0.0", r), None);
+        assert_eq!(auto_failed(&d), None);
+
+        let (r, _, _, _) = update_appimage(sums.clone(), sign(&key, &sums), b"tampered".to_vec(), &public, || Ok(())).await;
+        assert!(r.as_ref().is_err_and(|e| e.why.contains("didn't match") && e.release), "{r:?}");
+        assert_eq!(after_round(&d, "9.0.0", r), None);
+        assert_eq!(auto_failed(&d).map(|f| f.version).as_deref(), Some("9.0.0"));
+
+        // Put in place: recorded, and the failure forgotten.
+        let (r, _, _, _) = update_appimage(sums.clone(), sign(&key, &sums), new.clone(), &public, || Ok(())).await;
+        assert_eq!(after_round(&d, "9.0.0", r).as_deref(), Some("9.0.0"));
+        assert_eq!(auto_failed(&d), None);
+        assert_eq!(std::fs::read_to_string(d.join(UPDATED_TO)).unwrap(), "9.0.0");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A server whose first `errors` answers are 504s, then `pieces`, `gap` apart, declaring `declared` bytes (None:
+    /// what it sends) and then quiet for `quiet` before it closes; and how many requests it had.
+    fn flaky(errors: usize, pieces: Vec<Vec<u8>>, gap: Duration, declared: Option<usize>, quiet: Duration) -> (String, Arc<Mutex<usize>>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                let n = {
+                    let mut c = count.lock().unwrap();
+                    *c += 1;
+                    *c
+                };
+                let mut s = stream;
+                if n <= errors {
+                    let _ = write!(s, "HTTP/1.1 504 Gateway Time-out\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let len = declared.unwrap_or(pieces.iter().map(Vec::len).sum());
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                for p in &pieces {
+                    std::thread::sleep(gap);
+                    let _ = s.write_all(p).and_then(|_| s.flush());
+                }
+                std::thread::sleep(quiet);
+            }
+        });
+        (base, asked)
+    }
+
+    /// GitHub's servers answer release files with a server error on and off: the package is asked for again, as the
+    /// node's files are, and on a slow link its download goes on for as long as bytes keep coming.
+    #[tokio::test]
+    async fn the_package_is_asked_for_again_after_a_server_error_and_a_slow_download_goes_on() {
+        let pieces: Vec<Vec<u8>> = (0..5u8).map(|i| vec![b'a' + i; 100]).collect();
+        let (base, asked) = flaky(1, pieces.clone(), Duration::from_millis(400), None, Duration::ZERO);
+        let d = auto_dir("flaky");
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(d.join("package")).unwrap();
+        let mut seen = 0;
+        let got = download_to(&reqwest::Client::new(), &format!("{base}/v9.0.0/FreeBank_9.0.0_amd64.AppImage"), &mut f, Duration::from_secs(1), |n, _| seen = n).await;
+        assert_eq!(got, Ok(sha(&pieces.concat())));
+        assert_eq!((*asked.lock().unwrap(), seen), (2, 500), "one server error, then 2 s of pieces at most 0.4 s apart");
+        // Bytes stop coming: given up once none has come for the stall limit, and passing for an automatic round.
+        let (base, _) = flaky(0, vec![vec![b'x'; 100]], Duration::ZERO, Some(1000), Duration::from_secs(4));
+        let started = std::time::Instant::now();
+        let got = download_to(&reqwest::Client::new(), &format!("{base}/v9.0.0/y"), &mut f, Duration::from_secs(1), |_, _| {}).await;
+        assert_eq!(got, Err(Stop { why: "Download interrupted: the server sent nothing for 2 minutes. Try again.".into(), release: false }));
+        assert!(started.elapsed() < Duration::from_secs(3), "given up after the stall limit");
+        // A 4xx answer stands: not asked again, and passing for an automatic round.
+        let (base, asked) = serve(vec![]);
+        let got = download_to(&reqwest::Client::new(), &format!("{base}/v9.0.0/x"), &mut f, Duration::from_secs(1), |_, _| {}).await;
+        assert!(got.as_ref().is_err_and(|e| e.why.starts_with("Download failed: ") && !e.release), "{got:?}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// One answer with no Content-Length: the body runs until the connection closes.

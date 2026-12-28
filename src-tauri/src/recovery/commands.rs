@@ -108,7 +108,9 @@ pub(crate) async fn ecash_only_wallet_in(
             if from_passphrase.is_empty() {
                 return Err("Please enter that wallet's passphrase.".into());
             }
-            let (e, _) = words_elsewhere(app_dir, net, &f, &from_passphrase)?;
+            // The seal's Argon2id is slow work: off the async workers, as every other open.
+            let (dir, p) = (app_dir.to_path_buf(), from_passphrase.clone());
+            let (e, _) = tokio::task::spawn_blocking(move || words_elsewhere(&dir, net, &f, &p)).await.map_err(|e| e.to_string())??;
             (e, from_passphrase, true, false)
         }
         (None, Some(w)) => (seed::parse_words(&w)?, passphrase, true, false),
@@ -159,7 +161,10 @@ pub async fn wallet_setup_from_network(
     if from_passphrase.is_empty() {
         return Err("Please enter that wallet's passphrase.".into());
     }
-    let (entropy, n) = words_elsewhere(&mgr.app_dir, crate::network::current(), &from, &from_passphrase)?;
+    let (dir, p) = (mgr.app_dir.clone(), from_passphrase.clone());
+    let (entropy, n) = tokio::task::spawn_blocking(move || words_elsewhere(&dir, crate::network::current(), &from, &p))
+        .await
+        .map_err(|e| e.to_string())??;
     let text = format!("Give this wallet the recovery words of your {} wallet", n.name);
     setup_start(&client, &mgr, &guard, &phone, from_passphrase, Some(entropy), false, Some(text)).await
 }
@@ -399,7 +404,9 @@ pub async fn wallet_restore_file_start(
     mgr.still_here()?;
     crate::phone::commands::approve_change(&phone, &mgr.app_dir, "Put a wallet from a backup file in place of this one").await?;
     let upload = ops::claim_upload(&token)?;
-    job::start(mgr.inner().clone(), guard.inner().clone(), Job::RestoreFile { upload, passphrase })
+    // Refused (another job is running): the chosen file stays, so it needn't be chosen again.
+    job::start(mgr.inner().clone(), guard.inner().clone(), Job::RestoreFile { upload: upload.clone(), passphrase })
+        .inspect_err(|_| ops::put_upload_back(&token, upload))
 }
 
 /// The coins that "Move my coins to the new words" would move.

@@ -449,8 +449,9 @@ pub fn plan_items(p: &Places) -> Vec<Item> {
         let recorded = p.created.contains(&p.datadir);
         let marked = p.datadir.join(DATADIR_MARK).exists();
         // The record alone isn't enough: after the folder was deleted, another program (BitWindow's
-        // FreeBank uses the same default) may have made a new one at the same path, without the mark.
-        let created = recorded && marked;
+        // FreeBank uses the same default) may have made a new one at the same path, without the mark. A mark that says
+        // FreeBank only used the folder (a beta node's) is never FreeBank's creation.
+        let created = recorded && marked && !detect::marked_used(&p.datadir);
         let note = if created {
             "Chain data, your wallet and freebank.conf. FreeBank created this folder."
         } else if marked {

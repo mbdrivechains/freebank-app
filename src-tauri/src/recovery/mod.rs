@@ -96,9 +96,12 @@ pub(crate) fn local_client(mgr: &NodeManager, s: &Settings, timeout: Duration) -
     Ok(c)
 }
 
-/// The wallet folder freebankd uses in `datadir` (Core 0.16's GetWalletDir without -walletdir):
-/// `wallets/` when that folder exists, else the data folder itself.
+/// The wallet folder freebankd uses in `datadir` (Core 0.16's GetWalletDir): walletdir= in its freebank.conf when set,
+/// else `wallets/` when that folder exists, else the data folder itself.
 pub(crate) fn wallet_dir(datadir: &Path) -> PathBuf {
+    if let Some(d) = crate::node::conf_walletdir(datadir) {
+        return d;
+    }
     let w = datadir.join("wallets");
     if w.is_dir() {
         w
@@ -225,10 +228,16 @@ pub(crate) fn note_unscanned(app_dir: &Path, since: Option<u64>) -> Result<(), S
     Ok(())
 }
 
-/// Record that the main wallet, of HD seed `hd`, moved to its words' key now (`Record::wallet_key_at`, `key_seed_id`).
+/// Record that the main wallet, of HD seed `hd`, is on its words' key (`Record::wallet_key_at`, `key_seed_id`): it
+/// moved just now, or was found there with no time recorded for this seed (now stands for it: at worst an extra "back
+/// up again", never a backup under the passphrase alone left off the list). The first time recorded for a seed stays;
+/// another seed's move gets its own. Written only when that changes.
 pub(crate) fn note_wallet_key(app_dir: &Path, hd: Option<&str>) {
     let mut r = Record::load(app_dir);
-    r.wallet_key_at = r.wallet_key_at.or(Some(now()));
+    if r.wallet_key_at.is_some() && r.key_seed_id.as_deref() == hd {
+        return;
+    }
+    r.wallet_key_at = Some(now());
     r.key_seed_id = hd.map(String::from);
     if let Err(e) = r.save(app_dir) {
         eprintln!("wallet: couldn't record the move to the words' key: {}", e);
@@ -267,6 +276,18 @@ pub(crate) fn note_same_pass(app_dir: &Path, name: &str, shares: bool) {
     } else {
         r.same_pass.retain(|n| n != name);
     }
+    if let Err(e) = r.save(app_dir) {
+        eprintln!("wallet: couldn't record which wallets share the words' passphrase: {}", e);
+    }
+}
+
+/// The words took a new passphrase: no wallet of another seed shares it now (each keeps the old one).
+pub(crate) fn clear_same_pass(app_dir: &Path) {
+    let mut r = Record::load(app_dir);
+    if r.same_pass.is_empty() {
+        return;
+    }
+    r.same_pass.clear();
     if let Err(e) = r.save(app_dir) {
         eprintln!("wallet: couldn't record which wallets share the words' passphrase: {}", e);
     }

@@ -222,7 +222,7 @@ pub fn check_datadir(datadir: &Path) -> DatadirCheck {
         tag: None,
         height: None,
     };
-    if entries.iter().all(|e| e == "freebank.conf") {
+    if entries.iter().all(|e| e == "freebank.conf" || LITTER.contains(&e.as_str())) {
         return mk("new", String::new(), None);
     }
     if !datadir.join(DATADIR_MARK).exists() && nearly_empty(datadir) {
@@ -301,6 +301,17 @@ pub fn reindex_ok(datadir: &Path) -> bool {
     check_datadir(datadir).kind == "ours"
 }
 
+/// What an install writes into the mark (DATADIR_MARK) of a folder it uses as it is but didn't make FreeBank's: a beta
+/// node's, "ours" by its blocks. A folder FreeBank made has an empty mark. Either mark makes the folder the app's to
+/// run and adopt its node in, and lets a chain restart act on it; only an empty one says FreeBank set the folder up, so
+/// only that one is ever an earlier install's (`setup_check`) or ticked by Obliterate.
+pub(crate) const USED_MARK: &[u8] = b"used\n";
+
+/// The folder's mark says FreeBank only uses it (`USED_MARK`).
+pub(crate) fn marked_used(datadir: &Path) -> bool {
+    std::fs::read(datadir.join(DATADIR_MARK)).is_ok_and(|b| b.trim_ascii() == b"used")
+}
+
 /// Names only a FreeBank node gives files in its data folder. A folder FreeBank can't use that has one of them at
 /// its top is an older FreeBank node's; one without them is something else (an eCash node's, say, whose blocks and
 /// chainstate look like any node's, or someone's own files).
@@ -309,7 +320,16 @@ const FREEBANK_NAMES: &[&str] = &["mainblockhash.dat", "bmm.dat", "freebank.conf
 /// Where a folder is moved aside to: <folder>.old-<local date and time, YYYYMMDD-HHMMSS>, or with -2, -3… if that
 /// is taken (two moves in one second).
 pub(crate) fn away_path(datadir: &Path) -> String {
-    let base = format!("{}.old-{}", datadir.to_string_lossy(), crate::recovery::stamp());
+    let stamp = crate::recovery::stamp();
+    // Beside the folder by its name, however its path is written ("/d/fb/" too, which as text would put it inside).
+    let base = match datadir.file_name() {
+        Some(name) => {
+            let mut away = name.to_os_string();
+            away.push(format!(".old-{}", stamp));
+            datadir.with_file_name(away).to_string_lossy().into_owned()
+        }
+        None => format!("{}.old-{}", datadir.to_string_lossy(), stamp),
+    };
     (1..)
         .map(|n| if n == 1 { base.clone() } else { format!("{}-{}", base, n) })
         .find(|p| std::fs::symlink_metadata(p).is_err())
@@ -331,10 +351,11 @@ pub(crate) fn is_away_name(datadir: &Path, away: &str) -> bool {
 /// Setup's look at the data folder. A folder with FreeBank's mark that this install didn't record
 /// (`created`) was set up for an earlier one: v0.1.1's Obliterate kept it, or the app's own folder
 /// went. Setup says so and asks: use it (its blocks, wallet and name), or start fresh (moved aside).
+/// Not a folder whose mark says FreeBank only used it (`USED_MARK`): that is a beta node's, used as it is.
 pub fn setup_check(datadir: &Path, created: &[String]) -> DatadirCheck {
     let mut c = check_datadir(datadir);
     let recorded = created.iter().any(|d| Path::new(d) == datadir);
-    if c.kind == "ours" && datadir.join(DATADIR_MARK).exists() && !recorded {
+    if c.kind == "ours" && datadir.join(DATADIR_MARK).exists() && !recorded && !marked_used(datadir) {
         c.kind = "earlier";
         c.message = "FreeBank set up this folder for an earlier install.".into();
         c.away = Some(away_path(datadir));
@@ -365,15 +386,29 @@ const LEFTOVERS: &[&str] = &[
     "onion_private_key", "onion_v3_private_key",
 ];
 
-/// A folder with no wallet and no chain: only LEFTOVERS files, and subfolders with no files in them.
+/// What a disk or the system puts in a folder by itself: a fresh disk's lost+found (root's, unreadable), and the
+/// bookkeeping macOS and desktops leave in folders they show. Never a reason to move a folder aside.
+const LITTER: &[&str] = &[
+    "lost+found", ".DS_Store", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".directory", "Thumbs.db",
+    "desktop.ini",
+];
+
+/// A folder with no wallet and no chain: only LEFTOVERS files and LITTER, and subfolders with no files in them but
+/// LITTER.
 fn nearly_empty(datadir: &Path) -> bool {
+    fn litter(e: &std::fs::DirEntry) -> bool {
+        e.file_name().to_str().is_some_and(|n| LITTER.contains(&n))
+    }
     fn no_files(dir: &Path) -> bool {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return false;
         };
-        rd.filter_map(|e| e.ok()).all(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => no_files(&e.path()),
-            _ => false,
+        rd.filter_map(|e| e.ok()).all(|e| {
+            litter(&e)
+                || match e.file_type() {
+                    Ok(t) if t.is_dir() => no_files(&e.path()),
+                    _ => false,
+                }
         })
     }
     let Ok(rd) = std::fs::read_dir(datadir) else {
@@ -381,11 +416,12 @@ fn nearly_empty(datadir: &Path) -> bool {
     };
     rd.filter_map(|e| e.ok()).all(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
-        match e.file_type() {
-            Ok(t) if t.is_dir() => no_files(&e.path()),
-            Ok(t) if t.is_file() => LEFTOVERS.contains(&name.as_str()),
-            _ => false,
-        }
+        litter(&e)
+            || match e.file_type() {
+                Ok(t) if t.is_dir() => no_files(&e.path()),
+                Ok(t) if t.is_file() => LEFTOVERS.contains(&name.as_str()),
+                _ => false,
+            }
     })
 }
 
@@ -731,6 +767,53 @@ mod tests {
         let c = check_datadir(&d);
         let beta = format!("{} already holds a FreeBank beta node's data; FreeBank will use it.", d.display());
         assert_eq!((c.kind, c.message), ("ours", beta));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A folder written with a slash at the end ("…/easynet/", as pasted) moves aside beside itself, by its own name,
+    /// never into itself; and that name is one the move takes from the screen.
+    #[test]
+    fn a_folder_written_with_a_slash_at_the_end_moves_aside_beside_itself() {
+        let d = dir("slash");
+        std::fs::write(d.join("notes.txt"), b"mine").unwrap();
+        let slashed = std::path::PathBuf::from(format!("{}/", d.display()));
+        let away = away_path(&slashed);
+        assert!(away.starts_with(&format!("{}.old-", d.display())), "{away}");
+        assert_eq!(Path::new(&away).parent(), d.parent());
+        assert!(is_away_name(&slashed, &away) && is_away_name(&d, &away));
+        let c = check_datadir(&slashed);
+        assert_eq!(c.kind, "other");
+        assert!(c.away.unwrap().starts_with(&format!("{}.old-", d.display())));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A fresh disk's mount point holds only root's lost+found, and a folder a Mac has shown holds a .DS_Store: neither
+    /// is anyone's data, so the folder is used as it is, not moved aside (a mount point can't be).
+    #[cfg(unix)]
+    #[test]
+    fn a_disks_lost_and_found_and_system_litter_dont_count_as_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("litter");
+        std::fs::create_dir_all(d.join("lost+found")).unwrap();
+        std::fs::write(d.join("lost+found/#12"), b"x").unwrap();
+        std::fs::set_permissions(d.join("lost+found"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let c = check_datadir(&d);
+        std::fs::set_permissions(d.join("lost+found"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((c.kind, c.message.as_str(), c.away), ("new", "", None), "only lost+found");
+        std::fs::remove_dir_all(d.join("lost+found")).unwrap();
+        std::fs::write(d.join(".DS_Store"), b"Bud1").unwrap();
+        assert_eq!(check_datadir(&d).kind, "new", "only a .DS_Store");
+        // With leftovers of an earlier start, and litter in a subfolder too: still leftovers.
+        std::fs::write(d.join("debug.log"), b"old log").unwrap();
+        std::fs::create_dir_all(d.join("blocks/.fseventsd")).unwrap();
+        std::fs::write(d.join("blocks/.DS_Store"), b"Bud1").unwrap();
+        assert_eq!(check_datadir(&d).kind, "new");
+        // Anything else is still someone's files.
+        std::fs::write(d.join("blocks/blk00000.dat"), b"b").unwrap();
+        assert_eq!(check_datadir(&d).kind, "other");
+        std::fs::remove_file(d.join("blocks/blk00000.dat")).unwrap();
+        std::fs::write(d.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(check_datadir(&d).kind, "other");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -35,6 +35,19 @@ pub const MEMBER_FEE: f64 = 0.001;
 /// small carrier outputs, which a wallet holding only notes can't fund (found in the end-to-end run on a real node:
 /// "Could not fund the transfer dust + fee!"). About nine note payments.
 pub const FEE_FLOAT: f64 = 0.01;
+/// The most this desktop pays in a day, in sats, for hosted wallets' joins (the member fee and the fee float) and their
+/// fee top-ups: ten joins. These go without a phone's approval, and joins are driven by other people's phones, so past
+/// it new members wait, with a line in Activity and on Home, rather than the desktop paying on without limit.
+pub const FLOAT_DAY_CAP: u64 = 11_000_000;
+/// What a waiting phone shows while the day's cap holds its join back.
+pub const WHY_FLOAT_CAP: &str = "The house's computer has paid all it pays for new members today, so this phone joins later.";
+/// What a moving wallet shows while the day's cap holds its fee top-up back.
+pub const WHY_TOPUP_CAP: &str = "The house's computer has paid all it pays for fees today, so the move goes on later.";
+
+fn sats(x: f64) -> u64 {
+    (x * 1e8).round() as u64
+}
+
 /// The node's words when a wallet has no sECX for a note payment's fee and carriers.
 const NO_FEE_MONEY: &str = "Could not fund";
 pub const ERR_NO_FEE_MONEY: &str =
@@ -151,6 +164,9 @@ pub struct HostedPhone {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostedList {
     pub phones: Vec<HostedPhone>,
+    /// What this desktop paid for joins and fee top-ups (`FLOAT_DAY_CAP`): when, and how much in sats; the last day's.
+    #[serde(default)]
+    pub float_spent: Vec<(u64, u64)>,
 }
 
 /// `hosted-keys.json` (0600): each hosted wallet's passphrase, and its words' entropy until they are confirmed.
@@ -310,6 +326,54 @@ impl Phone {
             h.step = step;
             h.why = why;
         });
+        self.events.emit(EV_CHANGED, json!({}));
+    }
+
+    /// Room in the day's cap (`FLOAT_DAY_CAP`) for `cost` sats: counted now, and its time returned to give it back if
+    /// nothing goes; or, when the cap is used, `Err(Some(when the oldest count frees))`. A count that can't be saved
+    /// isn't made (`Err(None)`): kept only in memory, a restart would forget it.
+    pub(super) fn float_reserve(&self, cost: u64) -> Result<u64, Option<u64>> {
+        let now = self.now();
+        let mut list = self.hosted.lock().unwrap();
+        list.float_spent.retain(|(at, _)| now < at.saturating_add(DAY_SECS));
+        let used = list.float_spent.iter().fold(0u64, |t, (_, s)| t.saturating_add(*s));
+        if used.saturating_add(cost) > FLOAT_DAY_CAP {
+            return Err(Some(list.float_spent.iter().map(|(at, _)| at.saturating_add(DAY_SECS)).min().unwrap_or(now)));
+        }
+        list.float_spent.push((now, cost));
+        if let Err(e) = self.store.save_hosted(&list) {
+            list.float_spent.pop();
+            crate::activity::note(&format!("hosted wallets: what was paid today couldn't be saved, so nothing more is paid yet: {}", crate::activity::mask_numbers(&e)));
+            return Err(None);
+        }
+        Ok(now)
+    }
+
+    /// A count `float_reserve` made for a payment that didn't go.
+    pub(super) fn float_release(&self, at: u64, cost: u64) {
+        let mut list = self.hosted.lock().unwrap();
+        if let Some(i) = list.float_spent.iter().position(|&e| e == (at, cost)) {
+            list.float_spent.remove(i);
+            let _ = self.store.save_hosted(&list);
+        }
+    }
+
+    /// While the day's cap holds a hosted phone's join or a move's top-up back: when the oldest count frees.
+    pub fn float_wait(&self) -> Option<u64> {
+        let now = self.now();
+        let list = self.hosted.lock().unwrap();
+        let waiting = list.phones.iter().any(|h| !h.remove && matches!(h.why.as_deref(), Some(WHY_FLOAT_CAP | WHY_TOPUP_CAP)));
+        let next = list.float_spent.iter().filter(|(at, _)| now < at.saturating_add(DAY_SECS)).map(|(at, _)| at + DAY_SECS).min();
+        waiting.then_some(next.unwrap_or(now))
+    }
+
+    /// The day's cap is used: the wallet waits, said once in Activity and on its phone.
+    fn float_capped(&self, hid: &str, why: &str) {
+        if self.hosted_get(hid).is_some_and(|h| h.why.as_deref() == Some(why)) {
+            return;
+        }
+        crate::activity::note("hosted wallets: the day's member fees and fee floats are paid, so new members and moves wait");
+        let _ = self.with_hosted(hid, |x| x.why = Some(why.into()));
         self.events.emit(EV_CHANGED, json!({}));
     }
 
@@ -908,11 +972,30 @@ impl Phone {
             // Sent long ago and still not active: send it again.
             let stale = h.join_sent_at.is_some_and(|t| self.now() > t + 900);
             if h.join_txid.is_none() || stale {
-                let r = self.add_member(h.house, &member, h.float_txid.is_none()).await;
-                wait = self.after_member_change(&hid, r, |x, txid, now| {
-                    x.join_txid = Some(txid);
-                    x.join_sent_at = Some(now);
-                });
+                let float = h.float_txid.is_none();
+                let cost = sats(MEMBER_FEE) + if float { sats(FEE_FLOAT) } else { 0 };
+                match self.float_reserve(cost) {
+                    Err(Some(_)) => {
+                        self.float_capped(&hid, WHY_FLOAT_CAP);
+                        wait = JOIN_RETRY_SECS;
+                    }
+                    Err(None) => {
+                        let _ = self.with_hosted(&hid, |x| x.why = Some("Waiting to try again in a few minutes.".into()));
+                        wait = 300;
+                    }
+                    Ok(at) => {
+                        let r = self.add_member(h.house, &member, float).await;
+                        // Nothing went: its count comes back. (A float that failed after the member change went stays
+                        // counted: the cap errs on the side of paying less.)
+                        if matches!(r, Err(Pay::Locked | Pay::WrongPassphrase | Pay::NotTried(_) | Pay::Failed(_))) {
+                            self.float_release(at, cost);
+                        }
+                        wait = self.after_member_change(&hid, r, |x, txid, now| {
+                            x.join_txid = Some(txid);
+                            x.join_sent_at = Some(now);
+                        });
+                    }
+                }
             }
             tokio::time::sleep(if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(wait) }).await;
         }
@@ -1168,15 +1251,33 @@ impl Phone {
             return Err(JOIN_RETRY_SECS);
         }
         let member = h.member.clone().ok_or(300u64)?;
+        let cost = sats(FEE_FLOAT);
+        let at = match self.float_reserve(cost) {
+            Ok(at) => at,
+            Err(Some(_)) => {
+                self.float_capped(hid, WHY_TOPUP_CAP);
+                return Err(JOIN_RETRY_SECS);
+            }
+            Err(None) => return Err(300),
+        };
         let r = {
             let _gate = self.wallet_gate.lock().await;
-            let unlocked = self.unlock_for_send(None).await.map_err(|_| JOIN_RETRY_SECS)?;
+            let unlocked = match self.unlock_for_send(None).await {
+                Ok(u) => u,
+                Err(_) => {
+                    self.float_release(at, cost);
+                    return Err(JOIN_RETRY_SECS);
+                }
+            };
             let r = self.rpc.call("sendtoaddress", vec![json!(member), json!(FEE_FLOAT)]).await;
             if unlocked {
                 self.lock_wallet().await;
             }
             r
         };
+        if matches!(&r, Err(e) if !e.maybe) {
+            self.float_release(at, cost);
+        }
         let now = self.now();
         match r {
             Ok(v) => {

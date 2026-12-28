@@ -9,7 +9,8 @@
 // keeps it past the unlock, or if the job stops opening the backup before its scan, or stops putting the wallet back
 // when the passphrase doesn't open it; or (v0.7.30) if a backup it couldn't open could be scanned locked or end as
 // "done", or the "not scanned yet" mark stops being set before the swap, cleared only after a full scan, or shown on
-// Home and in Settings › Wallet.
+// Home and in Settings › Wallet; or if "Move my coins" stops reading, unlocking and locking the main wallet whichever
+// wallet the header shows (it moves main's coins).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -45,7 +46,7 @@ has(seedTs, /tauriInvoke\("wallet_restore_file_start", \{ token, passphrase: pas
 
 // The command and the job.
 has(commands, /token: String,\s*passphrase: Option<String>,\s*\) -> Result<\(\), String> \{\s*let passphrase = passphrase\.map\(Zeroizing::new\);/, "the command takes it, wrapped at once");
-has(commands, /Job::RestoreFile \{ upload, passphrase \}/, "the job gets it");
+has(commands, /Job::RestoreFile \{ upload: upload\.clone\(\), passphrase \}\)\s*\.inspect_err\(\|_\| ops::put_upload_back\(&token, upload\)\)/, "the job gets it; refused, the chosen file stays");
 has(job, /restore_file\(mgr, guard, &upload, passphrase, report\)/, "restore_file gets it");
 const restore = job.slice(job.indexOf("async fn restore_file("), job.indexOf("/// A restored backup's passphrase"));
 has(restore, /pass: Option<Zeroizing<String>>,/, "kept wiped on drop");
@@ -70,4 +71,17 @@ has(seedTs, /unscanned: boolean;/, "the screens read the mark");
 has(restore, /rescan\(&mut c, opens\.as_deref\(\)\.map\(\|o\| \(o\.as_str\(\), guard\)\), report\)/, "the scan keeps it open");
 assert.ok(restore.indexOf("open_restored(") < restore.indexOf("rescan("), "opened before the scan");
 
+// "Move my coins" works on the main wallet: withUnlock reads, unlocks and locks main's lock for it, not the header's.
+const walletTs = src("src/lib/wallet.ts");
+const apiTs = src("src/lib/api.ts");
+const walletRs = src("src-tauri/src/wallet.rs");
+has(flow, /withUnlock\(\(\) => walletSeed\.moveCoins\(\), \{ what: "move your coins to your recovery words", main: true \}\)/, "move coins unlocks main");
+has(walletTs, /st = await wallet\.status\(main\);/, "main's status");
+has(walletTs, /await askToUnlock\(what, main\);/, "the prompt unlocks main");
+has(walletTs, /await wallet\.unlock\(passphrase, UNLOCK_SECONDS, pending\.main\);/, "the prompt's unlock goes to main");
+has(walletTs, /await wallet\.lock\(main\)\.catch/, "main locked again");
+has(apiTs, /tauriInvoke\('wallet_unlock', \{ passphrase, seconds: Math\.round\(seconds\), \.\.\.\(main \? \{ main \} : \{\}\) \}\)/, "main reaches the unlock command");
+for (const cmd of ["status(&mut c.for_main())", "unlock(&mut c.for_main(), &guard", "lock(&mut c.for_main())"]) {
+  assert.ok(walletRs.includes(cmd), `the command uses main's client: ${cmd}`);
+}
 console.log("restore: ok");

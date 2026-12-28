@@ -112,7 +112,9 @@ pub async fn find_release(http: &reqwest::Client) -> Result<String, String> {
     newest_release(&list, crate::network::current(), platform()?.0)
 }
 
-/// The pick of `find_release` from GitHub's release list.
+/// The pick of `find_release` from GitHub's release list. A release is published first and signed after, so one whose
+/// checksums aren't signed yet (no SHA256SUMS.sig) is passed over for the newest signed one, as the app's own updates
+/// are (app_update.rs): installing it would only be refused.
 pub fn newest_release(list: &serde_json::Value, net: &crate::network::Network, triplet: &str) -> Result<String, String> {
     list.as_array()
         .into_iter()
@@ -123,10 +125,10 @@ pub fn newest_release(list: &serde_json::Value, net: &crate::network::Network, t
             let order = crate::network::order(net, tag)?;
             let asset = crate::network::asset_name(net, tag, triplet)?;
             // A release listing no assets at all is taken as before (the list may leave them out); one that lists
-            // assets must carry this network's archive.
+            // assets must carry this network's archive and the checksums' signature.
             let assets = r["assets"].as_array();
-            let has = assets.map_or(true, |a| a.is_empty() || a.iter().any(|x| x["name"] == asset.as_str()));
-            has.then(|| (order, tag.to_string()))
+            let carries = |name: &str| assets.map_or(true, |a| a.is_empty() || a.iter().any(|x| x["name"] == name));
+            (carries(&asset) && carries("SHA256SUMS.sig")).then(|| (order, tag.to_string()))
         })
         .max()
         .map(|(_, tag)| tag)
@@ -138,21 +140,66 @@ pub fn newest_release(list: &serde_json::Value, net: &crate::network::Network, t
 /// request is tried up to this many times, waiting a little longer each time.
 const TRIES: u32 = 4;
 
-/// `get` once, again after a server error or a dropped connection (not after a 4xx: that answer stands).
-async fn get_retrying(http: &reqwest::Client, url: &str, timeout: Duration) -> Result<reqwest::Response, reqwest::Error> {
-    let mut last = None;
+/// How long a download may wait for the server's answer, or for its next bytes, before it counts as dropped. There is
+/// no limit on the whole download: on a slow link it takes as long as it takes, as long as bytes keep coming.
+pub(crate) const STALL: Duration = Duration::from_secs(120);
+
+/// What a stalled download says, after "Download interrupted: " (STALL, in words).
+pub(crate) const STALLED: &str = "the server sent nothing for 2 minutes. Try again.";
+const _: () = assert!(STALL.as_secs() == 120, "STALLED gives STALL in words");
+
+/// A download's error in words: a stalled one says so plainly, any other names the address.
+pub(crate) fn download_failed(url: &str, e: &str) -> String {
+    if e == STALLED {
+        format!("Download interrupted: {}", STALLED)
+    } else {
+        format!("Download failed: {} ({})", url, e)
+    }
+}
+
+/// How long a request may take: all of it (a small file), or between one piece and the next (a download, `STALL`).
+#[derive(Clone, Copy)]
+pub(crate) enum Limit {
+    Whole(Duration),
+    Stall(Duration),
+}
+
+/// `get` once, again after a server error or a dropped connection (not after a 4xx: that answer stands). With
+/// `Limit::Stall`, read the body with `next_chunk`; no answer in that time is `STALLED`.
+pub(crate) async fn get_retrying(http: &reqwest::Client, url: &str, limit: Limit) -> Result<reqwest::Response, String> {
+    let mut last = String::new();
     for attempt in 0..TRIES {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
         }
-        match http.get(url).timeout(timeout).send().await {
-            Ok(r) if r.status().is_server_error() && attempt + 1 < TRIES => last = r.error_for_status().err(),
+        let more = attempt + 1 < TRIES;
+        let sent = match limit {
+            Limit::Whole(t) => http.get(url).timeout(t).send().await,
+            Limit::Stall(t) => match tokio::time::timeout(t, http.get(url).send()).await {
+                Ok(r) => r,
+                Err(_) if more => {
+                    last = STALLED.to_string();
+                    continue;
+                }
+                Err(_) => return Err(STALLED.to_string()),
+            },
+        };
+        match sent {
+            Ok(r) if r.status().is_server_error() && more => last = r.status().to_string(),
             Ok(r) => return Ok(r),
-            Err(e) if (e.is_connect() || e.is_timeout() || e.is_request()) && attempt + 1 < TRIES => last = Some(e),
-            Err(e) => return Err(e),
+            Err(e) if (e.is_connect() || e.is_timeout() || e.is_request()) && more => last = e.to_string(),
+            Err(e) => return Err(e.to_string()),
         }
     }
-    Err(last.expect("at least one try"))
+    Err(last)
+}
+
+/// The next piece of a download's body; `STALLED` once none has come for `stall`.
+pub(crate) async fn next_chunk(resp: &mut reqwest::Response, stall: Duration) -> Result<Option<impl AsRef<[u8]>>, String> {
+    match tokio::time::timeout(stall, resp.chunk()).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(STALLED.to_string()),
+    }
 }
 
 /// Stream `url` to `dest`, reporting bytes as they arrive.
@@ -160,19 +207,31 @@ pub(crate) async fn download(
     http: &reqwest::Client,
     url: &str,
     dest: &Path,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    download_within(http, url, dest, STALL, progress).await
+}
+
+/// `download`, waiting at most `stall` for the server's answer and for each piece.
+async fn download_within(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    stall: Duration,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
-    let mut resp = get_retrying(http, url, Duration::from_secs(900))
+    let mut resp = get_retrying(http, url, Limit::Stall(stall))
         .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("Download failed: {} ({})", url, e))?;
+        .and_then(|r| r.error_for_status().map_err(|e| e.to_string()))
+        .map_err(|e| download_failed(url, &e))?;
     let total = resp.content_length();
     // The size is known as soon as the server answers, before the first bytes.
     progress(0, total);
     let mut f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
     let mut got = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download interrupted: {}", e))? {
-        f.write_all(&chunk).map_err(|e| e.to_string())?;
+    while let Some(chunk) = next_chunk(&mut resp, stall).await.map_err(|e| format!("Download interrupted: {}", e))? {
+        let chunk = chunk.as_ref();
+        f.write_all(chunk).map_err(|e| e.to_string())?;
         got += chunk.len() as u64;
         progress(got, total);
     }
@@ -187,18 +246,18 @@ pub(crate) const SMALL_FILE_MAX: u64 = 64 * 1024;
 /// A small file from a release, whole and byte for byte, at most SMALL_FILE_MAX. Ok(None) when the release has no
 /// such file.
 pub(crate) async fn download_bytes(http: &reqwest::Client, url: &str) -> Result<Option<Vec<u8>>, String> {
-    let failed = |e: reqwest::Error| format!("Download failed: {} ({})", url, e);
-    let resp = get_retrying(http, url, Duration::from_secs(60)).await.map_err(failed)?;
+    let failed = |e: String| format!("Download failed: {} ({})", url, e);
+    let resp = get_retrying(http, url, Limit::Whole(Duration::from_secs(60))).await.map_err(failed)?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let mut resp = resp.error_for_status().map_err(failed)?;
+    let mut resp = resp.error_for_status().map_err(|e| failed(e.to_string()))?;
     let too_big = || format!("{} is far bigger than a checksums file, so it wasn't read.", url);
     if resp.content_length().is_some_and(|n| n > SMALL_FILE_MAX) {
         return Err(too_big());
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(failed)? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| failed(e.to_string()))? {
         if (body.len() + chunk.len()) as u64 > SMALL_FILE_MAX {
             return Err(too_big());
         }
@@ -521,11 +580,18 @@ async fn update(mgr: &Arc<NodeManager>) -> Result<(), String> {
     set(&p, |s| s.stage = "release".into());
     let tag = mgr.latest_release(true).await?;
     set(&p, |s| s.tag = Some(tag.clone()));
+    update_to(mgr, &old, &tag).await
+}
+
+/// The update from `old` once the newest release, `tag`, is known.
+async fn update_to(mgr: &NodeManager, old: &str, tag: &str) -> Result<(), String> {
+    let p = mgr.update.clone();
+    let tag = tag.to_string();
     // Easynet: the chain this release runs on, read before anything is installed, so the old chain's data moves aside
     // for it at the start. A chain file that doesn't check out stops the update here.
     mgr.read_chain(&tag).await?;
     let net = crate::network::current();
-    if crate::network::order(net, &tag) <= crate::network::order(net, &old) {
+    if crate::network::order(net, &tag) <= crate::network::order(net, old) {
         set(&p, |s| s.note = Some(format!("{} is already the newest.", old)));
         return Ok(());
     }
@@ -547,13 +613,16 @@ async fn update(mgr: &Arc<NodeManager>) -> Result<(), String> {
     if running {
         super::process::stop(mgr).await?;
     }
+    // Only the release changes. A data folder saved under Advanced since the last install still waits for setup's card
+    // (`install_waits`), and the node isn't started there before the card has been seen.
     let mut s = mgr.settings.lock().await.clone();
-    s.record_install(&tag);
+    s.installed_tag = Some(tag.clone());
+    let waits = s.install_waits;
     mgr.save_settings(s).await?;
 
     set(&p, |s| s.stage = "start".into());
     // From a release the chain no longer runs on (it was refused at its start): the new one starts at once.
-    if running || crate::network::below_min(net, &old) {
+    if (running || crate::network::below_min(net, old)) && !waits {
         super::process::start(mgr).await?;
     } else {
         set(&p, |s| s.note = Some("The FreeBank node was stopped; start it when you're ready.".into()));
@@ -606,28 +675,45 @@ async fn refetch(mgr: &Arc<NodeManager>) -> Result<(), String> {
     Ok(())
 }
 
-/// Write the name into freebank.conf, keeping every other line the user has there. The file may
-/// hold an RPC password, so it is only ever readable by its owner (0600), as freebankd's own files.
+/// Write the name into freebank.conf, keeping every other line the user has there, byte for byte (freebankd reads
+/// the file as bytes, so a line in another encoding counts to it). A file that is there but can't be read is left as
+/// it is. The file may hold an RPC password, so it is only ever readable by its owner (0600), as freebankd's own files.
 pub fn write_conf(datadir: &Path, tag: &str) -> Result<(), String> {
     std::fs::create_dir_all(datadir).map_err(|e| e.to_string())?;
     let path = datadir.join("freebank.conf");
-    let mut out = match std::fs::read_to_string(&path) {
-        Ok(old) => old
-            .lines()
-            .filter(|l| !l.starts_with("coinbasetag="))
-            .map(|l| format!("{}\n", l))
-            .collect::<String>(),
-        Err(_) => "# FreeBank node settings. Written by the FreeBank app.\n".to_string(),
+    let mut out = match std::fs::read(&path) {
+        Ok(old) => other_lines(&old),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            b"# FreeBank node settings. Written by the FreeBank app.\n".to_vec()
+        }
+        Err(e) => return Err(format!("Couldn't read {}: {}", path.display(), e)),
     };
-    out.push_str(&format!("coinbasetag={}\n", tag));
+    out.extend_from_slice(format!("coinbasetag={}\n", tag).as_bytes());
     let tmp = datadir.join("freebank.conf.new");
     // A leftover from an interrupted write would keep its own permissions: start afresh.
     let _ = std::fs::remove_file(&tmp);
     let mut f = private_file(&tmp).map_err(|e| format!("Couldn't write {}: {}", tmp.display(), e))?;
-    f.write_all(out.as_bytes())
+    f.write_all(&out)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("Couldn't write {}: {}", tmp.display(), e))?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// freebank.conf's lines other than the name's (coinbasetag=), each ending in a newline (a carriage return before it
+/// dropped), bytes as they are.
+fn other_lines(old: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(old.len());
+    if old.is_empty() {
+        return out;
+    }
+    for line in old.strip_suffix(b"\n").unwrap_or(old).split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if !line.starts_with(b"coinbasetag=") {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    out
 }
 
 /// A new file only its owner can read and write (0600 on Unix). Fails if it exists.
@@ -706,16 +792,43 @@ fn moves_aside(seen: &detect::DatadirCheck, move_aside: bool) -> bool {
     seen.kind == "other" || (seen.kind == "earlier" && move_aside)
 }
 
-/// What an install records about its data folder: one it created, or an earlier install's it was
-/// told to use, is FreeBank's own (Obliterate ticks it); one it moved aside is called that.
-fn record_folder(s: &mut super::Settings, datadir: &str, creates_datadir: bool, moved: Option<String>) {
+/// Whether an install makes the data folder FreeBank's own: missing, empty or only leftovers, or moved aside at the
+/// config stage (this install creates it), or an earlier install's folder the user chose to use. Not another folder
+/// in use as it is (a beta node's, "ours" by its blocks), nor this install's own, already FreeBank's.
+fn creates(dd: &detect::DatadirCheck) -> bool {
+    dd.kind != "ours"
+}
+
+/// The config stage's writes and what is recorded. A folder the install makes FreeBank's own (`creates`) gets an empty
+/// mark and is recorded, so Obliterate ticks it. Another folder in use as it is gets a mark that says so
+/// (`detect::USED_MARK`) and isn't recorded: the app still runs and adopts its node there, and nothing later takes the
+/// folder for an earlier install's. One moved aside is recorded as that, so Obliterate calls only these (and a
+/// restore's) "moved aside by FreeBank".
+fn configure(
+    s: &mut super::Settings,
+    datadir: &str,
+    creates_datadir: bool,
+    moved: Option<String>,
+    tag_name: &str,
+    tag: &str,
+) -> Result<(), String> {
+    let dir = Path::new(datadir);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Never over a mark already there: an empty one stays empty, and "used" stays "used".
+    let mark = dir.join(DATADIR_MARK);
+    if !mark.exists() {
+        let says: &[u8] = if creates_datadir { b"" } else { detect::USED_MARK };
+        std::fs::write(&mark, says).map_err(|e| e.to_string())?;
+    }
+    write_conf(dir, tag_name)?;
+    s.record_install(tag);
     if creates_datadir {
         s.add_created(datadir);
     }
-    // Recorded, so Obliterate calls only these (and a restore's) "moved aside by FreeBank".
     if let Some(away) = moved {
         s.moved_aside.push(away);
     }
+    Ok(())
 }
 
 fn set(p: &Arc<std::sync::Mutex<InstallProgress>>, f: impl FnOnce(&mut InstallProgress)) {
@@ -736,6 +849,17 @@ pub async fn run(mgr: Arc<NodeManager>, tag_name: String, move_aside: bool, away
 }
 
 async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool, shown: Option<String>) -> Result<(), String> {
+    install_release(mgr, tag_name, move_aside, shown, None).await
+}
+
+/// `install`, of `release` when given (a test's), else of the newest release.
+async fn install_release(
+    mgr: &NodeManager,
+    tag_name: &str,
+    move_aside: bool,
+    shown: Option<String>,
+    release: Option<&str>,
+) -> Result<(), String> {
     let p = mgr.install.clone();
     mgr.still_here()?;
     platform()?;
@@ -753,10 +877,7 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool, shown
     if let Some(a) = shown.filter(|a| detect::is_away_name(&datadir, a)) {
         dd.away = Some(a);
     }
-    // Missing, empty or only leftovers, or moved aside at the config stage: this install creates
-    // the folder, and it is recorded so "Obliterate" may remove it. So is an earlier install's folder
-    // the user chose to use. Another folder in use (a beta node's) stays unrecorded.
-    let creates_datadir = dd.kind != "ours";
+    let creates_datadir = creates(&dd);
     // Another node's chain data is never moved; data this node can't use only once agreed.
     if dd.kind == "node" || (dd.kind == "other" && !move_aside) {
         return Err(dd.message);
@@ -767,7 +888,10 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool, shown
         s.stage = "release".into();
         s.aside = aside;
     });
-    let tag = mgr.latest_release(true).await?;
+    let tag = match release {
+        Some(t) => t.to_string(),
+        None => mgr.latest_release(true).await?,
+    };
     set(&p, |s| s.tag = Some(tag.clone()));
 
     let tmp = mgr.app_dir.join("tmp");
@@ -792,12 +916,8 @@ async fn install(mgr: &Arc<NodeManager>, tag_name: &str, move_aside: bool, shown
     if let Some(a) = &moved {
         crate::activity::note(&format!("setup: moved {} aside, to {}", datadir.display(), a));
     }
-    std::fs::create_dir_all(&datadir).map_err(|e| e.to_string())?;
-    std::fs::write(datadir.join(DATADIR_MARK), b"").map_err(|e| e.to_string())?;
-    write_conf(&datadir, tag_name)?;
     let mut s2 = mgr.settings.lock().await.clone();
-    s2.record_install(&tag);
-    record_folder(&mut s2, &settings.datadir, creates_datadir, moved);
+    configure(&mut s2, &settings.datadir, creates_datadir, moved, tag_name, &tag)?;
     mgr.save_settings(s2).await?;
     let _ = std::fs::remove_dir_all(&tmp);
 
@@ -842,6 +962,8 @@ mod tests {
         let both = |v: &str| serde_json::json!([
             {"name": format!("freebank-{v}-x86_64-linux-gnu.tar.gz")},
             {"name": format!("freebank-easynet-{v}-x86_64-linux-gnu.tar.gz")},
+            {"name": "SHA256SUMS"},
+            {"name": "SHA256SUMS.sig"},
         ]);
         let list = serde_json::json!([
             {"tag_name": "v1.0.2", "draft": true, "prerelease": false, "assets": both("1.0.2")},
@@ -855,6 +977,42 @@ mod tests {
         assert_eq!(newest_release(&list, &BETA, t).unwrap(), "v0.2.29");
         assert!(newest_release(&list, &MAINNET, t).is_err(), "mainnet waits for a full release");
         assert!(newest_release(&list, &EASYNET, "arm64-apple-darwin").is_err(), "no easynet build for that platform");
+    }
+
+    /// Between a release's publishing and its signature, installs and the Node tab's Update keep to the newest signed
+    /// release, which can be installed, instead of the new one, which would be refused.
+    #[test]
+    fn a_release_not_signed_yet_is_passed_over_for_the_newest_signed_one() {
+        use crate::network::{BETA, EASYNET};
+        let assets = |v: &str, signed: bool| {
+            let mut a = vec![
+                serde_json::json!({"name": format!("freebank-{v}-x86_64-linux-gnu.tar.gz")}),
+                serde_json::json!({"name": format!("freebank-easynet-{v}-x86_64-linux-gnu.tar.gz")}),
+                serde_json::json!({"name": "SHA256SUMS"}),
+            ];
+            if signed {
+                a.push(serde_json::json!({"name": "SHA256SUMS.sig"}));
+            }
+            serde_json::Value::Array(a)
+        };
+        let t = "x86_64-linux-gnu";
+        let list = serde_json::json!([
+            {"tag_name": "v1.2.4", "draft": false, "prerelease": true, "assets": assets("1.2.4", false)},
+            {"tag_name": "v1.2.3", "draft": false, "prerelease": true, "assets": assets("1.2.3", true)},
+            {"tag_name": "v0.2.31", "draft": false, "prerelease": false, "assets": assets("0.2.31", false)},
+            {"tag_name": "v0.2.30", "draft": false, "prerelease": false, "assets": assets("0.2.30", true)},
+        ]);
+        assert_eq!(newest_release(&list, &BETA, t).unwrap(), "v0.2.30");
+        assert_eq!(newest_release(&list, &EASYNET, t).unwrap(), "v1.2.3");
+        // Signed since: taken.
+        let signed = serde_json::json!([
+            {"tag_name": "v0.2.31", "draft": false, "prerelease": false, "assets": assets("0.2.31", true)},
+            {"tag_name": "v0.2.30", "draft": false, "prerelease": false, "assets": assets("0.2.30", true)},
+        ]);
+        assert_eq!(newest_release(&signed, &BETA, t).unwrap(), "v0.2.31");
+        // None signed yet: nothing to install, said as before.
+        let none = serde_json::json!([{"tag_name": "v0.2.31", "draft": false, "prerelease": false, "assets": assets("0.2.31", false)}]);
+        assert!(newest_release(&none, &BETA, t).is_err());
     }
 
     #[test]
@@ -1097,6 +1255,110 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// freebank.conf keeps the user's other lines byte for byte, ones in another encoding too (freebankd reads them as
+    /// bytes, so they count); one that is there but can't be read is left as it is, and the name isn't written.
+    #[cfg(unix)]
+    #[test]
+    fn conf_keeps_lines_in_any_encoding_and_an_unreadable_one_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = super::super::testnode::temp("conf-bytes");
+        let conf = d.join("freebank.conf");
+        std::fs::write(&conf, b"rpcuser=jos\xe9\r\nwalletdir=/data/w\xe4llets\ncoinbasetag=old\nlisten=0").unwrap();
+        write_conf(&d, "new name").unwrap();
+        let kept = b"rpcuser=jos\xe9\nwalletdir=/data/w\xe4llets\nlisten=0\ncoinbasetag=new name\n".to_vec();
+        assert_eq!(std::fs::read(&conf).unwrap(), kept);
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&conf).is_err() {
+            let e = write_conf(&d, "other name").unwrap_err();
+            assert!(e.starts_with(&format!("Couldn't read {}: ", conf.display())), "{e}");
+            std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(std::fs::read(&conf).unwrap(), kept, "left as it was");
+        } else {
+            eprintln!("skipped the unreadable case: this user reads any file");
+        }
+        // No file yet: started afresh, as before.
+        std::fs::remove_file(&conf).unwrap();
+        write_conf(&d, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), "# FreeBank node settings. Written by the FreeBank app.\ncoinbasetag=first\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A server that answers every request with `pieces`, `gap` apart, declaring `declared` bytes (None: what it sends),
+    /// then stays quiet for `quiet` before it closes.
+    fn trickle(pieces: Vec<Vec<u8>>, gap: Duration, declared: Option<usize>, quiet: Duration) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).map(|n| n > 2).unwrap_or(false) {
+                    line.clear();
+                }
+                let len = declared.unwrap_or(pieces.iter().map(Vec::len).sum());
+                let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                for p in &pieces {
+                    std::thread::sleep(gap);
+                    let _ = conn.write_all(p).and_then(|_| conn.flush());
+                }
+                std::thread::sleep(quiet);
+            }
+        });
+        url
+    }
+
+    /// A download on a slow link goes on for as long as bytes keep coming, however long the whole takes; one that stops
+    /// coming is given up once nothing has come for the stall limit, not left hanging.
+    #[tokio::test]
+    async fn a_slow_download_goes_on_while_bytes_come_and_stops_once_they_dont() {
+        let d = super::super::testnode::temp("slow");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let pieces: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'a' + i; 100]).collect();
+        let url = trickle(pieces.clone(), Duration::from_millis(400), None, Duration::ZERO);
+        let mut got = 0;
+        download_within(&http, &format!("{url}/a.tar.gz"), &d.join("a"), Duration::from_secs(1), |n, _| got = n).await.unwrap();
+        assert_eq!((std::fs::read(d.join("a")).unwrap(), got), (pieces.concat(), 600), "2.4 s in all, at most 0.4 s between pieces");
+        let url = trickle(vec![vec![b'x'; 100]], Duration::ZERO, Some(1000), Duration::from_secs(4));
+        let started = std::time::Instant::now();
+        let e = download_within(&http, &format!("{url}/b.tar.gz"), &d.join("b"), Duration::from_secs(1), |_, _| {}).await.unwrap_err();
+        assert_eq!(e, "Download interrupted: the server sent nothing for 2 minutes. Try again.");
+        assert!(started.elapsed() < Duration::from_secs(3), "given up after the stall limit");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An update changes only the release. A data folder saved under Advanced since the last install still waits for
+    /// setup's card, and the node, stopped for the update, isn't started in that folder before the card has been seen.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_leaves_a_folder_waiting_for_its_card_and_doesnt_start_there() {
+        use super::super::testnode::{install_fake_release, Opts};
+        let (d, mgr) = super::super::testnode::manager("update-waits", false).await;
+        install_fake_release(&mgr, "v0.2.17", &Opts::default());
+        let new = d.join("new-folder");
+        let mut s = mgr.settings.lock().await.clone();
+        s.datadir = new.to_string_lossy().into_owned();
+        s.install_waits = true;
+        mgr.save_settings(s).await.unwrap();
+        // The node runs (in the old folder) when Update is pressed.
+        *mgr.child.lock().await = Some(tokio::process::Command::new("sleep").arg("60").spawn().unwrap());
+        let r = update_to(&mgr, "v0.2.16", "v0.2.17").await;
+        // Whatever ran is stopped here, before anything is asserted.
+        let started = mgr.child.lock().await.take();
+        if let Some(mut c) = started {
+            let _ = c.kill().await;
+            panic!("a node was started in the new folder");
+        }
+        assert_eq!(r, Ok(()));
+        let s = mgr.settings.lock().await.clone();
+        assert_eq!(s.installed_tag.as_deref(), Some("v0.2.17"));
+        assert!(s.install_waits, "the new folder's card still comes first");
+        assert_eq!(super::super::lock::datadir_holder(&new), None, "stopped for the update, and not started in the new folder");
+        assert_eq!(mgr.update.lock().unwrap().note.as_deref(), Some("The FreeBank node was stopped; start it when you're ready."));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A data folder that is a mount point can't be moved aside: said plainly, and nothing moves.
     #[cfg(unix)]
     #[test]
@@ -1203,21 +1465,206 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Code review 15: what Setup records for an earlier install's folder, used or started afresh,
-    /// and nothing for a beta node's folder it only uses.
+    /// A beta node's folder: its block-hash cache has the pin, and there's no mark.
+    fn beta_folder(dir: &Path) {
+        use super::super::{pin_hash, pin_height};
+        std::fs::create_dir_all(dir.join("blocks")).unwrap();
+        let mut pin = hex::decode(pin_hash()).unwrap();
+        pin.reverse();
+        let mut f = std::fs::File::create(dir.join("mainblockhash.dat")).unwrap();
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(12 + pin_height() * 32)).unwrap();
+        f.write_all(&pin).unwrap();
+    }
+
+    /// What an install writes and records in the folder it found, as install() decides it (`creates`): a folder it
+    /// makes FreeBank's own gets an empty mark and is recorded; a beta node's folder it only uses gets a "used" mark
+    /// and isn't recorded, so a later Setup still sees a beta node's folder, not an earlier install's.
     #[test]
-    fn what_setup_records_about_the_folder() {
-        let dir = "/x/.freebank";
-        let mut s = super::super::Settings::default();
-        record_folder(&mut s, dir, "earlier" != "ours", None); // "Use it"
-        assert_eq!((s.created(), s.moved_aside.len()), (vec![dir.to_string()], 0));
-        let mut s = super::super::Settings::default();
-        record_folder(&mut s, dir, true, Some("/x/.freebank.old-1790000000".into())); // "Start fresh"
-        assert_eq!(s.created(), vec![dir.to_string()]);
-        assert_eq!(s.moved_aside, vec!["/x/.freebank.old-1790000000".to_string()]);
-        let mut s = super::super::Settings::default();
-        record_folder(&mut s, dir, "ours" != "ours", None); // someone else's beta node folder
-        assert!(s.created().is_empty() && s.moved_aside.is_empty());
+    fn only_a_folder_the_install_makes_freebanks_gets_an_empty_mark() {
+        use super::super::{conf_tag, Settings};
+        let d = super::super::testnode::temp("configure");
+        let beta = d.join("beta");
+        beta_folder(&beta);
+        let dir = beta.to_string_lossy().into_owned();
+        let mut s = Settings::default();
+        let seen = detect::setup_check(&beta, &s.created());
+        assert_eq!(seen.kind, "ours");
+        configure(&mut s, &dir, creates(&seen), None, "freebank-ab2c", "v0.2.30").unwrap();
+        assert_eq!(std::fs::read(beta.join(DATADIR_MARK)).unwrap(), detect::USED_MARK, "marked used");
+        assert!(s.created().is_empty(), "not recorded");
+        assert_eq!((s.installed_tag.as_deref(), conf_tag(&beta).as_deref()), (Some("v0.2.30"), Some("freebank-ab2c")));
+        assert_eq!(detect::setup_check(&beta, &s.created()).kind, "ours", "still a beta node's folder, not an earlier install's");
+
+        // A new folder: made, marked and recorded, and FreeBank's own from then on.
+        let new = d.join("new");
+        let dir = new.to_string_lossy().into_owned();
+        let mut s = Settings::default();
+        let seen = detect::setup_check(&new, &s.created());
+        assert_eq!(seen.kind, "new");
+        configure(&mut s, &dir, creates(&seen), None, "freebank-ab2c", "v0.2.30").unwrap();
+        assert_eq!(std::fs::read(new.join(DATADIR_MARK)).unwrap(), b"", "an empty mark");
+        assert_eq!(s.created(), vec![dir.clone()]);
+        // Installed into again (after Remove FreeBank): recorded once.
+        let seen = detect::setup_check(&new, &s.created());
+        assert_eq!(seen.kind, "ours");
+        configure(&mut s, &dir, creates(&seen), None, "freebank-ab2c", "v0.2.31").unwrap();
+        assert_eq!(s.created(), vec![dir.clone()]);
+
+        // An earlier install's folder: "Use it" makes it this install's own.
+        let mut s = Settings::default();
+        let seen = detect::setup_check(&new, &s.created());
+        assert_eq!(seen.kind, "earlier");
+        configure(&mut s, &dir, creates(&seen), None, "freebank-ab2c", "v0.2.31").unwrap();
+        assert_eq!((s.created(), s.moved_aside.len()), (vec![dir.clone()], 0));
+        // "Start fresh": moved aside at the config stage, so made again here, and where it went is recorded.
+        let mut s = Settings::default();
+        let away = format!("{dir}.old-20261227-101500");
+        configure(&mut s, &dir, creates(&seen), Some(away.clone()), "freebank-ab2c", "v0.2.31").unwrap();
+        assert_eq!((s.created(), s.moved_aside), (vec![dir.clone()], vec![away]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A beta node's folder set as the data folder, then installed into as Setup does it (used as it is, "ours" by its
+    /// blocks), with the fake node as the release: the node runs when it returns, stopped by pid when the guard drops.
+    #[cfg(unix)]
+    async fn install_into_a_beta_folder(name: &str, keep_running: bool) -> (PathBuf, NodeManager, PathBuf, super::super::testnode::KillOnDrop) {
+        use super::super::testnode;
+        let (d, mgr) = testnode::manager(name, keep_running).await;
+        let beta = d.join("beta");
+        beta_folder(&beta);
+        let mut s = mgr.settings.lock().await.clone();
+        s.datadir = beta.to_string_lossy().into_owned();
+        s.installed_tag = None;
+        mgr.save_settings(s).await.unwrap();
+        assert_eq!(detect::setup_check(&beta, &[]).kind, "ours");
+        install_release(&mgr, "freebank-ab2c", false, None, Some("v0.2.16")).await.unwrap();
+        testnode::wait_for_port(mgr.settings.lock().await.rpc_port);
+        let pids = super::super::process::managed_pids(&mgr).await;
+        assert_eq!(pids.len(), 1, "{pids:?}");
+        let guard = testnode::KillOnDrop { pid: pids[0], datadir: beta.clone() };
+        (d, mgr, beta, guard)
+    }
+
+    /// An install into a folder that is FreeBank's only by its blocks (a beta node's) marks it "used". Setup then never
+    /// calls it an earlier install's, so "Use it" never records it as FreeBank's, and Obliterate leaves its box
+    /// unticked with the note that FreeBank has no record of creating it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_install_into_a_beta_nodes_folder_marks_it_used_and_nothing_takes_it_for_freebanks() {
+        let (d, mgr, beta, _node) = install_into_a_beta_folder("used-install", false).await;
+        assert_eq!(std::fs::read(beta.join(DATADIR_MARK)).unwrap(), detect::USED_MARK);
+        let s = mgr.settings.lock().await.clone();
+        assert_eq!((s.installed_tag.as_deref(), s.created().len()), (Some("v0.2.16"), 0));
+        assert_eq!(super::super::conf_tag(&beta).as_deref(), Some("freebank-ab2c"));
+        assert_eq!(detect::setup_check(&beta, &s.created()).kind, "ours", "not an earlier install's");
+        let home = d.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let places = super::super::obliterate::Places {
+            home,
+            app_dir: mgr.app_dir.clone(),
+            screen_uses_app_dir: false,
+            app_dir_shared: false,
+            datadir: beta.clone(),
+            others: Vec::new(),
+            created: s.created().iter().map(PathBuf::from).collect(),
+            moved_aside: Vec::new(),
+            caches: Vec::new(),
+            keep: Vec::new(),
+            ours: super::super::process::managed_pids(&mgr).await,
+            stack: Vec::new(),
+            elsewhere: None,
+        };
+        let items = super::super::obliterate::plan_items(&places);
+        let node = items.iter().find(|i| i.id == "node").expect("the node's folder is listed");
+        assert!(node.allowed && !node.checked, "unticked, and can be ticked");
+        assert_eq!(
+            node.note,
+            "FreeBank has run a node in this folder but has no record of creating it, so it may also be a node you run \
+             yourself (BitWindow's FreeBank uses the same folder). Tick it to delete it."
+        );
+        super::super::process::stop(&mgr).await.unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A node the app started in a "used" folder and left running is still the app's at the next launch (adopted), and
+    /// a chain restart still acts on the folder: the mark's word changes nothing there. The start leaves "used" as it is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_node_in_a_used_folder_is_adopted_and_a_chain_restart_acts_on_it() {
+        let (d, mgr, beta, _node) = install_into_a_beta_folder("used-adopt", true).await;
+        let pid = super::super::process::managed_pids(&mgr).await[0];
+        super::super::background::at_exit(&mgr).await;
+        assert_eq!(super::super::lock::datadir_holder(&beta), Some(pid), "kept running");
+        drop(mgr);
+        let mgr = NodeManager::new(d.join("app"));
+        let st = super::super::process::status(&mgr).await.unwrap();
+        assert!(st.managed && st.adopted, "{st:?}");
+        assert_eq!(super::super::process::managed_pids(&mgr).await, vec![pid]);
+        super::super::process::stop(&mgr).await.unwrap();
+        assert_eq!(std::fs::read(beta.join(DATADIR_MARK)).unwrap(), detect::USED_MARK, "still used");
+        // The chain this folder's data was made on, when it isn't the network's: the folder is acted on.
+        assert_eq!(super::super::restart::old_chain(&beta), None, "the network's own chain");
+        std::fs::write(beta.join(super::super::restart::PIN_RECORD), "ab".repeat(32)).unwrap();
+        assert_eq!(super::super::restart::old_chain(&beta), Some("ab".repeat(32)));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An empty mark, as every older app wrote it, reads exactly as before: an earlier install's folder when this
+    /// install didn't record it, this install's own (ticked by Obliterate) when it did. No install turns "used" into an
+    /// empty mark, nor an empty one into "used".
+    #[test]
+    fn an_empty_mark_reads_as_before_and_no_install_changes_a_mark() {
+        use super::super::obliterate::{plan_items, Places};
+        let d = super::super::testnode::temp("marks");
+        let home = d.join("home");
+        let old = d.join("old");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(DATADIR_MARK), b"").unwrap();
+        std::fs::write(old.join("wallet.dat"), b"w").unwrap();
+        let dir = old.to_string_lossy().into_owned();
+        assert!(!detect::marked_used(&old));
+        assert_eq!(detect::setup_check(&old, &[]).kind, "earlier");
+        assert_eq!(detect::setup_check(&old, &[dir.clone()]).kind, "ours");
+        let node = |created: Vec<PathBuf>| {
+            let p = Places {
+                home: home.clone(),
+                app_dir: d.join("app"),
+                screen_uses_app_dir: false,
+                app_dir_shared: false,
+                datadir: old.clone(),
+                others: Vec::new(),
+                created,
+                moved_aside: Vec::new(),
+                caches: Vec::new(),
+                keep: Vec::new(),
+                ours: Vec::new(),
+                stack: Vec::new(),
+                elsewhere: None,
+            };
+            plan_items(&p).into_iter().find(|i| i.id == "node").unwrap()
+        };
+        let recorded = node(vec![old.clone()]);
+        assert!(recorded.checked);
+        assert_eq!(recorded.note, "Chain data, your wallet and freebank.conf. FreeBank created this folder.");
+        let unrecorded = node(Vec::new());
+        assert!(!unrecorded.checked && unrecorded.note.starts_with("FreeBank has run a node in this folder but has no record"));
+        // No install changes a mark already there, whatever it decides about the folder.
+        for creates_datadir in [true, false] {
+            let mut s = super::super::Settings::default();
+            configure(&mut s, &dir, creates_datadir, None, "freebank-ab2c", "v0.2.30").unwrap();
+            assert_eq!(std::fs::read(old.join(DATADIR_MARK)).unwrap(), b"", "empty stays empty");
+            std::fs::write(old.join(DATADIR_MARK), detect::USED_MARK).unwrap();
+            configure(&mut s, &dir, creates_datadir, None, "freebank-ab2c", "v0.2.30").unwrap();
+            assert_eq!(std::fs::read(old.join(DATADIR_MARK)).unwrap(), detect::USED_MARK, "used stays used");
+            std::fs::write(old.join(DATADIR_MARK), b"").unwrap();
+        }
+        // A "used" folder recorded all the same: Obliterate still leaves it unticked, and Setup still uses it as it is.
+        std::fs::write(old.join(DATADIR_MARK), detect::USED_MARK).unwrap();
+        assert!(detect::marked_used(&old));
+        assert!(!node(vec![old.clone()]).checked);
+        assert_eq!(detect::setup_check(&old, &[]).kind, "ours");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     // A chain file signed with a throwaway key (its private half deleted), as freebankd's rel.sh writes it for v1.2.3.

@@ -259,7 +259,8 @@
           <h4>Or buy from the changer: more sECX</h4>
           <p class="small">
             You get <strong>{fmtEcx(cq.payout)} sECX</strong> for {coins(cq.amount)}: {pct(cq.discount_bps)} below par, less
-            its fee of {fmtEcx(cq.fee)}. Once your payment is in an eCash block.
+            its fee of {fmtEcx(cq.fee)}. Once your payment is in an eCash block.{#if cq.ecash_fee !== null}
+              The payment's eCash fee is {coins(cq.ecash_fee)}, so {coins(cq.amount + cq.ecash_fee)} leaves your eCash wallet.{/if}
           </p>
           <p class="muted small">You trust the changer with this order. Pay within {cq.blocks_left} eCash blocks, or it refunds you.</p>
         </div>

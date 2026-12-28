@@ -222,6 +222,15 @@ export interface HostedAsk {
 export interface HostedInfo {
   phones: HostedPhone[];
   asks: HostedAsk[];
+  /** While the day's cap on member fees and fee floats holds a join or a move back: when it frees (unix seconds). */
+  members_wait?: number | null;
+}
+
+/** Home's line while the day's cap holds hosted wallets back (security's phone-hold verdict 3). */
+export const MEMBERS_WAIT_TITLE = "New members wait";
+export function membersWaitLine(at: number): string {
+  const t = new Date(at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  return `This computer pays each new member's fee and a little sECX for their fees, without asking your phone, up to 0.11 sECX a day. Today's is paid, so phones joining your house, and moves that need fees, go on from ${t}.`;
 }
 
 export const HOSTED_STEP: Record<HostedStep, string> = {
