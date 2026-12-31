@@ -40,6 +40,10 @@ pub const RPC_ALLOWED: &[&str] = &[
     // v0.7.5: a holder's protest of a demand the house let lapse unpaid, and a claim on a failed house's escrow.
     "protestnote",
     "claimnote",
+    // Node v1.2.12, the family rules: a failed house's claims are paid in two steps. claimnote registers; collectclaims
+    // pays registered claims from the escrow (anyone may send it; this wallet pays the fee); getfailedclaims lists them.
+    "collectclaims",
+    "getfailedclaims",
     "listhouses",
     "registerhouse",
     "attesthouse",

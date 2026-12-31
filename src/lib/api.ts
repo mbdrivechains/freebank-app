@@ -44,6 +44,27 @@ export interface BlockchainInfo {
   verification_progress: number;
 }
 
+/** A failed house's registered claim (node v1.2.12, getfailedclaims): the two-step form's first step. */
+export interface FailedClaim {
+  claim: string;          // its key, "txid:n" (the registration's)
+  kind: string;           // "note" | "deposit"
+  amount: number;         // note units, or a deposit's principal
+  payout: string;         // the address the collect pays
+  feebps: number;         // its relayer's share
+  height: number;         // the block it was registered in
+  collectheight: number;  // the block that paid it, 0 while unpaid
+  entitlement?: number;   // sats before the relayer's share, once the house's snapshot exists
+}
+
+export interface FailedClaims {
+  insolventsince: number;
+  windowcloses: number;
+  registered: number;
+  paid: number;
+  snapshot: boolean;
+  list: FailedClaim[];
+}
+
 export interface ConnectionConfig {
   host: string;
   port: number;
@@ -452,12 +473,38 @@ export const api = {
 
   /** A failed house: burn `units` of its notes (whole coins) for their share of what the chain seized, mainly its
    *  escrow, valued at its highest bid of the 90 days before it failed and scaled down if the escrow is short. */
-  async claimNote(houseId: number, units: number, fee = 0.001, clearBills?: boolean): Promise<string> {
+  async claimNote(houseId: number, units: number, fee = 0.001, clearBills?: boolean): Promise<{ txid: string; claim?: string }> {
     // Node v1.2.8 (TG-2): with clearbills false, a claim that a ready bill must precede sends nothing and names the
-    // bill, so clearing it is a step of its own. Older nodes take no fourth argument.
+    // bill, so clearing it is a step of its own. Older nodes take no fourth argument. Under the family rules (node
+    // v1.2.12) the claim only registers (its answer names the claim's key) and waits for nothing; collectClaims pays it.
     const params: unknown[] = clearBills === undefined ? [houseId, units, fee] : [houseId, units, fee, clearBills];
-    const r = (await fbCall('claimnote', params)) as { txid: string };
-    return r.txid;
+    return (await fbCall('claimnote', params)) as { txid: string; claim?: string };
+  },
+
+  /** Node v1.2.12, the family rules: pay registered claims at failed house `houseId` from its escrow, at the house's
+   *  fixed snapshot amounts. This wallet pays the fee. With clearbills false a ready bill in the house's loan book
+   *  stops it, named, and nothing is sent (as a claim did from v1.2.8). */
+  async collectClaims(houseId: number, claims: string[], fee = 0.001, clearBills = false): Promise<{ txid: string; collected: number; paid: number }> {
+    return (await fbCall('collectclaims', [houseId, claims, fee, clearBills])) as { txid: string; collected: number; paid: number };
+  },
+
+  /** Node v1.2.12: a failed house's registered claims, in key order (at most 1000 a call). */
+  async getFailedClaims(houseId: number, start = "", count = 1000): Promise<FailedClaims> {
+    return (await fbCall('getfailedclaims', [houseId, start, count])) as FailedClaims;
+  },
+
+  /** Node v1.2.12: the first height the family rules apply at, from getblockchaininfo (the generic path: the typed
+   *  get_blockchain_info leaves it out); null when never on this network or on an older node. From it, a failed
+   *  house's claims are paid in two steps: claimnote registers, collectclaims pays. */
+  async familyRuleHeight(): Promise<number | null> {
+    const f = ((await fbCall('getblockchaininfo')) as { familyruleheight?: number | null }).familyruleheight;
+    return typeof f === "number" ? f : null;
+  },
+
+  /** Whether `address` is one of this wallet's. */
+  async isMine(address: string): Promise<boolean> {
+    const r = (await fbCall('getaddressinfo', [address])) as { ismine?: boolean };
+    return r.ismine === true;
   },
 
   // ---- FreeBank houses (M2) ----

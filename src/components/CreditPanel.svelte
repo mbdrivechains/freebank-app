@@ -10,6 +10,7 @@
     fbCall,
     houseType,
     type Bill,
+    type FailedClaim,
     type House,
     type HouseMember,
     type HouseType,
@@ -227,16 +228,88 @@
   // ready bill is never collected behind the claim's back: the node names it, and Collect is a step of its own (its
   // own fee, and its own "Approve sends on my phone" check). `collectFirst` is that bill, by house.
   let collectFirst: Record<number, number> = {};
+  // The family rules (node v1.2.12): a claim on a failed house only burns the notes and registers them; a collect,
+  // which anyone may send, pays registered claims from the escrow at amounts fixed once for every claim. The payout
+  // waits on the loan book, so under these rules the bill above stops the collect, not the claim. `familyFrom` is the
+  // first height they apply at (null: never on this network).
+  let familyFrom: number | null = null;
+  $: twoStep = familyFrom !== null && height + 1 >= familyFrom;
+  // This wallet's unpaid registered claims, by failed house: getfailedclaims' unpaid ones whose payout address is one
+  // of this wallet's (a claim made here pays a new address of this wallet), so they come back after a reinstall too.
+  let myClaims: Record<number, FailedClaim[]> = {};
+  const mine = new Map<string, boolean>();
+  let claimsRead = 0;
+  // Claims whose collect this screen sent, by key: the height then. They read as being paid, without Collect, until a
+  // block shows them paid; still unpaid 3 blocks on (the collect never made a block), Collect comes back.
+  let collecting: Record<string, number> = {};
+  const collectingAt = (c: FailedClaim, sent: Record<string, number>, h: number) => sent[c.claim] !== undefined && h < sent[c.claim] + 3;
+  const isCollecting = (c: FailedClaim) => collectingAt(c, collecting, height);
+  // While claims are listed, or for 3 blocks after this screen registered one, each new block reads them again: a
+  // registered claim shows, and a paid one leaves, without a Refresh.
+  let claimsAt = 0;
+  let claimSentAt: number | null = null;
+  $: if (height !== claimsAt && (Object.keys(myClaims).length > 0 || (claimSentAt !== null && height < claimSentAt + 3))) {
+    claimsAt = height;
+    loadClaims();
+  }
+  async function loadClaims() {
+    const run = ++claimsRead;
+    // Read here, not from twoStep: a reactive value catches up only after this call (checkNodeVersion sets familyFrom
+    // just before it).
+    if (familyFrom === null || height + 1 < familyFrom) {
+      myClaims = {};
+      return;
+    }
+    const out: Record<number, FailedClaim[]> = {};
+    for (const h of houses.filter((x) => x.effective_status === "insolvent")) {
+      try {
+        // The first 1,000 in key order: a collect takes at most 100 at a time.
+        const r = await api.getFailedClaims(h.id);
+        const ours: FailedClaim[] = [];
+        for (const c of r.list.filter((c) => c.collectheight === 0)) {
+          let m = mine.get(c.payout);
+          if (m === undefined) {
+            m = await api.isMine(c.payout);
+            mine.set(c.payout, m);
+          }
+          if (m) ours.push(c);
+        }
+        if (ours.length) out[h.id] = ours;
+      } catch {
+        // A read that failed leaves the house out until the next refresh.
+      }
+    }
+    if (run !== claimsRead) return;
+    myClaims = out;
+    const unpaid = new Set(Object.values(out).flat().map((c) => c.claim));
+    collecting = Object.fromEntries(Object.entries(collecting).filter(([k]) => unpaid.has(k)));
+  }
+  function claimsWords(cs: FailedClaim[]): string {
+    const units = cs.filter((c) => c.kind === "note").reduce((t, c) => t + c.amount, 0);
+    return `${cs.length === 1 ? "1 claim" : `${cs.length} claims`}${units > 0 ? ` for ${A.fmt(units)} of notes` : ""}`;
+  }
+  // What the claims pay, once the house's amounts are fixed: each entitlement less its relayer's share (none for a claim
+  // made here).
+  function claimsPay(cs: FailedClaim[]): number | null {
+    if (cs.some((c) => c.entitlement === undefined)) return null;
+    return cs.reduce((t, c) => t + (c.entitlement ?? 0) - Math.floor(((c.entitlement ?? 0) * c.feebps) / 10_000), 0);
+  }
+
   async function doClaim(houseId: number, units: number) {
     protestBusy = houseId;
     error = "";
     try {
-      const txid = await withUnlock(() => api.claimNote(houseId, units, 0.001, nodeAtLeast(1, 2, 8) ? false : undefined), {
+      const { txid } = await withUnlock(() => api.claimNote(houseId, units, 0.001, nodeAtLeast(1, 2, 8) ? false : undefined), {
         what: `claim on ${nameOf(houses, houseId)}`,
       });
-      showReceipt({ txid, what: `Your ${A.fmt(units)} of ${nameOf(houses, houseId)} notes were burned for their share of what the chain seized from the house` });
-      const { [houseId]: _, ...rest } = collectFirst;
-      collectFirst = rest;
+      if (twoStep) {
+        claimSentAt = height;
+        showReceipt({ txid, what: `Your ${A.fmt(units)} of ${nameOf(houses, houseId)} notes were burned and your claim registered. Once this is in a block, Collect under "Your claims on failed houses" pays it from the house's escrow` });
+      } else {
+        showReceipt({ txid, what: `Your ${A.fmt(units)} of ${nameOf(houses, houseId)} notes were burned for their share of what the chain seized from the house` });
+        const { [houseId]: _, ...rest } = collectFirst;
+        collectFirst = rest;
+      }
       await loadNotes();
     } catch (e) {
       const ready = /Bill (\d+) is ready to clear from the failed house's loan book/.exec(String(e));
@@ -257,10 +330,32 @@
     error = "";
     try {
       const txid = await withUnlock(() => api.claimBillEscrow(id), { what: `collect Bill #${id} into the failed house's escrow` });
-      showReceipt({ txid, what: `Collected Bill #${id} into ${nameOf(houses, houseId)}'s escrow. Claim your notes once this is in a block` });
+      showReceipt({ txid, what: `Collected Bill #${id} into ${nameOf(houses, houseId)}'s escrow. ${twoStep ? "Collect your claims" : "Claim your notes"} once this is in a block` });
       const { [houseId]: _, ...rest } = collectFirst;
       collectFirst = rest;
     } catch (e) {
+      error = nice(e);
+    }
+    protestBusy = null;
+  }
+
+  // The family rules: pay this wallet's registered claims at a failed house (up to 100 a time, the oldest first).
+  async function doCollect(houseId: number) {
+    const keys = (myClaims[houseId] ?? []).filter((c) => !isCollecting(c)).slice(0, 100).map((c) => c.claim);
+    if (!keys.length) return;
+    protestBusy = houseId;
+    error = "";
+    try {
+      const r = await withUnlock(() => api.collectClaims(houseId, keys), { what: `collect your claims on ${nameOf(houses, houseId)}` });
+      const n = r.collected === 1 ? "your claim" : `${r.collected} of your claims`;
+      showReceipt({ txid: r.txid, what: `Collected ${n} on ${nameOf(houses, houseId)}: ${fmtEcx(Math.round(r.paid * 100_000_000))} ${BASE_TICKER} from its escrow to this wallet` });
+      collecting = { ...collecting, ...Object.fromEntries(keys.map((k) => [k, height])) };
+      const { [houseId]: _, ...rest } = collectFirst;
+      collectFirst = rest;
+      await loadNotes();
+    } catch (e) {
+      const ready = /Bill (\d+) is ready to clear from the failed house's loan book/.exec(String(e));
+      if (ready) collectFirst = { ...collectFirst, [houseId]: Number(ready[1]) };
       error = nice(e);
     }
     protestBusy = null;
@@ -320,6 +415,7 @@
     notesLoading = false;
     // The cards' figures move with the notes (the walk, 11-08: a mint confirmed but the card kept its old escrow ratio).
     if ($noteUnit === "mg" && houses.length) loadGold();
+    loadClaims();
   }
 
   async function unlockNotes() {
@@ -467,6 +563,7 @@
       readFailed(e, click);
     }
     housesLoading = false;
+    loadClaims();
     if ((await detectNoteUnit()) === "mg") loadGold();
   }
 
@@ -1118,6 +1215,12 @@
     }
     repaysInNotes = nodeAtLeast(0, 2, 27);
     redeemRefuses = nodeAtLeast(0, 2, 26);
+    try {
+      familyFrom = await api.familyRuleHeight();
+    } catch {
+      familyFrom = null;
+    }
+    loadClaims();
   }
 
   // What the node burns for "up to `target` units": whole coins, the largest that still fit (node v0.2.27,
@@ -1305,15 +1408,15 @@
               {/if}
               {#if n.house_status === "i"}
                 <div class="note-protest">
-                  <p class="hint">This house has failed. A claim burns these notes for their share of what the chain can seize,
-                    mainly its {BASE_TICKER} escrow{A.unit === "mg" ? ", each gram at its highest bid of the 90 days before it failed" : ""}.
+                  <p class="hint">This house has failed. A claim burns these notes {twoStep ? "and registers them " : ""}for their share of what the chain can seize,
+                    mainly its {BASE_TICKER} escrow{A.unit === "mg" ? ", each gram at its highest bid of the 90 days before it failed" : ""}{twoStep ? `; Collect, under "Your claims on failed houses", then pays it` : ""}.
                     That may not cover them in full. Claims close 2 years after the house failed{cards[n.house_id]?.failedAt ? ` (about block ${((cards[n.house_id]?.failedAt ?? 0) + CLAIM_WINDOW).toLocaleString("en-US")})` : ""};
                     after that these notes can't be claimed.</p>
                   {#if cards[n.house_id]?.collectionDone === false}
                     <p class="hint">Payouts open once the house has collected the bills it holds, each repaid or retired{cards[n.house_id]?.collectionBackstop ? `, or at about block ${(cards[n.house_id]?.collectionBackstop ?? 0).toLocaleString("en-US")} at the latest` : ""}.
-                      Until then Claim says what is still out; a bill that is due can be collected now, which brings payouts closer.</p>
+                      Until then {twoStep ? "Collect" : "Claim"} says what is still out; a bill that is due can be collected now, which brings payouts closer.</p>
                   {/if}
-                  {#if collectFirst[n.house_id]}
+                  {#if collectFirst[n.house_id] && !twoStep}
                     <button on:click={() => doCollectFirst(n.house_id)} disabled={protestBusy === n.house_id}>
                       {protestBusy === n.house_id ? "…" : `Collect bill #${collectFirst[n.house_id]}`}
                     </button>
@@ -1383,6 +1486,32 @@
               {/if}
             </div>
           {/each}
+        {/if}
+        {#if !locked.notes && Object.keys(myClaims).length > 0}
+          <!-- The family rules (node v1.2.12): a registered claim is paid by a collect. -->
+          <div class="claims">
+            <h3>Your claims on failed houses</h3>
+            <p class="hint">A claim is paid in two steps: Claim burned the notes and registered them; Collect pays them from
+              the house's {BASE_TICKER} escrow, at amounts fixed once for every claim. Anyone can send a collect; when you do,
+              this wallet pays its fee, 0.001 {BASE_TICKER}.</p>
+            {#each Object.entries(myClaims) as [hid, cs] (hid)}
+              <div class="note-row">
+                <div class="note-top"><span class="note-house">{nameOf(houses, Number(hid))}</span></div>
+                <p class="hint claim-line">{claimsWords(cs)}, {cs.every((c) => collectingAt(c, collecting, height)) ? "being paid: its collect is waiting for a block" : "not yet paid"}{claimsPay(cs) !== null ? `; ${fmtEcx(claimsPay(cs) ?? 0)} ${BASE_TICKER} when collected` : ""}.</p>
+                {#if cs.every((c) => collectingAt(c, collecting, height))}
+                  <!-- Nothing to press until the collect's block. -->
+                {:else if collectFirst[Number(hid)]}
+                  <button on:click={() => doCollectFirst(Number(hid))} disabled={protestBusy === Number(hid)}>
+                    {protestBusy === Number(hid) ? "…" : `Collect bill #${collectFirst[Number(hid)]}`}
+                  </button>
+                {:else}
+                  <button on:click={() => doCollect(Number(hid))} disabled={protestBusy === Number(hid)}>
+                    {protestBusy === Number(hid) ? "…" : "Collect"}
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </div>
         {/if}
       </div>
       <!-- v0.4.8: sell or buy a house's notes through the money changer. Its quotes are in sECX: not on a gram-notes
@@ -2135,6 +2264,16 @@
   .tools {
     margin-top: 8px;
     margin-bottom: 14px;
+  }
+  /* The family rules' registered claims, under My notes. */
+  .claims {
+    margin-top: 18px;
+  }
+  .claims > .hint {
+    margin: 6px 0 12px;
+  }
+  .claim-line {
+    margin: 8px 0 10px;
   }
   .tools > :global(.card) {
     background: transparent;

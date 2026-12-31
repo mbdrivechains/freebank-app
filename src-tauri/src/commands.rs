@@ -388,4 +388,22 @@ mod tests {
         let e = screen_call(&mut c, "claimnote", vec![json!(1), json!(5), json!(0.001), json!(false)]).await.unwrap_err();
         assert_eq!(e, (format!("RPC error -1: {READY}"), true), "nothing went out");
     }
+
+    #[tokio::test]
+    async fn a_collect_of_registered_claims_waits_on_the_loan_book_as_a_claim_did() {
+        // Node v1.2.12, the family rules: the payout is the collect (HousePayoutReady), the claim only registers.
+        const READY: &str = "Bill 7 is ready to clear from the failed house's loan book; clearbills=false, so nothing was \
+            sent. Clear it with claimbillescrow 7, then run the payout again after that confirms!";
+        const CLEARED: &str = "Bill 7 was still in the failed house's loan book: this wallet moved its bond into the house's \
+            escrow first (claimbillescrow, abcd). Run the payout again after that confirms, so it counts the bond!";
+        let (mut c, _calls) = stub::serve(|m, p| match (m, p.get(3).and_then(|v| v.as_bool())) {
+            ("collectclaims", Some(false)) => Err((-1, READY.into())),
+            ("collectclaims", _) => Err((-1, CLEARED.into())),
+            _ => Ok(json!({"txid": "t"})),
+        });
+        let e = screen_call(&mut c, "collectclaims", vec![json!(1), json!(["ab:0"]), json!(0.001), json!(false)]).await.unwrap_err();
+        assert_eq!(e, (format!("RPC error -1: {READY}"), true), "nothing went out");
+        let e = screen_call(&mut c, "collectclaims", vec![json!(1), json!(["ab:0"]), json!(0.001)]).await.unwrap_err();
+        assert_eq!(e, (format!("RPC error -1: {CLEARED}"), false), "the op 11 went out with the collect's fee");
+    }
 }

@@ -225,14 +225,16 @@ check("a failed house's collection: the card and Claim's answers in plain words"
   assert.equal(g.houseCard({ effective_status: "open", collection_done: false, collection_backstop: 5 }, cap).collectionDone, null);
   const rpc = (m) => new Error(`RPC error -1: ${m}`);
   const ready = er.nice(rpc("Bill 7 is ready to clear from the failed house's loan book; clearbills=false, so nothing was sent. Clear it with claimbillescrow 7, then run the payout again after that confirms!"));
-  assert.ok(ready.startsWith("Before this claim can pay, bill #7 must be collected") && ready.endsWith("Nothing was sent."), ready);
+  assert.ok(ready.startsWith("Before this payout, bill #7 must be collected") && ready.endsWith("Nothing was sent."), ready);
   const cleared = er.nice(rpc("Bill 7 was still in the failed house's loan book: this wallet moved its bond into the house's escrow first (claimbillescrow, abcd). Run the payout again after that confirms, so it counts the bond!"));
-  assert.ok(cleared.includes("collected bill #7") && cleared.includes("used the claim's fee"), cleared);
+  assert.ok(cleared.includes("collected bill #7") && cleared.includes("used its fee"), cleared);
   const waiting = er.nice(rpc("A bill leaving this house's loan book (abcd) is waiting for a block: run the payout again after it confirms, so it counts that money!"));
   assert.ok(waiting.startsWith("A bill is leaving this failed house's loan book") && waiting.endsWith("Nothing was sent."), waiting);
   const collecting = er.nice(rpc("The failed house is still collecting its loan book: payouts open once every bill has left it (or at the backstop, gethouse: collection_done). Anyone may clear a bill with claimbillescrow once it is ready: bills 3 (from block 12345), 4 (from block 13000) and 2 more!"));
   assert.ok(collecting.includes("Bills still out: #3 (due from block 12,345), #4 (due from block 13,000) and 2 more."), collecting);
   for (const t of [ready, cleared, waiting, collecting]) assert.ok(!/insolvent|clearbills|claimbillescrow/i.test(t), t);
+  // The payout is a claim, or under the family rules (node v1.2.12) a collect: the words name neither.
+  for (const t of [ready, cleared, waiting, collecting]) assert.ok(!/\bclaims?\b|\bcollects?\b/i.test(t.replace(/collected|Collect it first/g, "")), t);
 });
 
 // noteUnitKnown: whether a node has told this session which unit its notes count. Ways draws its goal menu only once it

@@ -3438,6 +3438,15 @@ impl Phone {
 
 // ----- The credit tabs' payments, for "Approve sends on my phone" ---------------------------------
 
+/// collectclaims' claims, for its approval line: the named ones, or (none named) the node's pick of up to 100.
+fn claims_words(v: Option<&Value>) -> String {
+    match v.and_then(Value::as_array).map(Vec::len) {
+        Some(1) => "1 registered claim".into(),
+        Some(n) => format!("{n} registered claims"),
+        None => "up to 100 registered claims".into(),
+    }
+}
+
 /// The credit calls that sign with the wallet (security review M1): each costs at least its fee.
 pub const CREDIT_PAYMENTS: &[&str] = &[
     "mintnote",
@@ -3447,6 +3456,8 @@ pub const CREDIT_PAYMENTS: &[&str] = &[
     // v0.7.5: a protest or a claim pays only its fee (the notes are re-issued unchanged, or burned for sECX).
     "protestnote",
     "claimnote",
+    // Node v1.2.12: a collect of registered claims pays its fee; the claims are paid from the house's escrow.
+    "collectclaims",
     "registerhouse",
     "attesthouse",
     "swapnote",
@@ -3551,12 +3562,13 @@ pub fn credit_payment_with(method: &str, p: &[Value], f: &CreditFacts) -> Option
     let units = |i: usize| p.get(i).and_then(Value::as_u64);
     let ecx = |i: usize| p.get(i).and_then(|v| store::json_to_sats(v).ok());
     let id = |i: usize| p.get(i).and_then(Value::as_u64).map_or("?".to_string(), |n| n.to_string());
+    let claims = |i: usize| claims_words(p.get(i));
     let e = |s: Option<u64>| s.map_or("?".to_string(), |s| to_ecx(s).to_string());
     // The fee is the last argument, except where optional ones follow it: transfernote's and mintnote's (house, units,
     // fee, address), registerhouse's (tier, threshold, classid, denommg, pledges, fee, type; node v0.2.19) and
     // retirebill's (id, fee, notes; node v0.2.27).
     let fee = match method {
-        "transfernote" | "mintnote" | "demandnote" | "claimnote" => p.get(2),
+        "transfernote" | "mintnote" | "demandnote" | "claimnote" | "collectclaims" => p.get(2),
         "retirebill" | "protestnote" => p.get(1),
         "registerhouse" | "issuebill" => p.get(5),
         _ => p.last(),
@@ -3596,6 +3608,7 @@ pub fn credit_payment_with(method: &str, p: &[Value], f: &CreditFacts) -> Option
         // Only the fee leaves the wallet.
         "protestnote" => (Some(0), format!("Protest the unpaid demand on house #{}'s notes", id(0))),
         "claimnote" => (Some(0), format!("Claim {} sECX of house #{}'s notes from its escrow", e(units(1)), id(0))),
+        "collectclaims" => (Some(0), format!("Collect {} at house #{} from its escrow", claims(1), id(0))),
         // A demand with a payout address (pre-authorised): the discharge, the notes' worth, goes to that address.
         "demandnote" => match p.get(3).and_then(Value::as_str).filter(|a| !a.is_empty()) {
             None => (Some(NOTE_CARRIER_SATS), format!("Demand {} sECX of house #{}'s notes", e(units(1)), id(0))),
@@ -3636,6 +3649,7 @@ pub fn credit_payment_with(method: &str, p: &[Value], f: &CreditFacts) -> Option
 fn gram_payment(method: &str, p: &[Value], f: &CreditFacts) -> (u64, Approve) {
     let units = |i: usize| p.get(i).and_then(Value::as_u64);
     let id = |i: usize| p.get(i).and_then(Value::as_u64).map_or("?".to_string(), |n| n.to_string());
+    let claims = |i: usize| claims_words(p.get(i));
     let g = |n: Option<u64>| n.map_or("?".to_string(), grams_of);
     let e = |s: Option<u64>| s.map_or("?".to_string(), |s| to_ecx(s).to_string());
     let at_price = |mg: Option<u64>| mg.zip(f.price).and_then(|(m, pr)| worth(m, pr, 1000));
@@ -3652,7 +3666,7 @@ fn gram_payment(method: &str, p: &[Value], f: &CreditFacts) -> (u64, Approve) {
     };
     let fee = match method {
         "transfernote" | "mintnote" => p.get(2).and_then(|v| store::json_to_sats(v).ok()),
-        "demandnote" | "claimnote" => fee_at(2),
+        "demandnote" | "claimnote" | "collectclaims" => fee_at(2),
         "protestnote" => fee_at(1),
         "swaptoken" | "sendissued" | "posthouserate" => fee_at(3),
         "addtokenliquidity" | "removetokenliquidity" | "sethouseratekey" => fee_at(2),
@@ -3677,6 +3691,7 @@ fn gram_payment(method: &str, p: &[Value], f: &CreditFacts) -> (u64, Approve) {
         "redeemnote" => (Some(NOTE_CARRIER_SATS), format!("Redeem {} g of house #{}'s notes", g(units(1)), id(0))),
         "protestnote" => (Some(0), format!("Protest the unpaid demand on house #{}'s notes", id(0))),
         "claimnote" => (Some(0), format!("Claim {} g of house #{}'s notes from its escrow", g(units(1)), id(0))),
+        "collectclaims" => (Some(0), format!("Collect {} at house #{} from its escrow", claims(1), id(0))),
         "demandnote" => match p.get(3).and_then(Value::as_str).filter(|a| !a.is_empty()) {
             None => (Some(NOTE_CARRIER_SATS), format!("Demand {} g of house #{}'s notes", g(units(1)), id(0))),
             Some(to) => (

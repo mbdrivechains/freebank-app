@@ -141,18 +141,19 @@ export function nice(e: unknown): string {
     }
   }
   // v0.7.9: a failed house pays out once its loan book is empty (node v1.2.8, TG-2). These four wordings are an
-  // interface the node keeps (wallet.cpp, HousePayoutReady).
+  // interface the node keeps (wallet.cpp, HousePayoutReady). The payout is a claim, or under the family rules (node
+  // v1.2.12) a collect, so the words name neither: "this payout", "try again".
   {
     const bill = /Bill (\d+) /.exec(m)?.[1];
     const which = bill ? `bill #${bill}` : "a bill";
     if (/is ready to clear from the failed house's loan book; clearbills=false, so nothing was sent/.test(m)) {
-      return `Before this claim can pay, ${which} must be collected into the failed house's escrow, so its bond counts for holders. Collect it first (a transaction with its own small fee), then claim once that's in a block. Nothing was sent.`;
+      return `Before this payout, ${which} must be collected into the failed house's escrow, so its bond counts for holders. Collect it first (a transaction with its own small fee), then try again once that's in a block. Nothing was sent.`;
     }
     if (/was still in the failed house's loan book/.test(m)) {
-      return `Before paying out, this claim collected ${which} into the failed house's escrow, so its bond counts for holders. That used the claim's fee. Claim again once that's in a block (${wait()}).`;
+      return `Before paying out, this collected ${which} into the failed house's escrow, so its bond counts for holders. That used its fee. Try again once that's in a block (${wait()}).`;
     }
     if (/is waiting for a block: run the payout again/.test(m)) {
-      return `A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Claim again once that's in a block (${wait()}), so the payout counts that money. Nothing was sent.`;
+      return `A bill is leaving this failed house's loan book in a transaction that's waiting for a block. Try again once that's in a block (${wait()}), so the payout counts that money. Nothing was sent.`;
     }
     if (/The failed house is still collecting its loan book/.test(m)) {
       const out = [...m.matchAll(/(\d+) \((ready now|from block (\d+))\)/g)].map((b) =>

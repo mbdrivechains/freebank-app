@@ -3125,6 +3125,13 @@ fn the_credit_tabs_payments_cost_what_leaves_the_wallet() {
     assert_eq!(cost("swapnote", json!([1, "btxfornote", "lots", 1, 0.001]), None), Some(u64::MAX));
     let (_, what) = credit_payment("transfernote", json!([3, 5_000_000, 0.001, TO]).as_array().unwrap(), None).unwrap();
     assert_eq!(what, Approve::Action { text: format!("Send 0.05 sECX of house #3's notes to {TO}"), sats: Some(5_102_000) });
+    // Node v1.2.12: a collect of registered claims costs its fee, the third argument; clearbills after it is no fee.
+    let (c, what) = credit_payment("collectclaims", json!([3, ["ab:0", "cd:1"], 0.002, false]).as_array().unwrap(), None).unwrap();
+    assert_eq!((c, what), (200_000, Approve::Action { text: "Collect 2 registered claims at house #3 from its escrow".into(), sats: Some(200_000) }));
+    let (_, what) = credit_payment("collectclaims", json!([3, ["ab:0"], 0.001]).as_array().unwrap(), None).unwrap();
+    assert_eq!(what, Approve::Action { text: "Collect 1 registered claim at house #3 from its escrow".into(), sats: Some(fee) });
+    let (_, what) = credit_payment("collectclaims", json!([3, null, 0.001]).as_array().unwrap(), None).unwrap();
+    assert_eq!(what, Approve::Action { text: "Collect up to 100 registered claims at house #3 from its escrow".into(), sats: Some(fee) });
 }
 
 #[test]
@@ -3188,6 +3195,12 @@ fn on_a_gram_node_notes_count_at_their_house_rate_and_tokens_at_their_pool() {
         pay("claimnote", json!([1, 25_000, 0.001]), &f).1,
         Approve::Action { text: "Claim 25.000 g of house #1's notes from its escrow".into(), sats: Some(fee) }
     );
+    // Node v1.2.12: collecting registered claims costs only its fee (the node's default when left out).
+    assert_eq!(
+        pay("collectclaims", json!([1, ["ab:0", "cd:1"], 0.001, false]), &f).1,
+        Approve::Action { text: "Collect 2 registered claims at house #1 from its escrow".into(), sats: Some(fee) }
+    );
+    assert_eq!(cost("collectclaims", json!([1, ["ab:0"]]), &f), fee, "the FreeBank node's default fee");
     // Gold B, Run a house: the rate key and a rate cost only their fee (the node's default when left out).
     assert_eq!(pay("sethouseratekey", json!([1]), &f).1, Approve::Action { text: "Set house #1's rate key".into(), sats: Some(fee) });
     assert_eq!(cost("sethouseratekey", json!([1, "", 0.0002]), &f), 20_000);
