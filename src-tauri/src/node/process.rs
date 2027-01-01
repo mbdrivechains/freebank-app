@@ -16,6 +16,7 @@ use std::time::Duration;
 /// outlives the app; otherwise (on Linux) the kernel stops it if the app dies.
 pub async fn start(mgr: &NodeManager) -> Result<(), String> {
     freebank_on()?;
+    read_release_first(mgr).await?;
     let unclean = stopped_uncleanly(Path::new(&mgr.settings.lock().await.datadir));
     ensure_stack(mgr).await?;
     if unclean {
@@ -32,6 +33,39 @@ const UNCLEAN_WAIT_SECS: u64 = 600;
 /// itself: after a reboot that number may be another program's.)
 pub(crate) fn stopped_uncleanly(datadir: &Path) -> bool {
     datadir.join("freebankd.pid").is_file() && lock::in_use(datadir, &[]).is_none()
+}
+
+/// How long the first start in a run of the app waits for the newest release's read (`read_release_first`).
+const FIRST_READ_SECS: u64 = 20;
+
+/// What the screens say meanwhile.
+const READING_RELEASE: &str = "Checking FreeBank's newest release first, in case the test network moved to a new chain…";
+
+/// Easynet (v0.7.33): the first start in a run of the app reads the newest release first, for up to `FIRST_READ_SECS`.
+/// A chain that moved while the app was closed is then known before anything starts: an older node is refused
+/// (`below_min`) and setup offers its update. Before, the old node ran on the old chain for about a minute, until the
+/// background read offered the move. A read that fails or runs long (offline, GitHub slow) lets the start go on with
+/// the chain as kept. Anything else asked of the node meanwhile (`busy`) ends the wait, and this start with it.
+async fn read_release_first(mgr: &NodeManager) -> Result<(), String> {
+    if !crate::network::reads_chain_file(crate::network::current()) || mgr.release_read_first.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if mgr.settings.lock().await.installed_tag.is_none() {
+        return Ok(());
+    }
+    *mgr.l1_wait.lock().unwrap() = Some(READING_RELEASE.into());
+    let read = tokio::time::timeout(Duration::from_secs(FIRST_READ_SECS), mgr.latest_release(false));
+    let r = tokio::select! {
+        r = read => {
+            if r.is_err() {
+                crate::activity::note("node: the newest release's read ran long; starting with the chain as kept");
+            }
+            Ok(())
+        }
+        _ = mgr.l1_wait_end.notified() => Err("The FreeBank node didn't start: something else was asked of it while it waited.".to_string()),
+    };
+    *mgr.l1_wait.lock().unwrap() = None;
+    r
 }
 
 /// What the screens say while a start waits (`NodeManager::l1_wait`).

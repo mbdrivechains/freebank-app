@@ -2,9 +2,8 @@
   // On Home, above the balance, after the node moved to a new chain (v0.7.11, ux's FRICTION 40): the balance reads 0.00
   // and the list is empty, so say why, with what stayed behind, until OK (or two weeks). lib/moved.ts has the rules.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
-  import { fmtEcx } from "../lib/amount";
   import { BASE_TICKER } from "../lib/brand";
-  import { dismissMoved, movedCard, movedDay, movedDismissed, movedWords, seenBalance, type MovedCard } from "../lib/moved";
+  import { dismissMoved, movedAmount, movedCard, movedDay, movedDismissed, movedWords, seenBalance, type MovedCard } from "../lib/moved";
   import { network } from "../lib/network";
   import { node, update } from "../lib/node";
 
@@ -30,12 +29,8 @@
     card = null;
   }
 
-  /** "0.97 sECX": rounded to two decimals (ux's 48); below 0.01, as many as it takes. */
-  function amount(sats: number): string {
-    if (sats < 1_000_000) return `${fmtEcx(sats).replace(/0+$/, "")} ${BASE_TICKER}`;
-    const cents = Math.round(sats / 1_000_000) * 1_000_000;
-    return `${fmtEcx(cents).replace(/(\.\d\d)0+$/, "$1")} ${BASE_TICKER}`;
-  }
+  /** "2.99997 sECX", as Home's balance showed it (lib/moved.ts movedAmount). */
+  const amount = (sats: number) => `${movedAmount(sats)} ${BASE_TICKER}`;
 </script>
 
 <!-- Not while the node is left on an old chain (the red box says so) or once there are coins again. -->

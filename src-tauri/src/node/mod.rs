@@ -321,6 +321,9 @@ pub struct NodeManager {
     /// (stack.rs), until `stack::follow_move` has dealt with them. Cleared as the FreeBank node starts, just before
     /// it reads the addresses as saved: so while set, they are the ones the running node was started with.
     pub moved_from: std::sync::Mutex<Option<(String, String)>>,
+    /// Easynet (v0.7.33): the first start in this run of the app has read the newest release first
+    /// (`process::read_release_first`).
+    pub release_read_first: AtomicBool,
 }
 
 /// Holds `NodeManager::activity` for one long operation; clears it when dropped.
@@ -375,6 +378,7 @@ impl NodeManager {
             l1_wait_end: tokio::sync::Notify::new(),
             restarted: std::sync::Mutex::new(None),
             moved_from: std::sync::Mutex::new(None),
+            release_read_first: AtomicBool::new(false),
         };
         mgr.load_chain();
         mgr

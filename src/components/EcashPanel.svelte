@@ -15,6 +15,8 @@
   import { network } from "../lib/network";
   import { L1_TICKER } from "../lib/brand";
   import { ecxInput, fmtEcx, parseEcx } from "../lib/amount";
+  import { node } from "../lib/node";
+  import { depositLine } from "../lib/moved";
   import {
     bmmKeyWarningRead,
     bmmSet,
@@ -90,11 +92,16 @@
   const say = (e: unknown) => String(e).replace(/^Error: /, "");
   const coins = (sats: number) => `${fmtEcx(sats)} ${L1_TICKER}`;
 
+  let movedAt: number | null = null;
+
   async function load() {
     loading = true;
     error = "";
     try {
       st = await ecashStatus();
+      // When the FreeBank node last moved to a new chain: deposits from before it went into the old one (v0.7.33). Read
+      // before the list, so its first showing has it.
+      movedAt = $network.freebank_on ? await node.moved().catch(() => movedAt) : null;
       // "None yet" only from a history that was read: a failed reading leaves it as it was, often empty.
       history =
         st.state === "ready"
@@ -305,14 +312,15 @@
 
   const rowKey = (t: Line) => t.wallet + t.txid + t.category + t.sats;
 
-  function txLine(t: Line): string {
+  /** `moved`: movedAt, passed in so a row's words follow it (Svelte re-reads only what the markup names). */
+  function txLine(t: Line, moved: number | null): string {
     const fee = t.fee ? `, fee ${fmtEcx(t.fee)}` : "";
     if (t.moved === "in") return `Moved ${coins(-t.sats)} into the bidding wallet${fee}`;
     if (t.moved === "back") return `Moved ${coins(-t.sats)} back to the main wallet${fee}`;
     if (t.moved === "self") return `Sent ${coins(-t.sats)} to yourself${fee}`;
     // A bid: nothing sent anywhere, the whole bid its fee.
     if (t.wallet === "bids" && t.category === "send" && t.sats === 0) return `Bid for a FreeBank block, ${coins(t.fee)}`;
-    if (t.category === "deposit") return `Deposited ${coins(-t.sats)} into FreeBank${fee}`;
+    if (t.category === "deposit") return depositLine(coins(-t.sats), fee, t.time, moved);
     if (t.category === "deposit_failed") return `Deposit of ${coins(-t.sats)} not sent: another deposit used FreeBank's treasury first, or a coin was spent`;
     if (t.category === "send") return `Sent ${coins(-t.sats)}${fee}`;
     if (t.category === "immature") return `Mined ${coins(t.sats)}, not yet spendable`;
@@ -505,7 +513,7 @@
           {#each merged(history).slice(0, 50) as t (rowKey(t))}
             <li>
               <span class="ec-tag">{t.moved && t.moved !== "self" ? "Move" : t.category.startsWith("deposit") ? "Deposit" : t.wallet === "bids" ? "Bidding" : "eCash"}</span>
-              <span>{txLine(t)}</span>
+              <span>{txLine(t, movedAt)}</span>
               <span class="muted small">
                 {t.confirmations > 0 ? `${t.confirmations} confirmation${t.confirmations === 1 ? "" : "s"}` : t.confirmations < 0 ? "won't confirm" : "unconfirmed"}
               </span>

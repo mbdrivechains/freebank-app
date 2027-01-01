@@ -31,6 +31,8 @@ export interface NetworkInfo {
   all: [string, string, boolean][];
   /** The networks where FreeBank isn't open, only the eCash wallet (v0.7.5). */
   ecash_only?: string[];
+  /** FreeBank's chain here moves to new ones, named by its releases (easynet; v0.7.33). */
+  new_chains?: boolean;
 }
 
 /** Beta, until the app says otherwise (and in the browser build, which has no Rust side). */

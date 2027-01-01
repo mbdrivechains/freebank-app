@@ -4,7 +4,7 @@
   // v0.7.11 (ux's FRICTION 41-43): a FreeBank node the network's chain left behind (the update check's `needs`) gets
   // the box at once, headed so, with the Update button in it; its quiet or stalled alert then says nothing more.
   import { createEventDispatcher } from "svelte";
-  import { networkPaused, networkTip, nodeAlerts, type NodeAlert } from "../lib/alerts";
+  import { NEW_CHAIN_NOTE_MINUTES, networkPaused, networkTip, nodeAlerts, type NodeAlert } from "../lib/alerts";
   import { appUpdate } from "../lib/appUpdate";
   import { network, stack } from "../lib/network";
   import { checkForUpdate, nodeUpdating, openUrl, quietFor, update, when } from "../lib/node";
@@ -112,6 +112,7 @@
             <span data-testid="node-network-paused">{$network.name} seems to have stopped: FreeBank's explorer has had no new
             block since {when($networkTip.time)} either. There's nothing to do on your side; FreeBank carries on when it
             restarts.</span>
+            {#if $network.new_chains}<span data-testid="node-new-chain-note">If {$network.name} starts a new chain, its update shows here.</span>{/if}
           {:else if !a.peers}
             It has no peers to hear of newer ones from: check that this computer is online. If it is, the network may
             have moved on to a release it isn't running.
@@ -133,9 +134,18 @@
             not as paid, until it's back. Check that this computer is online. It reconnects by itself, and your FreeBank
             node catches up by the network's next FreeBank block.
           {:else}
-            It has had no peers for {a.minutes ?? 10} minutes, so it can't hear of new FreeBank blocks or payments. A
-            payment to you shows once it's back. Check that this computer is online. It reconnects by itself and
-            catches up.
+            It has had no peers for {a.minutes ?? 10} minutes, so it can't hear of new FreeBank blocks or payments.
+            {#if paused && $networkTip}
+              <!-- v0.7.33 (ux's 128 (3)): after a test network's cut its FreeBank nodes stop; the explorer says so. -->
+              <span data-testid="node-network-paused">{$network.name} seems to have stopped: FreeBank's explorer has had no
+              new block since {when($networkTip.time)} either. There's nothing to do on your side.</span>
+            {:else}
+              A payment to you shows once it's back. Check that this computer is online. It reconnects by itself and
+              catches up.
+            {/if}
+            {#if $network.new_chains && (paused || (a.minutes ?? 0) >= NEW_CHAIN_NOTE_MINUTES)}
+              <span data-testid="node-new-chain-note">If {$network.name} starts a new chain, its update shows here.</span>
+            {/if}
           {/if}
         </p>
       {:else if a.kind === "node-update"}

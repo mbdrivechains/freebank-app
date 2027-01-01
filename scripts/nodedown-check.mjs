@@ -607,4 +607,39 @@ check("a round of automatic attests that doesn't finish says so in the banner, w
   assert.match(src("src/lib/alerts.ts"), /\| "attest-stuck";/);
 });
 
+check("a FreeBank node with no peers on a test network that stopped says so, and where a new chain's update shows", () => {
+  const box = src("src/components/NodeAlerts.svelte");
+  const flat = box.replace(/\s+/g, " ");
+  const alerts = src("src/lib/alerts.ts");
+  // The explorer is asked for a FreeBank node with no peers too, never for an eCash node's (its own connection).
+  assert.match(alerts, /return a\.kind === "quiet" \|\| \(a\.kind === "lonely" && a\.node === "freebank"\);/);
+  assert.match(alerts, /networkTip\.set\(alerts\.some\(asksTip\) \?/);
+  assert.match(alerts, /export const NEW_CHAIN_NOTE_MINUTES = 60;/);
+  // FreeBank's lonely words: stopped network, else check the connection; the new-chain line only where chains move.
+  const lonely = flat.slice(flat.indexOf('{:else if a.kind === "lonely"}'), flat.indexOf('{:else if a.kind === "node-update"}'));
+  assert.ok(lonely.includes("{#if paused && $networkTip}"), "the stopped network first");
+  assert.ok(
+    lonely.includes(
+      "{$network.name} seems to have stopped: FreeBank's explorer has had no new block since {when($networkTip.time)} " +
+        "either. There's nothing to do on your side.</span>",
+    ),
+    "the stopped words",
+  );
+  assert.ok(lonely.includes("Check that this computer is online. It reconnects by itself and catches up."), "else the connection");
+  assert.ok(
+    lonely.includes(
+      "{#if $network.new_chains && (paused || (a.minutes ?? 0) >= NEW_CHAIN_NOTE_MINUTES)} " +
+        '<span data-testid="node-new-chain-note">If {$network.name} starts a new chain, its update shows here.</span>',
+    ),
+    "the new-chain line",
+  );
+  // No "when": the line never promises a new chain or a time.
+  assert.doesNotMatch(lonely, /new-chain-note">[^<]*\b(soon|will|when)\b/);
+  // The quiet box's stopped words carry the same line.
+  const quiet = flat.slice(flat.indexOf('{#if a.kind === "quiet"}'), flat.indexOf('{:else if a.kind === "l1-wait"}'));
+  assert.ok(quiet.includes('{#if $network.new_chains}<span data-testid="node-new-chain-note">If {$network.name} starts a new chain, its update shows here.</span>{/if}'));
+  // Only easynet's chain moves (network.rs reads_chain_file).
+  assert.match(src("src-tauri/src/network.rs"), /new_chains: reads_chain_file\(n\),/);
+});
+
 console.log(`nodedown: ${n} checks passed`);

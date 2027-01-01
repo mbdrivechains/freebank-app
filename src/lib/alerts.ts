@@ -44,11 +44,23 @@ export function networkPaused(tip: NetworkTip | null, now = Date.now() / 1000): 
   return !!tip && now - tip.time >= 2 * 60 * 60;
 }
 
+/** An alert that asks the test network's explorer whether the network itself has paused (`network_tip`). */
+export function asksTip(a: NodeAlert): boolean {
+  return a.kind === "quiet" || (a.kind === "lonely" && a.node === "freebank");
+}
+
+/** How long a FreeBank node has had no peers before the box says a new chain's update would show in it (networks whose
+ *  chain moves to new ones, `new_chains`): past a restart's or a Wi-Fi drop's reconnecting. */
+export const NEW_CHAIN_NOTE_MINUTES = 60;
+
 export async function checkNodeAlerts(): Promise<void> {
   try {
     const alerts = (await tauriInvoke("node_alerts")) as NodeAlert[];
     nodeAlerts.set(alerts);
-    networkTip.set(alerts.some((a) => a.kind === "quiet") ? ((await tauriInvoke("network_tip")) as NetworkTip | null) : null);
+    // v0.7.33 (ux's walk of v0.7.32, FRICTION 128 (3)): also for a FreeBank node with no peers. After a test network's
+    // cut its FreeBank nodes stop, so a node left on the old chain has no peers rather than a quiet tip, and the box
+    // only said to check this computer's connection, for the ten hours until a new release came.
+    networkTip.set(alerts.some(asksTip) ? ((await tauriInvoke("network_tip")) as NetworkTip | null) : null);
   } catch {
     // Not now: the screens already say when a node is down.
   }

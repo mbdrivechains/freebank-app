@@ -799,6 +799,9 @@ pub struct Info {
     pub all: Vec<(&'static str, &'static str, bool)>,
     /// The networks where FreeBank isn't open, only the eCash wallet (v0.7.5): the switch says so.
     pub ecash_only: Vec<&'static str>,
+    /// FreeBank's chain here moves to new ones, named by its releases (`reads_chain_file`: easynet). v0.7.33: a node
+    /// that hears nothing says a new chain's update would show in the app.
+    pub new_chains: bool,
 }
 
 pub fn info() -> Info {
@@ -820,6 +823,7 @@ fn info_for(n: &'static Network) -> Info {
         closed: n.closed,
         all: ALL.iter().filter(|x| x.closed.is_none() || x.id == n.id).map(|x| (x.id, x.name, x.ready && x.closed.is_none())).collect(),
         ecash_only: ALL.iter().filter(|x| !x.freebank_on).map(|x| x.id).collect(),
+        new_chains: reads_chain_file(n),
     }
 }
 
